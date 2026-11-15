@@ -1,6 +1,7 @@
 import { Outlet } from "react-router-dom";
-import { BottomDock } from "./BottomDock";
-import { WindowControls } from "./WindowControls";
+import Sidebar from "./Sidebar";
+import Header from "./Header";
+import BottomStatusJobs from "./BottomStatusJobs";
 
 export default function MainLayout() {
   return (
@@ -9,22 +10,19 @@ export default function MainLayout() {
       <div className="app-bg-orb app-bg-orb-2" />
       <div className="app-bg-orb app-bg-orb-3" />
 
-      <header className="titlebar" data-tauri-drag-region>
-        <div className="titlebar-left" data-tauri-drag-region>
-          <span className="titlebar-title" data-tauri-drag-region>TissueAI</span>
-        </div>
-        <div className="titlebar-right">
-          <WindowControls />
-        </div>
-      </header>
+      {/* Top Header / App Titlebar */}
+      <Header />
 
-      <div className="app-layout-inner">
-        <main className="app-main page-enter">
+      {/* Workstation Inner Stage with Docked Sidebar & Workspace Canvas */}
+      <div className="app-layout-inner flex flex-1 min-h-0 overflow-hidden">
+        <Sidebar />
+        <main className="app-main page-enter flex-1 min-w-0 min-h-0 overflow-hidden relative">
           <Outlet />
         </main>
       </div>
 
-      <BottomDock />
+      {/* Persistent Scientific Status & Background Jobs Bar */}
+      <BottomStatusJobs />
     </div>
   );
 }

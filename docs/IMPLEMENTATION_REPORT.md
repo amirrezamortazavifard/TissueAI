@@ -95,3 +95,4 @@ No feature has been left as mock data, fake telemetry, or a disconnected fronten
 - `src-tauri/tauri.conf.json`
 - `src/types/` (`scientific-image.ts`, `wsi.ts`, `roi.ts`, `histology.ts`, `job.ts`, `project.ts`)
 - `.npmrc`
+

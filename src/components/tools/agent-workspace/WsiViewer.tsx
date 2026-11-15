@@ -181,7 +181,7 @@ export default function WsiViewer({
       const isSelected = selectedDetection === det.index;
       const isFocused = focusMode && focusTarget === box;
 
-      let color = "#4FC3F7";
+      let color = "#32D5E8";
       if (det.label.toLowerCase().includes("tumor")) color = "#ef4444";
       else if (det.label.toLowerCase().includes("stroma")) color = "#f59e0b";
       else if (det.label.toLowerCase().includes("nucleus") || det.label.toLowerCase().includes("cell")) color = "#22c55e";
@@ -239,9 +239,9 @@ export default function WsiViewer({
       ctx.roundRect(x - pad, y - pad, w + pad * 2, h + pad * 2, 8);
       ctx.fill("evenodd");
 
-      ctx.strokeStyle = "#4FC3F7";
+      ctx.strokeStyle = "#32D5E8";
       ctx.lineWidth = 2.5;
-      ctx.shadowColor = "#4FC3F7";
+      ctx.shadowColor = "#32D5E8";
       ctx.shadowBlur = 24;
       ctx.beginPath();
       ctx.roundRect(x - pad, y - pad, w + pad * 2, h + pad * 2, 8);

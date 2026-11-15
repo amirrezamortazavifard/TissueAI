@@ -66,17 +66,17 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
   const showStain = tool === "stainAnalysis";
 
   return (
-    <div className="ed-contextbar">
-      {/* Dynamic icon based on tool */}
-      <div className="flex items-center gap-2 pr-4 border-r border-white/10 mr-2 flex-shrink-0">
-        <span className="font-semibold text-white/80 capitalize text-xs tracking-wider">
+    <div className="ed-contextbar flex items-center gap-2.5 px-4 overflow-x-auto select-none">
+      {/* Dynamic label based on tool */}
+      <div className="flex items-center gap-2 pr-3 border-r border-white/[0.08] mr-1 flex-shrink-0">
+        <span className="font-bold text-[#E8EEF8] capitalize text-xs tracking-wider">
           {tool.replace(/([A-Z])/g, ' $1').trim()}
         </span>
       </div>
 
       {showThickness && (
-        <div className="flex items-center gap-2 flex-shrink-0 whitespace-nowrap">
-          <span className="text-white/60 text-xs">Size</span>
+        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+          <span className="text-[#8998AE] text-xs font-medium">Size</span>
           <input
             type="range"
             min={1}
@@ -87,9 +87,10 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
               if (tool === "eraser" || tool === "colorEraser") props.onEraserThicknessChange(val);
               else props.onPenThicknessChange(val);
             }}
-            className="ed-slider w-24"
+            className="ed-slider"
+            style={{ width: "72px" }}
           />
-          <span className="w-8 text-right font-mono text-white/80 text-xs">
+          <span className="min-w-[36px] text-right font-mono text-[#32D5E8] text-xs font-semibold">
             {tool === "eraser" || tool === "colorEraser" ? props.eraserThickness : props.penThickness}px
           </span>
         </div>
@@ -97,40 +98,42 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
 
       {showBrushAdvanced && (
         <>
-          <div className="flex items-center gap-2 ml-2 flex-shrink-0 whitespace-nowrap">
-            <span className="text-white/60 text-xs">Hardness</span>
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+            <span className="text-[#8998AE] text-xs font-medium">Hardness</span>
             <input
               type="range"
               min={0}
               max={100}
               value={props.brushHardness}
               onChange={(e) => props.onBrushHardnessChange(parseInt(e.target.value))}
-              className="ed-slider w-20"
+              className="ed-slider"
+              style={{ width: "72px" }}
             />
-            <span className="w-8 text-right font-mono text-white/80 text-xs">{props.brushHardness}%</span>
+            <span className="min-w-[34px] text-right font-mono text-[#32D5E8] text-xs font-semibold">{props.brushHardness}%</span>
           </div>
-          <div className="flex items-center gap-2 ml-2 flex-shrink-0 whitespace-nowrap">
-            <span className="text-white/60 text-xs">Opacity</span>
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+            <span className="text-[#8998AE] text-xs font-medium">Opacity</span>
             <input
               type="range"
               min={1}
               max={100}
               value={props.brushOpacity}
               onChange={(e) => props.onBrushOpacityChange(parseInt(e.target.value))}
-              className="ed-slider w-20"
+              className="ed-slider"
+              style={{ width: "72px" }}
             />
-            <span className="w-8 text-right font-mono text-white/80 text-xs">{props.brushOpacity}%</span>
+            <span className="min-w-[34px] text-right font-mono text-[#32D5E8] text-xs font-semibold">{props.brushOpacity}%</span>
           </div>
         </>
       )}
 
       {showBrushType && (
-        <div className="flex items-center gap-2 ml-2 flex-shrink-0 whitespace-nowrap">
-          <span className="text-white/60 text-xs">Type</span>
+        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+          <span className="text-[#8998AE] text-xs font-medium">Type</span>
           <select
             value={props.brushType}
             onChange={(e) => props.onBrushTypeChange(e.target.value as BrushType)}
-            className="ed-select"
+            className="ed-select text-xs"
           >
             {BRUSH_TYPES.map((b) => (
               <option key={b.value} value={b.value}>{b.label}</option>
@@ -140,9 +143,9 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
       )}
 
       {showFillStroke && (
-        <>
+        <div className="flex items-center gap-3 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
           <div className="flex items-center gap-2">
-            <span className="text-white/60">Fill</span>
+            <span className="text-[#8998AE] text-xs font-medium">Fill</span>
             <input
               type="color"
               value={props.fillColor === "transparent" ? "#000000" : props.fillColor}
@@ -156,8 +159,9 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
               {props.fillColor === "transparent" ? "No Fill" : "Clear"}
             </button>
           </div>
-          <div className="flex items-center gap-2 ml-4">
-            <span className="text-white/60">Stroke</span>
+          <div className="w-px h-3.5 bg-white/[0.08]" />
+          <div className="flex items-center gap-2">
+            <span className="text-[#8998AE] text-xs font-medium">Stroke</span>
             <input
               type="color"
               value={props.strokeColor}
@@ -165,17 +169,17 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
               className="w-5 h-5 rounded cursor-pointer border-none p-0 bg-transparent"
             />
           </div>
-        </>
+        </div>
       )}
 
       {showText && (
-        <>
+        <div className="flex items-center gap-3 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
           <div className="flex items-center gap-2">
-            <span className="text-white/60">Font</span>
+            <span className="text-[#8998AE] text-xs font-medium">Font</span>
             <select
               value={props.fontFamily}
               onChange={(e) => props.onFontFamilyChange(e.target.value)}
-              className="ed-select w-32"
+              className="ed-select w-32 text-xs"
             >
               {props.systemFonts.length > 0
                 ? props.systemFonts.map((f) => <option key={f} value={f}>{f}</option>)
@@ -183,71 +187,75 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
               }
             </select>
           </div>
-          <div className="flex items-center gap-2 ml-4">
-            <span className="text-white/60">Size</span>
+          <div className="w-px h-3.5 bg-white/[0.08]" />
+          <div className="flex items-center gap-2">
+            <span className="text-[#8998AE] text-xs font-medium">Size</span>
             <input
               type="number"
               min={6}
               max={200}
               value={props.fontSize}
               onChange={(e) => props.onFontSizeChange(parseInt(e.target.value) || 16)}
-              className="ed-input w-16"
+              className="ed-input w-16 text-xs"
             />
           </div>
-          <div className="flex items-center gap-1 ml-4">
+          <div className="w-px h-3.5 bg-white/[0.08]" />
+          <div className="flex items-center gap-1">
             <button
               onClick={() => props.onFontBoldChange(!props.fontBold)}
-              className={`ed-tool-btn h-6 w-6 font-bold ${props.fontBold ? "active" : ""}`}
+              className={`ed-tool-btn h-6 w-6 font-bold text-xs ${props.fontBold ? "active" : ""}`}
             >
               B
             </button>
             <button
               onClick={() => props.onFontItalicChange(!props.fontItalic)}
-              className={`ed-tool-btn h-6 w-6 italic font-serif ${props.fontItalic ? "active" : ""}`}
+              className={`ed-tool-btn h-6 w-6 italic font-serif text-xs ${props.fontItalic ? "active" : ""}`}
             >
               I
             </button>
           </div>
-        </>
+        </div>
       )}
 
       {showTolerance && (
-        <div className="flex items-center gap-2">
-          <span className="text-white/60">Tolerance</span>
+        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+          <span className="text-[#8998AE] text-xs font-medium">Tolerance</span>
           <input
             type="range"
             min={0}
             max={100}
             value={props.floodFillTolerance}
             onChange={(e) => props.onFloodFillToleranceChange(parseInt(e.target.value))}
-            className="ed-slider w-24"
+            className="ed-slider"
+            style={{ width: "72px" }}
           />
-          <span className="w-8 text-right font-mono text-white/80">{props.floodFillTolerance}</span>
+          <span className="min-w-[32px] text-right font-mono text-[#32D5E8] text-xs font-semibold">{props.floodFillTolerance}</span>
         </div>
       )}
 
       {showRoundedRadius && (
-        <div className="flex items-center gap-2 ml-4">
-          <span className="text-white/60">Radius</span>
+        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+          <span className="text-[#8998AE] text-xs font-medium">Radius</span>
           <input
             type="range"
             min={1}
             max={100}
             value={props.roundedRectRadius}
             onChange={(e) => props.onRoundedRectRadiusChange(parseInt(e.target.value))}
-            className="ed-slider w-24"
+            className="ed-slider"
+            style={{ width: "72px" }}
           />
-          <span className="w-8 text-right font-mono text-white/80">{props.roundedRectRadius}px</span>
+          <span className="min-w-[36px] text-right font-mono text-[#32D5E8] text-xs font-semibold">{props.roundedRectRadius}px</span>
         </div>
       )}
 
       {showMeasure && (
-        <div className="flex items-center gap-2">
-          <span className="text-white/60">Unit</span>
+        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+          <span className="text-[#8998AE] text-xs font-medium">Unit</span>
           <select
             value={props.measureUnit}
             onChange={(e) => props.onMeasureUnitChange(e.target.value as MeasureUnit)}
-            className="ed-select"
+            className="ed-select text-xs"
           >
             <option value="px">Pixels (px)</option>
             <option value="µm">Micrometers (µm)</option>
@@ -257,12 +265,12 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
       )}
 
       {showStain && (
-        <div className="flex items-center gap-2">
-          <span className="text-white/60">Stain Preset</span>
+        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] flex-shrink-0">
+          <span className="text-[#8998AE] text-xs font-medium">Stain Preset</span>
           <select
             value={props.stainPreset}
             onChange={(e) => props.onStainPresetChange(e.target.value as StainPreset)}
-            className="ed-select"
+            className="ed-select text-xs"
           >
             <option value="he">H&E (Hematoxylin & Eosin)</option>
             <option value="dab">DAB (IHC)</option>
@@ -274,7 +282,7 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
       )}
 
       {!showThickness && !showBrushType && !showBrushAdvanced && !showFillStroke && !showText && !showTolerance && !showRoundedRadius && !showMeasure && !showStain && (
-        <span className="text-white/20 italic">No advanced options for this tool</span>
+        <span className="text-[#8998AE]/40 text-xs italic">No advanced options for this tool</span>
       )}
     </div>
   );

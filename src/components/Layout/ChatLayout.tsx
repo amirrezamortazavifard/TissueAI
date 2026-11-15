@@ -2,7 +2,6 @@ import { Outlet } from "react-router-dom"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { NavRail } from "@/components/left-sidebar/NavRail"
 import { LeftSidebar } from "@/components/left-sidebar"
-import { BottomDock } from "@/components/Layout/BottomDock"
 import { WindowControls } from "@/components/Layout/WindowControls"
 
 export default function ChatLayout() {
@@ -32,7 +31,6 @@ export default function ChatLayout() {
           </SidebarProvider>
         </div>
       </div>
-      <BottomDock />
     </div>
   )
 }

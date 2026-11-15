@@ -19,3 +19,4 @@
 | **GAP-005**      | Real ROI Intensity Statistics Calculation | PARTIAL | FULLY_IMPLEMENTED | `roi/measurement.rs`, `commands/roi.rs` | `tests/roi_tests.rs` (passed) |
 | **GAP-010**      | Persistent Object Detection Results API | PARTIAL | FULLY_IMPLEMENTED | `commands/detection.rs` | State backed, tests passing |
 | **SEC-001**      | Internal Web Server Loopback Binding Default | PARTIAL | FULLY_IMPLEMENTED | `llm/web_server.rs` | Bound to 127.0.0.1 |
+

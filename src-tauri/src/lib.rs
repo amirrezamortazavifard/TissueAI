@@ -914,6 +914,27 @@ async fn llm_resume_installation(app: tauri::AppHandle, state: tauri::State<'_, 
     state.manager.lock().await.resume(app).await
 }
 
+// ── Window Controls ──────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn app_window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn app_window_toggle_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.is_maximized().unwrap_or(false) {
+        window.unmaximize().map_err(|e| e.to_string())
+    } else {
+        window.maximize().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn app_window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
 pub fn run() {
     let llm_config = match LlmAppConfig::load() {
         Ok(c) => c,
@@ -1239,6 +1260,10 @@ pub fn run() {
             llm::clipboard::read_clipboard_image,
             llm::clipboard::read_clipboard_text,
             llm::clipboard::get_os_username,
+            // Window Controls
+            app_window_minimize,
+            app_window_toggle_maximize,
+            app_window_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

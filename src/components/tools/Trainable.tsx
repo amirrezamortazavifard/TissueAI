@@ -67,15 +67,19 @@ export default function Trainable() {
   const [creatingPoints, setCreatingPoints] = useState<Point[]>([]);
   const [dragInfo, setDragInfo] = useState<{ mode: DragMode; startPt: Point; startOffset?: Point; shapeIdx?: number; vertexIdx?: number; edgeIdx?: number; origPoints?: number[][] }>({ mode: "none", startPt: { x: 0, y: 0 } });
 
-  // Class Management
+  // Class Management (Histopathology standard template - P0-06)
   const [classes, setClasses] = useState<TrainingClass[]>([
-    { id: 0, name: "_background_", color: "#000000" },
-    { id: 1, name: "person", color: "#e6194b" },
-    { id: 2, name: "car", color: "#3cb44b" },
-    { id: 3, name: "cell", color: "#4363d8" },
-    { id: 4, name: "tissue", color: "#f58231" },
+    { id: 0, name: "Background", color: "#475569" },
+    { id: 1, name: "Tissue", color: "#38bdf8" },
+    { id: 2, name: "Tumor", color: "#ef4444" },
+    { id: 3, name: "Stroma", color: "#10b981" },
+    { id: 4, name: "Nucleus", color: "#8b5cf6" },
+    { id: 5, name: "Immune Cell", color: "#f59e0b" },
+    { id: 6, name: "Necrosis", color: "#ec4899" },
+    { id: 7, name: "Blood Vessel", color: "#06b6d4" },
+    { id: 8, name: "Artifact", color: "#64748b" },
   ]);
-  const [selLabel, setSelLabel] = useState("cell");
+  const [selLabel, setSelLabel] = useState("Nucleus");
   const [newClassName, setNewClassName] = useState("");
   const [showNewClass, setShowNewClass] = useState(false);
 

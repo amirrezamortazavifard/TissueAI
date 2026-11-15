@@ -390,7 +390,7 @@ function AboutTab() {
           <h2 style={{ color: "var(--text-1)" }} className="text-[22px] font-bold">TissueAI</h2>
           <p style={{ color: "var(--text-3)" }} className="text-[13px] mt-1">AI-Powered Tissue Analysis Platform</p>
           <div className="flex items-center justify-center gap-2 mt-2">
-            <span className="badge badge-blue">v0.1.0</span>
+            <span className="badge badge-blue">v1.0.0</span>
             <span className="badge badge-green">Stable</span>
           </div>
         </div>

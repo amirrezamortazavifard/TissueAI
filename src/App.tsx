@@ -48,35 +48,37 @@ function App() {
     }
   }, []);
 
-  // Global Desktop Security: Disable Browser Context Menu (Right-Click Inspect) & Shortcuts (F12, Ctrl+R, F5)
+  // Desktop Keyboard Shortcuts & Context Menu Handlers (P0-07)
   useEffect(() => {
     const handleContextMenu = (e: MouseEvent) => {
-      // Prevent browser right click context menu everywhere in the app
+      const target = e.target as HTMLElement | null;
+      // Allow context menu in text inputs, textareas, and explicitly selectable containers
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable ||
+          target.closest("[data-allow-context-menu]"))
+      ) {
+        return;
+      }
+      // Prevent browser inspect context menu on canvas/system UI
       e.preventDefault();
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Disable F12 (Developer Tools)
+      // Disable F12 (Developer Tools in production desktop mode)
       if (e.key === "F12") {
         e.preventDefault();
       }
 
-      // Disable Ctrl+R, Ctrl+Shift+R, F5 (Page Refresh)
-      if ((e.ctrlKey || e.metaKey) && (e.key === "r" || e.key === "R") || e.key === "F5") {
-        e.preventDefault();
-      }
-
-      // Disable Ctrl+P (Print)
-      if ((e.ctrlKey || e.metaKey) && (e.key === "p" || e.key === "P")) {
-        e.preventDefault();
-      }
-
-      // Disable Ctrl+S (Save Page)
+      // Handle Ctrl+S / Cmd+S for intentional document/project saving
       if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) {
         e.preventDefault();
+        window.dispatchEvent(new CustomEvent("app:save-shortcut"));
       }
 
-      // Disable Ctrl+U (View Page Source)
+      // Prevent accidental page source or browser print dialog
       if ((e.ctrlKey || e.metaKey) && (e.key === "u" || e.key === "U")) {
         e.preventDefault();
       }

@@ -1,6 +1,6 @@
 [package]
 name = "tissueai"
-version = "0.1.0"
+version = "1.0.0"
 description = "TissueAI - AI-Powered Tissue Analysis"
 authors = ["you"]
 edition = "2021"

@@ -138,7 +138,7 @@ export default function About() {
             Made with <Heart size={10} style={{ color: "#ef4444" }} /> by Amir Fard
           </p>
           <p style={{ color: "var(--text-5)" }} className="text-[11px] mt-1">
-            TissueAI v0.1.0 &mdash; {new Date().getFullYear()}
+            TissueAI v1.0.0 &mdash; {new Date().getFullYear()}
           </p>
         </div>
       </div>

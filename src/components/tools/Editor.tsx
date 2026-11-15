@@ -50,15 +50,15 @@ export default function Editor() {
 
   // Tool State
   const [tool, setTool] = useState<Tool>("brush");
-  const [primaryColor, setPrimaryColor] = useState("#c084fc");
-  const [secondaryColor, setSecondaryColor] = useState("#000000");
+  const [primaryColor, setPrimaryColor] = useState("#32D5E8");
+  const [secondaryColor, setSecondaryColor] = useState("#080D18");
   const [penThickness, setPenThickness] = useState(5);
   const [eraserThickness, setEraserThickness] = useState(20);
   const [brushType, setBrushType] = useState<BrushType>("default");
   const [brushHardness, setBrushHardness] = useState(80);
   const [brushOpacity, setBrushOpacity] = useState(100);
   const [fillColor, setFillColor] = useState("transparent");
-  const [strokeColor, setStrokeColor] = useState("#c084fc");
+  const [strokeColor, setStrokeColor] = useState("#32D5E8");
   const [fontSize, setFontSize] = useState(24);
   const [fontFamily, setFontFamily] = useState("Inter");
   const [fontBold, setFontBold] = useState(false);
@@ -755,6 +755,145 @@ export default function Editor() {
     setLayers(layers.map(l => l.id === id ? { ...l, visible: !l.visible } : l));
   };
 
+  const handleFlipH = () => {
+    const activeCanvas = canvasRef.current?.getActiveCanvas();
+    if (!activeCanvas) return;
+    const ctx = activeCanvas.getContext("2d");
+    if (!ctx) return;
+    const temp = document.createElement("canvas");
+    temp.width = activeCanvas.width;
+    temp.height = activeCanvas.height;
+    const tempCtx = temp.getContext("2d");
+    if (!tempCtx) return;
+    tempCtx.drawImage(activeCanvas, 0, 0);
+    ctx.clearRect(0, 0, activeCanvas.width, activeCanvas.height);
+    ctx.save();
+    ctx.translate(activeCanvas.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(temp, 0, 0);
+    ctx.restore();
+    canvasRef.current?.forceRender();
+    commitToHistory();
+  };
+
+  const handleFlipV = () => {
+    const activeCanvas = canvasRef.current?.getActiveCanvas();
+    if (!activeCanvas) return;
+    const ctx = activeCanvas.getContext("2d");
+    if (!ctx) return;
+    const temp = document.createElement("canvas");
+    temp.width = activeCanvas.width;
+    temp.height = activeCanvas.height;
+    const tempCtx = temp.getContext("2d");
+    if (!tempCtx) return;
+    tempCtx.drawImage(activeCanvas, 0, 0);
+    ctx.clearRect(0, 0, activeCanvas.width, activeCanvas.height);
+    ctx.save();
+    ctx.translate(0, activeCanvas.height);
+    ctx.scale(1, -1);
+    ctx.drawImage(temp, 0, 0);
+    ctx.restore();
+    canvasRef.current?.forceRender();
+    commitToHistory();
+  };
+
+  const handleRotate180 = () => {
+    const activeCanvas = canvasRef.current?.getActiveCanvas();
+    if (!activeCanvas) return;
+    const ctx = activeCanvas.getContext("2d");
+    if (!ctx) return;
+    const temp = document.createElement("canvas");
+    temp.width = activeCanvas.width;
+    temp.height = activeCanvas.height;
+    const tempCtx = temp.getContext("2d");
+    if (!tempCtx) return;
+    tempCtx.drawImage(activeCanvas, 0, 0);
+    ctx.clearRect(0, 0, activeCanvas.width, activeCanvas.height);
+    ctx.save();
+    ctx.translate(activeCanvas.width, activeCanvas.height);
+    ctx.rotate(Math.PI);
+    ctx.drawImage(temp, 0, 0);
+    ctx.restore();
+    canvasRef.current?.forceRender();
+    commitToHistory();
+  };
+
+  const handleRotate90 = (clockwise: boolean) => {
+    const oldW = canvasWidth;
+    const oldH = canvasHeight;
+    const newW = oldH;
+    const newH = oldW;
+
+    layers.forEach((layer) => {
+      const c = canvasRef.current?.getLayerCanvas(layer.id);
+      if (!c) return;
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      const temp = document.createElement("canvas");
+      temp.width = oldW;
+      temp.height = oldH;
+      const tempCtx = temp.getContext("2d");
+      if (!tempCtx) return;
+      tempCtx.drawImage(c, 0, 0);
+
+      c.width = newW;
+      c.height = newH;
+      ctx.clearRect(0, 0, newW, newH);
+      ctx.save();
+      if (clockwise) {
+        ctx.translate(newW, 0);
+        ctx.rotate(Math.PI / 2);
+      } else {
+        ctx.translate(0, newH);
+        ctx.rotate(-Math.PI / 2);
+      }
+      ctx.drawImage(temp, 0, 0);
+      ctx.restore();
+    });
+
+    setCanvasWidth(newW);
+    setCanvasHeight(newH);
+    canvasRef.current?.resizeAll(newW, newH);
+    canvasRef.current?.forceRender();
+    commitToHistory();
+  };
+
+  const handleCropToSelection = () => {
+    if (!selection || !selection.rect || selection.rect.w <= 0 || selection.rect.h <= 0) return;
+    const cropX = Math.round(selection.rect.x);
+    const cropY = Math.round(selection.rect.y);
+    const cropW = Math.round(selection.rect.w);
+    const cropH = Math.round(selection.rect.h);
+
+    const oldW = canvasWidth;
+    const oldH = canvasHeight;
+
+    layers.forEach((layer) => {
+      const c = canvasRef.current?.getLayerCanvas(layer.id);
+      if (!c) return;
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      const temp = document.createElement("canvas");
+      temp.width = oldW;
+      temp.height = oldH;
+      const tempCtx = temp.getContext("2d");
+      if (!tempCtx) return;
+      tempCtx.drawImage(c, 0, 0);
+
+      c.width = cropW;
+      c.height = cropH;
+      ctx.clearRect(0, 0, cropW, cropH);
+      ctx.drawImage(temp, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+    });
+
+    setCanvasWidth(cropW);
+    setCanvasHeight(cropH);
+    setSelection(null);
+    canvasRef.current?.resizeAll(cropW, cropH);
+    canvasRef.current?.forceRender();
+    commitToHistory();
+  };
+
   return (
     <div className="ed-container">
       <TopMenuBar
@@ -766,18 +905,27 @@ export default function Editor() {
         onRedo={handleRedo}
         onZoomIn={() => transform.zoomTo(transform.transform.zoom + 0.25)}
         onZoomOut={() => transform.zoomTo(transform.transform.zoom - 0.25)}
-        onZoomFit={() => {}}
+        onZoomFit={() => {
+          if (containerRef.current) {
+            transform.zoomToFit(
+              canvasWidth,
+              canvasHeight,
+              containerRef.current.clientWidth,
+              containerRef.current.clientHeight
+            );
+          }
+        }}
         onZoom100={() => transform.zoomTo(1)}
         onToggleRulers={() => setShowRulers(!showRulers)}
         onToggleGrid={() => setShowGrid(!showGrid)}
         onToggleStatusBar={() => setShowStatusBar(!showStatusBar)}
         onResize={() => setShowResizeDialog(true)}
-        onFlipH={() => {}}
-        onFlipV={() => {}}
-        onRotateLeft={() => {}}
-        onRotateRight={() => {}}
-        onRotate180={() => {}}
-        onCropToSelection={() => {}}
+        onFlipH={handleFlipH}
+        onFlipV={handleFlipV}
+        onRotateLeft={() => handleRotate90(false)}
+        onRotateRight={() => handleRotate90(true)}
+        onRotate180={handleRotate180}
+        onCropToSelection={handleCropToSelection}
         showRulers={showRulers}
         showGrid={showGrid}
         showStatusBar={showStatusBar}
@@ -887,15 +1035,30 @@ export default function Editor() {
               />
             </div>
           ) : (
-            <div className="text-center text-white/50 z-10 p-12 ed-glass-panel rounded-2xl flex flex-col items-center">
-              <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center mb-6 shadow-inner">
-                <Upload size={32} className="text-white/40" />
+            <div className="text-center text-white/50 z-10 p-10 ed-glass-panel rounded-2xl flex flex-col items-center max-w-md border border-white/[0.08] shadow-2xl">
+              <div className="w-16 h-16 rounded-2xl bg-[#32D5E8]/10 border border-[#32D5E8]/20 flex items-center justify-center mb-5 shadow-[0_0_24px_rgba(50,213,232,0.15)]">
+                <Upload size={28} className="text-[#32D5E8]" />
               </div>
-              <h2 className="text-xl font-semibold text-white/90 mb-2">TissueAI Image Editor</h2>
-              <p className="text-sm mb-8 text-white/40">Photoshop-grade medical image analysis</p>
-              <div className="flex gap-4">
-                <button onClick={handleLoadImage} className="ed-tool-btn px-6 w-auto font-medium text-white shadow-lg bg-[#5BA8F5]/20 hover:bg-[#5BA8F5]/40 border border-[#5BA8F5]/30">Open Image</button>
-                <button onClick={() => setShowNewDialog(true)} className="ed-tool-btn px-6 w-auto font-medium">New Canvas</button>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] uppercase tracking-wider text-[#32D5E8] font-semibold mb-2">
+                Digital Pathology Studio
+              </div>
+              <h2 className="text-xl font-bold text-[#E8EEF8] mb-1.5">Medical Image Editor</h2>
+              <p className="text-xs text-[#8998AE] mb-6 leading-relaxed max-w-xs">
+                Inspect, annotate, layer, and process high-resolution pathology sections & microscopic images.
+              </p>
+              <div className="flex items-center gap-3 w-full">
+                <button
+                  onClick={handleLoadImage}
+                  className="flex-1 py-2.5 px-4 rounded-xl font-semibold text-xs text-[#080D18] bg-[#32D5E8] hover:bg-[#32D5E8]/90 shadow-[0_0_20px_rgba(50,213,232,0.3)] transition-all cursor-pointer"
+                >
+                  Open Image
+                </button>
+                <button
+                  onClick={() => setShowNewDialog(true)}
+                  className="flex-1 py-2.5 px-4 rounded-xl font-medium text-xs text-[#E8EEF8] bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] transition-all cursor-pointer"
+                >
+                  New Canvas
+                </button>
               </div>
             </div>
           )}

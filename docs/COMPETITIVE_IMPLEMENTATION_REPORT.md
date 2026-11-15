@@ -29,3 +29,4 @@ In response to the competitive gap analysis (`TISSUEAI_COMPETITIVE_FEATURE_GAP_A
 
 ### 4. Anisotropic Physical Calibration (`CAL-001`)
 - Implemented anisotropic physical perimeter using Ramanujan's ellipse approximation and vertex-wise scaling for polygons.
+

@@ -161,25 +161,27 @@ export default function TopMenuBar(props: TopMenuBarProps) {
   ];
 
   return (
-    <div ref={menuRef} className="ed-topbar">
+    <div ref={menuRef} className="ed-topbar bg-[#0B1220] border-b border-white/[0.07]">
       <div className="flex items-center">
         {menus.map((menu) => (
           <div key={menu.label} className="relative">
             <button
               onClick={() => setOpenMenu(openMenu === menu.label ? null : menu.label)}
               onMouseEnter={() => openMenu && setOpenMenu(menu.label)}
-              className={`px-3 py-1 text-xs rounded hover:bg-white/10 transition-colors ${
-                openMenu === menu.label ? "bg-white/10 text-white" : "text-white/70"
+              className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+                openMenu === menu.label
+                  ? "bg-white/[0.08] text-[#32D5E8]"
+                  : "text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.04]"
               }`}
             >
               {menu.label}
             </button>
             
             {openMenu === menu.label && (
-              <div className="absolute top-full left-0 mt-1 min-w-[220px] py-1.5 rounded-lg bg-[rgba(15,20,30,0.95)] backdrop-blur-xl border border-white/10 shadow-2xl z-50 animate-fade-in">
+              <div className="absolute top-full left-0 mt-1 min-w-[220px] py-1.5 rounded-xl bg-[#151F30]/95 backdrop-blur-2xl border border-white/[0.08] shadow-[0_16px_36px_rgba(0,0,0,0.6)] z-50 animate-fade-in">
                 {menu.items.map((item, i) =>
                   item.divider ? (
-                    <div key={i} className="h-px bg-white/10 my-1.5 mx-2" />
+                    <div key={i} className="h-px bg-white/[0.07] my-1 mx-2" />
                   ) : (
                     <button
                       key={i}
@@ -188,10 +190,10 @@ export default function TopMenuBar(props: TopMenuBarProps) {
                         setOpenMenu(null);
                       }}
                       disabled={item.disabled}
-                      className="w-full flex items-center justify-between px-4 py-1.5 text-xs text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                      className="w-full flex items-center justify-between px-3.5 py-1.5 text-xs text-[#E8EEF8]/90 hover:bg-[#32D5E8]/10 hover:text-[#32D5E8] disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
                     >
                       <span>{item.label}</span>
-                      {item.shortcut && <span className="text-white/40 ml-4 font-mono">{item.shortcut}</span>}
+                      {item.shortcut && <span className="text-[#8998AE] ml-4 font-mono text-[10px]">{item.shortcut}</span>}
                     </button>
                   )
                 )}

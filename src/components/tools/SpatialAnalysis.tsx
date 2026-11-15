@@ -60,22 +60,58 @@ export default function SpatialAnalysis() {
   // Helper to load image bytes and create preview
   const loadImageBytes = async (path: string): Promise<{ bytes: number[]; preview: string }> => {
     const raw = await invoke<number[]>("read_file_bytes", { path });
-    const b64 = btoa(raw.map((b) => String.fromCharCode(b)).join(""));
-    const preview = `data:image/png;base64,${b64}`;
+    const uint8 = new Uint8Array(raw);
+    const ext = path.split(".").pop()?.toLowerCase() || "png";
+    const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/png";
+    let preview: string;
+    try {
+      const blob = new Blob([uint8], { type: mime });
+      preview = URL.createObjectURL(blob);
+    } catch {
+      let binary = "";
+      const len = uint8.byteLength;
+      const chunkSize = 8192;
+      for (let i = 0; i < len; i += chunkSize) {
+        binary += String.fromCharCode.apply(
+          null,
+          uint8.subarray(i, Math.min(i + chunkSize, len)) as unknown as number[]
+        );
+      }
+      preview = `data:${mime};base64,${btoa(binary)}`;
+    }
     return { bytes: raw, preview };
+  };
+
+  // Helper to extract true grayscale pixel intensities from an image preview URL
+  const loadChannelPixels = async (previewUrl: string): Promise<number[]> => {
+    const img = new Image();
+    img.src = previewUrl;
+    await new Promise<void>((res) => (img.onload = () => res()));
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth || 256;
+    canvas.height = img.naturalHeight || 256;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return [];
+    ctx.drawImage(img, 0, 0);
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const gray: number[] = new Array(canvas.width * canvas.height);
+    for (let i = 0; i < gray.length; i++) {
+      gray[i] = Math.round(0.299 * imgData[i * 4] + 0.587 * imgData[i * 4 + 1] + 0.114 * imgData[i * 4 + 2]);
+    }
+    return gray;
   };
 
   // Run Colocalization
   const handleRunColocalization = async () => {
-    if (!ch1Path || !ch2Path) {
+    if (!ch1Path || !ch2Path || !ch1Preview || !ch2Preview) {
       setError("Please load both Channel 1 and Channel 2 images.");
       return;
     }
     try {
       setIsProcessing(true);
       setError(null);
-      const ch1Data = await invoke<number[]>("read_file_bytes", { path: ch1Path });
-      const ch2Data = await invoke<number[]>("read_file_bytes", { path: ch2Path });
+      const ch1Data = await loadChannelPixels(ch1Preview);
+      const ch2Data = await loadChannelPixels(ch2Preview);
 
       // Run Colocalization Engine
       const result = await invoke<ColocalizationResult>("spatial_colocalization_analyze", {
@@ -126,14 +162,14 @@ export default function SpatialAnalysis() {
 
   // Run Directionality
   const handleRunDirectionality = async () => {
-    if (!dirImagePath) {
+    if (!dirImagePath || !dirImagePreview) {
       setError("Please select an image for directionality analysis.");
       return;
     }
     try {
       setIsProcessing(true);
       setError(null);
-      const raw = await invoke<number[]>("read_file_bytes", { path: dirImagePath });
+      const gray = await loadChannelPixels(dirImagePreview);
 
       // Load dimension from image
       const img = new Image();
@@ -142,7 +178,7 @@ export default function SpatialAnalysis() {
 
       const result = await invoke<DirectionalityResult>("spatial_directionality_analyze", {
         params: {
-          image: raw,
+          image: gray,
           width: img.naturalWidth || 256,
           height: img.naturalHeight || 256,
           num_bins: numBins,
@@ -159,7 +195,7 @@ export default function SpatialAnalysis() {
 
   // Run Registration
   const handleRunRegistration = async () => {
-    if (!fixedPath || !movingPath) {
+    if (!fixedPath || !movingPath || !fixedPreview || !movingPreview) {
       setError("Please select both Fixed and Moving images.");
       return;
     }
@@ -172,8 +208,8 @@ export default function SpatialAnalysis() {
       setEstimatedAffine(affine);
 
       // 2. Resample moving image to fixed coordinate space
-      const movingRaw = await invoke<number[]>("read_file_bytes", { path: movingPath });
-      const fixedRaw = await invoke<number[]>("read_file_bytes", { path: fixedPath });
+      const fixedRaw = await loadChannelPixels(fixedPreview);
+      const movingRaw = await loadChannelPixels(movingPreview);
 
       const imgFixed = new Image();
       imgFixed.src = fixedPreview || "";
@@ -199,9 +235,24 @@ export default function SpatialAnalysis() {
         },
       });
 
-      // Create preview for aligned image
-      const b64 = btoa(resampledBytes.map((b) => String.fromCharCode(b)).join(""));
-      setAlignedPreview(`data:image/png;base64,${b64}`);
+      // Create preview for aligned image using canvas imageData
+      const canvas = document.createElement("canvas");
+      canvas.width = fw;
+      canvas.height = fh;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        const imgData = ctx.createImageData(fw, fh);
+        for (let i = 0; i < resampledBytes.length; i++) {
+          const v = resampledBytes[i];
+          const idx = i * 4;
+          imgData.data[idx] = v;
+          imgData.data[idx + 1] = v;
+          imgData.data[idx + 2] = v;
+          imgData.data[idx + 3] = 255;
+        }
+        ctx.putImageData(imgData, 0, 0);
+        setAlignedPreview(canvas.toDataURL());
+      }
 
       // 3. Compute Metrics
       const metrics = await invoke<RegistrationMetrics>("reg_evaluate_metrics", {

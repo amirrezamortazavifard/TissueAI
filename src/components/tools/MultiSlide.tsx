@@ -48,7 +48,7 @@ async function fileToBase64(path: string): Promise<string> {
   return `data:image/jpeg;base64,${btoa(binary)}`;
 }
 
-function CircularProgress({ value, max, size = 56, strokeWidth = 4, color = "#4FC3F7", label, sub }: {
+function CircularProgress({ value, max, size = 56, strokeWidth = 4, color = "#32D5E8", label, sub }: {
   value: number; max: number; size?: number; strokeWidth?: number; color?: string; label: string; sub?: string;
 }) {
   const r = (size - strokeWidth) / 2;
@@ -85,6 +85,7 @@ export default function MultiSlide() {
   const [models, setModels] = useState<string[]>([]);
   const [confidence, setConfidence] = useState(50);
   const [nms, setNms] = useState(45);
+  const [showDashboardModal, setShowDashboardModal] = useState(false);
   const modelsDirRef = useRef("");
 
   useEffect(() => { loadModels(); }, []);
@@ -132,14 +133,14 @@ export default function MultiSlide() {
 
   const moveUp = (index: number) => {
     if (index === 0) return;
-    setImages(prev => { const n = [...prev]; [n[index - 1], n[index]] = [n[index], n[index - 1]]; return n; });
+    setImages(prev => { const n = [...prev];[n[index - 1], n[index]] = [n[index], n[index - 1]]; return n; });
     if (selectedIndex === index) setSelectedIndex(index - 1);
     else if (selectedIndex === index - 1) setSelectedIndex(index);
   };
 
   const moveDown = (index: number) => {
     if (index >= images.length - 1) return;
-    setImages(prev => { const n = [...prev]; [n[index], n[index + 1]] = [n[index + 1], n[index]]; return n; });
+    setImages(prev => { const n = [...prev];[n[index], n[index + 1]] = [n[index + 1], n[index]]; return n; });
     if (selectedIndex === index) setSelectedIndex(index + 1);
     else if (selectedIndex === index + 1) setSelectedIndex(index);
   };
@@ -217,7 +218,7 @@ export default function MultiSlide() {
   const statusIcon = (status: ImageItem["status"]) => {
     switch (status) {
       case "completed": return <CheckCircle size={12} style={{ color: "#22c55e" }} />;
-      case "scanning": return <Loader2 size={12} className="animate-spin" style={{ color: "#4FC3F7" }} />;
+      case "scanning": return <Loader2 size={12} className="animate-spin text-[#32D5E8]" />;
       case "error": return <AlertCircle size={12} style={{ color: "#ef4444" }} />;
       default: return <div className="w-3 h-3 rounded-full" style={{ background: "var(--text-5)", opacity: 0.3 }} />;
     }
@@ -232,7 +233,7 @@ export default function MultiSlide() {
         </span>);
       case "scanning": return (
         <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1"
-          style={{ color: "#4FC3F7", background: "#4FC3F718" }}>
+          style={{ color: "#32D5E8", background: "rgba(50, 213, 232, 0.1)" }}>
           <Loader2 size={9} className="animate-spin" /> Scanning...
         </span>);
       case "error": return (
@@ -255,7 +256,7 @@ export default function MultiSlide() {
         {/* Stats Bar */}
         <div className="flex items-stretch gap-3 shrink-0">
           {[
-            { label: "Total Slides", value: images.length, color: "#4FC3F7", sub: `${completedCount} completed` },
+            { label: "Total Slides", value: images.length, color: "#32D5E8", sub: `${completedCount} completed` },
             { label: "Completed Scans", value: completedCount, color: "#22c55e", sub: results.length > 0 ? `${Math.round(completedCount / Math.max(results.length, 1) * 100)}%` : undefined },
             { label: "Total Objects Detected", value: totalDetections, color: "#f59e0b", sub: totalDetections > 0 ? `avg ${Math.round(totalDetections / Math.max(completedCount, 1))}` : undefined },
             { label: "Total Analysis Duration", value: totalTime > 0 ? (totalTime / 1000).toFixed(1) : "0", color: "#8b5cf6", sub: "seconds", isTime: true },
@@ -300,7 +301,7 @@ export default function MultiSlide() {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <span style={{ color: "var(--text-4)" }} className="text-[9px] font-bold tracking-widest uppercase">Confidence</span>
-                    <span style={{ color: "#4FC3F7" }} className="text-[11px] font-bold">{confidence}%</span>
+                    <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{confidence}%</span>
                   </div>
                   <input type="range" min={10} max={99} value={confidence}
                     onChange={(e) => setConfidence(Number(e.target.value))} />
@@ -308,7 +309,7 @@ export default function MultiSlide() {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <span style={{ color: "var(--text-4)" }} className="text-[9px] font-bold tracking-widest uppercase">NMS</span>
-                    <span style={{ color: "#4FC3F7" }} className="text-[11px] font-bold">{nms}%</span>
+                    <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{nms}%</span>
                   </div>
                   <input type="range" min={10} max={90} value={nms}
                     onChange={(e) => setNms(Number(e.target.value))} />
@@ -323,7 +324,7 @@ export default function MultiSlide() {
                   Input Queue
                 </span>
                 <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full"
-                  style={{ color: "#4FC3F7", background: "#4FC3F715" }}>
+                  style={{ color: "#32D5E8", background: "rgba(50, 213, 232, 0.1)" }}>
                   {images.length}
                 </span>
               </div>
@@ -339,8 +340,8 @@ export default function MultiSlide() {
                   <div key={img.path} onClick={() => setSelectedIndex(i)}
                     className="flex items-center gap-2 p-1.5 rounded-lg cursor-pointer transition-all"
                     style={{
-                      background: selectedIndex === i ? "#4FC3F710" : "transparent",
-                      border: `1px solid ${selectedIndex === i ? "#4FC3F730" : "transparent"}`,
+                      background: selectedIndex === i ? "rgba(50, 213, 232, 0.08)" : "transparent",
+                      border: `1px solid ${selectedIndex === i ? "rgba(50, 213, 232, 0.25)" : "transparent"}`,
                     }}>
                     <span className="text-[10px] font-bold w-4 text-right shrink-0" style={{ color: "var(--text-5)" }}>
                       {i + 1}
@@ -406,13 +407,13 @@ export default function MultiSlide() {
                 <div className="flex items-center justify-between">
                   <span style={{ color: "var(--text-4)" }} className="text-[9px] font-bold tracking-widest uppercase">Batch Progress</span>
                   {progress.total > 0 && (
-                    <span style={{ color: "#4FC3F7" }} className="text-[11px] font-bold">{progressPct}%</span>
+                    <span className="text-[11px] font-bold text-[#32D5E8]">{progressPct}%</span>
                   )}
                 </div>
                 {progress.total > 0 && (
                   <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--bg-2)" }}>
-                    <div className="h-full rounded-full transition-all duration-500"
-                      style={{ width: `${progressPct}%`, background: "linear-gradient(90deg, #4FC3F7, #2196F3)" }} />
+                    <div className="h-full rounded-full transition-all duration-500 bg-[#32D5E8]"
+                      style={{ width: `${progressPct}%` }} />
                   </div>
                 )}
                 <p className="text-[10px]" style={{ color: "var(--text-3)" }}>
@@ -437,8 +438,11 @@ export default function MultiSlide() {
                   className="btn-glass flex items-center gap-1.5 text-[10px] font-semibold px-3 py-1.5">
                   <Download size={11} /> EXPORT CSV DATA
                 </button>
-                <button disabled={results.length === 0}
-                  className="btn-glass flex items-center gap-1.5 text-[10px] font-semibold px-3 py-1.5">
+                <button
+                  onClick={() => setShowDashboardModal(true)}
+                  disabled={results.length === 0}
+                  className="btn-glass flex items-center gap-1.5 text-[10px] font-semibold px-3 py-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
                   <LayoutGrid size={11} /> VIEW RESULTS DASHBOARD
                 </button>
               </div>
@@ -468,7 +472,7 @@ export default function MultiSlide() {
                           className="cursor-pointer transition-all"
                           style={{
                             borderBottom: "1px solid var(--border-2)",
-                            background: isSelected ? "#4FC3F708" : "transparent",
+                            background: isSelected ? "rgba(50, 213, 232, 0.05)" : "transparent",
                           }}>
                           <td className="px-3 py-2 text-[11px] font-bold" style={{ color: "var(--text-4)" }}>{i + 1}</td>
                           <td className="px-3 py-2">
@@ -490,7 +494,7 @@ export default function MultiSlide() {
                           <td className="px-3 py-2 text-center">
                             {result ? (
                               <span className="text-[11px] font-bold px-2 py-0.5 rounded-full"
-                                style={{ color: result.detection_count > 0 ? "#4FC3F7" : "var(--text-5)", background: result.detection_count > 0 ? "#4FC3F715" : "var(--bg-2)" }}>
+                                style={{ color: result.detection_count > 0 ? "#32D5E8" : "var(--text-5)", background: result.detection_count > 0 ? "rgba(50, 213, 232, 0.1)" : "var(--bg-2)" }}>
                                 {result.detection_count}
                               </span>
                             ) : (
@@ -535,6 +539,87 @@ export default function MultiSlide() {
           </div>
         </div>
       </div>
+
+      {/* Results Dashboard Modal */}
+      {showDashboardModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="glass-panel w-full max-w-3xl max-h-[80vh] flex flex-col p-5 border border-white/[0.07] bg-[#151F30] rounded-xl shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-white/[0.07]">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-[#32D5E8]/10 border border-[#32D5E8]/20 flex items-center justify-center text-[#32D5E8]">
+                  <LayoutGrid size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#E8EEF8]">Batch Analysis Results Dashboard</h3>
+                  <p className="text-[11px] text-[#8998AE]">Statistical summary across {results.length} processed slides</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowDashboardModal(false)}
+                className="btn-glass px-2.5 py-1 text-xs text-[#8998AE] hover:text-[#E8EEF8]"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 my-4">
+              <div className="glass-card p-3 rounded-lg border border-white/[0.07] bg-[#101827]">
+                <div className="text-[10px] text-[#8998AE] uppercase tracking-wider font-semibold">Total Cells Detected</div>
+                <div className="text-xl font-bold font-mono text-[#32D5E8] mt-1">{totalDetections.toLocaleString()}</div>
+                <div className="text-[10px] text-[#607085] mt-0.5">Avg {(totalDetections / Math.max(results.length, 1)).toFixed(1)} per slide</div>
+              </div>
+              <div className="glass-card p-3 rounded-lg border border-white/[0.07] bg-[#101827]">
+                <div className="text-[10px] text-[#8998AE] uppercase tracking-wider font-semibold">Average Scan Time</div>
+                <div className="text-xl font-bold font-mono text-[#20C997] mt-1">{(totalTime / Math.max(results.length, 1)).toFixed(0)} ms</div>
+                <div className="text-[10px] text-[#607085] mt-0.5">Total: {(totalTime / 1000).toFixed(2)}s</div>
+              </div>
+              <div className="glass-card p-3 rounded-lg border border-white/[0.07] bg-[#101827]">
+                <div className="text-[10px] text-[#8998AE] uppercase tracking-wider font-semibold">Success Rate</div>
+                <div className="text-xl font-bold font-mono text-[#579DFF] mt-1">
+                  {results.length > 0 ? `${Math.round((completedCount / results.length) * 100)}%` : "0%"}
+                </div>
+                <div className="text-[10px] text-[#607085] mt-0.5">{completedCount} of {results.length} slides OK</div>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto border border-white/[0.07] rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-white/[0.02] border-b border-white/[0.07] text-[10px] text-[#8998AE] uppercase tracking-wider">
+                  <tr>
+                    <th className="p-2.5">Slide Name</th>
+                    <th className="p-2.5 text-center">Detections</th>
+                    <th className="p-2.5 text-center">Time (ms)</th>
+                    <th className="p-2.5 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.05] font-mono text-[11px]">
+                  {results.map((r, idx) => (
+                    <tr key={idx} className="hover:bg-white/[0.02]">
+                      <td className="p-2.5 text-[#E8EEF8] truncate max-w-[200px]">{r.file_name}</td>
+                      <td className="p-2.5 text-center font-bold text-[#32D5E8]">{r.detection_count}</td>
+                      <td className="p-2.5 text-center text-[#8998AE]">{r.processing_time_ms.toFixed(0)}</td>
+                      <td className="p-2.5 text-center">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] ${r.status === "completed" ? "bg-[#20C997]/15 text-[#20C997] border border-[#20C997]/30" : "bg-[#F16B75]/15 text-[#F16B75] border border-[#F16B75]/30"}`}>
+                          {r.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-white/[0.07]">
+              <button
+                onClick={exportCsv}
+                className="btn-glass px-4 py-2 text-xs font-semibold text-[#32D5E8] flex items-center gap-1.5"
+              >
+                <Download size={13} /> Export Batch CSV
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

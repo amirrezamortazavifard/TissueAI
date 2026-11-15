@@ -49,8 +49,25 @@ export default function Morphometry() {
   // Helper to load image bytes and preview
   const loadImageBytes = async (path: string): Promise<{ bytes: number[]; preview: string }> => {
     const raw = await invoke<number[]>("read_file_bytes", { path });
-    const b64 = btoa(raw.map((b) => String.fromCharCode(b)).join(""));
-    const preview = `data:image/png;base64,${b64}`;
+    const uint8 = new Uint8Array(raw);
+    const ext = path.split(".").pop()?.toLowerCase() || "png";
+    const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/png";
+    let preview: string;
+    try {
+      const blob = new Blob([uint8], { type: mime });
+      preview = URL.createObjectURL(blob);
+    } catch {
+      let binary = "";
+      const len = uint8.byteLength;
+      const chunkSize = 8192;
+      for (let i = 0; i < len; i += chunkSize) {
+        binary += String.fromCharCode.apply(
+          null,
+          uint8.subarray(i, Math.min(i + chunkSize, len)) as unknown as number[]
+        );
+      }
+      preview = `data:${mime};base64,${btoa(binary)}`;
+    }
     return { bytes: raw, preview };
   };
 
@@ -63,7 +80,6 @@ export default function Morphometry() {
     try {
       setIsProcessing(true);
       setError(null);
-      const raw = await invoke<number[]>("read_file_bytes", { path: maskPath });
 
       const img = new Image();
       img.src = maskPreview || "";
@@ -72,12 +88,23 @@ export default function Morphometry() {
       const w = img.naturalWidth || 100;
       const h = img.naturalHeight || 100;
 
-      // Convert grayscale/RGB bytes to boolean mask
-      const boolMask: boolean[] = [];
-      const step = raw.length >= w * h * 3 ? 3 : 1;
+      // Extract real raster luminance via offscreen canvas
+      const offscreenCanvas = document.createElement("canvas");
+      offscreenCanvas.width = w;
+      offscreenCanvas.height = h;
+      const offscreenCtx = offscreenCanvas.getContext("2d");
+      if (!offscreenCtx) throw new Error("Could not initialize 2D context");
+      offscreenCtx.drawImage(img, 0, 0);
+      const imgData = offscreenCtx.getImageData(0, 0, w, h).data;
+
+      // Convert grayscale/RGB pixels to boolean mask
+      const boolMask: boolean[] = new Array(w * h);
       for (let i = 0; i < w * h; i++) {
-        const val = raw[i * step] || 0;
-        boolMask.push(val > 128);
+        const r = imgData[i * 4];
+        const g = imgData[i * 4 + 1];
+        const b = imgData[i * 4 + 2];
+        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        boolMask[i] = gray > 128;
       }
 
       // Thin mask (Zhang-Suen)
@@ -148,7 +175,6 @@ export default function Morphometry() {
     try {
       setIsProcessing(true);
       setError(null);
-      const raw = await invoke<number[]>("read_file_bytes", { path: wsImagePath });
 
       const img = new Image();
       img.src = wsPreview || "";
@@ -157,11 +183,21 @@ export default function Morphometry() {
       const w = img.naturalWidth || 100;
       const h = img.naturalHeight || 100;
 
-      const boolMask: boolean[] = [];
-      const step = raw.length >= w * h * 3 ? 3 : 1;
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Could not initialize 2D context");
+      ctx.drawImage(img, 0, 0);
+      const imgData = ctx.getImageData(0, 0, w, h).data;
+
+      const boolMask: boolean[] = new Array(w * h);
       for (let i = 0; i < w * h; i++) {
-        const val = raw[i * step] || 0;
-        boolMask.push(val > 128);
+        const r = imgData[i * 4];
+        const g = imgData[i * 4 + 1];
+        const b = imgData[i * 4 + 2];
+        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        boolMask[i] = gray > 128;
       }
 
       // Call proc_watershed

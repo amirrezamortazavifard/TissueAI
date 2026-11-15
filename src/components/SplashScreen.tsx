@@ -136,7 +136,7 @@ export default function SplashScreen({ onComplete }: { onComplete?: () => void }
           <h1 className="splash-title">TissueAI</h1>
           <div className="splash-subtitle-row">
             <span className="splash-subtitle">Histopathology Intelligence</span>
-            <span className="splash-version">v0.1.0</span>
+            <span className="splash-version">v1.0.0</span>
           </div>
         </div>
 

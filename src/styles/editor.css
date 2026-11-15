@@ -2,17 +2,17 @@
 
 :root {
   /* Editor specific variables */
-  --ed-bg-color: #05070c;
-  --ed-glass-bg: rgba(14, 18, 28, 0.75);
-  --ed-glass-border: rgba(255, 255, 255, 0.12);
+  --ed-bg-color: #080D18;
+  --ed-glass-bg: rgba(16, 24, 39, 0.85);
+  --ed-glass-border: rgba(255, 255, 255, 0.07);
   --ed-glass-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.5);
-  --ed-text-primary: rgba(255, 255, 255, 0.95);
-  --ed-text-secondary: rgba(255, 255, 255, 0.6);
-  --ed-accent: #c084fc;
-  --ed-accent-glow: rgba(192, 132, 252, 0.4);
-  --ed-btn-bg: rgba(255, 255, 255, 0.05);
-  --ed-btn-hover: rgba(255, 255, 255, 0.12);
-  --ed-btn-active: rgba(192, 132, 252, 0.2);
+  --ed-text-primary: #E8EEF8;
+  --ed-text-secondary: #8998AE;
+  --ed-accent: #32D5E8;
+  --ed-accent-glow: rgba(50, 213, 232, 0.35);
+  --ed-btn-bg: rgba(255, 255, 255, 0.04);
+  --ed-btn-hover: rgba(255, 255, 255, 0.08);
+  --ed-btn-active: rgba(50, 213, 232, 0.15);
   --ed-neumorph-shadow-out: 2px 2px 6px rgba(0, 0, 0, 0.6), -1px -1px 3px rgba(255, 255, 255, 0.04);
   --ed-neumorph-shadow-in: inset 2px 2px 5px rgba(0, 0, 0, 0.7), inset -1px -1px 3px rgba(255, 255, 255, 0.03);
 }
@@ -301,19 +301,26 @@
 }
 
 /* Custom Sliders */
-.ed-slider {
+.ed-slider,
+.ed-contextbar input[type="range"],
+.ed-right-panel input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
-  min-width: 60px;
+  width: 72px !important;
+  min-width: 60px !important;
+  max-width: 90px !important;
   height: 4px;
   background: rgba(255, 255, 255, 0.15);
   border-radius: 2px;
   outline: none;
   box-shadow: inset 0 1px 2px rgba(0,0,0,0.5);
+  flex: 0 0 72px !important;
   flex-shrink: 0;
 }
 
-.ed-slider::-webkit-slider-thumb {
+.ed-slider::-webkit-slider-thumb,
+.ed-contextbar input[type="range"]::-webkit-slider-thumb,
+.ed-right-panel input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 12px;
@@ -325,7 +332,9 @@
   transition: transform 0.1s ease;
 }
 
-.ed-slider::-webkit-slider-thumb:hover {
+.ed-slider::-webkit-slider-thumb:hover,
+.ed-contextbar input[type="range"]::-webkit-slider-thumb:hover,
+.ed-right-panel input[type="range"]::-webkit-slider-thumb:hover {
   transform: scale(1.25);
 }
 
@@ -368,7 +377,7 @@
 }
 
 .ed-select:hover {
-  border-color: rgba(192, 132, 252, 0.5) !important;
+  border-color: rgba(50, 213, 232, 0.5) !important;
   background-color: rgba(25, 32, 50, 0.95) !important;
 }
 

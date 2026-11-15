@@ -31,12 +31,36 @@ interface DetectionInfo {
   thumbnail?: string;
 }
 
-const BOX_COLOR = "#4FC3F7";
+const BOX_COLOR = "#32D5E8";
 
-async function fileToBase64(path: string): Promise<string> {
+async function fileToImageUrl(path: string): Promise<string> {
   const bytes = await invoke<number[]>("read_file_bytes", { path });
-  const binary = bytes.map(b => String.fromCharCode(b)).join('');
-  return `data:image/jpeg;base64,${btoa(binary)}`;
+  const uint8 = new Uint8Array(bytes);
+  const ext = path.split(".").pop()?.toLowerCase() || "jpeg";
+  const mimeMap: Record<string, string> = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    bmp: "image/bmp",
+    webp: "image/webp",
+    gif: "image/gif",
+  };
+  const mime = mimeMap[ext] || "image/jpeg";
+  try {
+    const blob = new Blob([uint8], { type: mime });
+    return URL.createObjectURL(blob);
+  } catch {
+    let binary = "";
+    const len = uint8.byteLength;
+    const chunkSize = 8192;
+    for (let i = 0; i < len; i += chunkSize) {
+      binary += String.fromCharCode.apply(
+        null,
+        uint8.subarray(i, Math.min(i + chunkSize, len)) as unknown as number[]
+      );
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+  }
 }
 
 function generateThumbnail(
@@ -138,8 +162,9 @@ export default function Detection() {
 
     const gen = async () => {
       const map = new Map<number, string>();
+      const targetDetections = detections.slice(0, 60);
       await Promise.all(
-        detections.map(async (det) => {
+        targetDetections.map(async (det) => {
           const box = det.original_box;
           const left = box.x - box.width / 2;
           const top = box.y - box.height / 2;
@@ -422,8 +447,8 @@ export default function Detection() {
         setThumbnails(new Map());
 
         try {
-          const base64 = await fileToBase64(selected);
-          setImagePreview(base64);
+          const fileUrl = await fileToImageUrl(selected);
+          setImagePreview(fileUrl);
 
           const img = new window.Image();
           await new Promise<void>((resolve, reject) => {
@@ -431,12 +456,13 @@ export default function Detection() {
               setImageSize({ w: img.naturalWidth, h: img.naturalHeight });
               resolve();
             };
-            img.onerror = reject;
-            img.src = base64;
+            img.onerror = () => reject(new Error("Image decoder failed on selected file"));
+            img.src = fileUrl;
           });
-        } catch (e) {
-          setError(`Failed to load image: ${e}`);
-          notif.error(`Failed to load image: ${e}`);
+        } catch (e: any) {
+          const errMsg = e?.message || (typeof e === "string" ? e : "Error decoding image");
+          setError(`Failed to load image: ${errMsg}`);
+          notif.error(`Failed to load image: ${errMsg}`);
         }
       }
     } catch (e) {
@@ -572,7 +598,7 @@ export default function Detection() {
               )}
               <button onClick={handleSelectImage}
                 className="mt-1.5 text-[9px] font-semibold px-2.5 py-1 rounded-md transition-all"
-                style={{ color: "#4FC3F7", background: "#4FC3F715", border: "1px solid #4FC3F730" }}>
+                style={{ color: "#32D5E8", background: "rgba(50, 213, 232, 0.1)", border: "1px solid rgba(50, 213, 232, 0.25)" }}>
                 Change Image
               </button>
             </div>
@@ -602,7 +628,7 @@ export default function Detection() {
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase">Confidence</span>
-              <span style={{ color: "#4FC3F7" }} className="text-[11px] font-bold">{confidenceThreshold}%</span>
+              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{confidenceThreshold}%</span>
             </div>
             <input type="range" min="0" max="100" value={confidenceThreshold}
               onChange={(e) => setConfidenceThreshold(Number(e.target.value))} />
@@ -610,7 +636,7 @@ export default function Detection() {
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase">NMS Threshold</span>
-              <span style={{ color: "#4FC3F7" }} className="text-[11px] font-bold">{nmsThreshold}%</span>
+              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{nmsThreshold}%</span>
             </div>
             <input type="range" min="0" max="100" value={nmsThreshold}
               onChange={(e) => setNmsThreshold(Number(e.target.value))} />
@@ -637,8 +663,8 @@ export default function Detection() {
                     <button key={id} onClick={() => toggleClassVisibility(id)}
                       className="w-full flex items-center gap-2 p-1.5 rounded-lg transition-all text-[11px]"
                       style={{
-                        background: isHidden ? "transparent" : "#4FC3F710",
-                        border: `1px solid ${isHidden ? "var(--border-2)" : "#4FC3F730"}`,
+                        background: isHidden ? "transparent" : "rgba(50, 213, 232, 0.08)",
+                        border: `1px solid ${isHidden ? "rgba(255, 255, 255, 0.07)" : "rgba(50, 213, 232, 0.25)"}`,
                         color: isHidden ? "var(--text-5)" : "var(--text-2)",
                       }}>
                       <div className="w-2.5 h-2.5 rounded-sm shrink-0"
@@ -738,18 +764,18 @@ export default function Detection() {
               <div className="absolute top-4 right-4 animate-fade-in">
                 <div className="relative w-16 h-16 flex items-center justify-center">
                   <svg className="absolute inset-0 w-full h-full" viewBox="0 0 64 64">
-                    <circle cx="32" cy="32" r="28" fill="none" stroke="#4FC3F715" strokeWidth="3" />
-                    <circle cx="32" cy="32" r="28" fill="none" stroke="#4FC3F7" strokeWidth="3"
+                    <circle cx="32" cy="32" r="28" fill="none" stroke="rgba(50, 213, 232, 0.15)" strokeWidth="3" />
+                    <circle cx="32" cy="32" r="28" fill="none" stroke="#32D5E8" strokeWidth="3"
                       strokeDasharray={`${(visibleDetections.length / Math.max(detections.length, 1)) * 175.9} 175.9`}
                       strokeLinecap="round"
                       transform="rotate(-90 32 32)"
                       style={{ transition: "stroke-dasharray 0.6s ease" }} />
                   </svg>
                   <div className="text-center leading-none">
-                    <p className="text-[13px] font-bold" style={{ color: "#fff" }}>
+                    <p className="text-[13px] font-bold text-white">
                       {visibleDetections.length}/{detections.length}
                     </p>
-                    <p className="text-[7px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-4)" }}>
+                    <p className="text-[7px] font-semibold tracking-wider uppercase text-[#8998AE]">
                       objects
                     </p>
                   </div>
@@ -771,7 +797,7 @@ export default function Detection() {
             </span>
             <span style={{ color: "var(--text-5)" }}>|</span>
             <span style={{ color: "var(--text-3)" }}>
-              Confidence: <span className="font-semibold" style={{ color: "#4FC3F7" }}>{avgConfidence.toFixed(1)}%</span>
+              Confidence: <span className="font-semibold text-[#32D5E8]">{avgConfidence.toFixed(1)}%</span>
             </span>
           </div>
         )}
@@ -782,15 +808,13 @@ export default function Detection() {
         <div className="w-[280px] shrink-0 glass-panel p-3 flex flex-col overflow-hidden animate-scale-in">
           <div className="flex items-center justify-between mb-3">
             <h2 style={{ color: "var(--text-1)" }} className="text-[13px] font-bold tracking-wider uppercase">Detection Results</h2>
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
-              style={{ color: "#4FC3F7", background: "#4FC3F715" }}>
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full text-[#32D5E8] bg-[#32D5E8]/10">
               {visibleDetections.length}
             </span>
           </div>
 
           {/* Table header */}
-          <div className="flex items-center gap-2 px-2 py-1.5 mb-1 text-[9px] font-bold tracking-widest uppercase"
-            style={{ color: "var(--text-5)", borderBottom: "1px solid var(--border-2)" }}>
+          <div className="flex items-center gap-2 px-2 py-1.5 mb-1 text-[9px] font-bold tracking-widest uppercase border-b border-white/[0.07] text-[#8998AE]">
             <span className="w-6 text-center">ID</span>
             <span className="flex-1">Class</span>
             <span className="w-14 text-right">Conf.</span>
@@ -807,12 +831,11 @@ export default function Detection() {
                   onClick={() => { setSelectedDetection(det.index); setFocusTarget(det.original_box); }}
                   className="flex items-center gap-2 p-1.5 rounded-lg cursor-pointer transition-all duration-150"
                   style={{
-                    background: isSelected ? "#4FC3F712" : "transparent",
-                    border: `1px solid ${isSelected ? "#4FC3F730" : "transparent"}`,
+                    background: isSelected ? "rgba(50, 213, 232, 0.08)" : "transparent",
+                    border: `1px solid ${isSelected ? "rgba(50, 213, 232, 0.25)" : "transparent"}`,
                   }}>
                   {/* Thumbnail */}
-                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0"
-                    style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}>
+                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-white/[0.07] bg-[#101827]">
                     {thumb ? (
                       <img src={thumb} alt="" className="w-full h-full object-cover" />
                     ) : (
@@ -833,7 +856,7 @@ export default function Detection() {
                       </span>
                     </div>
                     <div className="flex items-center gap-2 mt-0.5">
-                      <span className="text-[9px] font-bold" style={{ color: "#4FC3F7" }}>
+                      <span className="text-[9px] font-bold text-[#32D5E8]">
                         {(det.confidence * 100).toFixed(1)}%
                       </span>
                       <span className="text-[9px]" style={{ color: "var(--text-5)" }}>

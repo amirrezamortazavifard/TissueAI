@@ -23,3 +23,4 @@
    - When deploying to platforms without pre-installed `libopenslide-0.dll` / `libopenslide.so`, package the dynamic library alongside the Tauri bundle.
 2. **GPU Acceleration Backend**:
    - DirectML / CUDA execution providers for the ONNX Runtime adapter on compatible client systems.
+

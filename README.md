@@ -15,6 +15,11 @@
 
 [Overview](#overview) • [Key Features](#key-features) • [Architecture](#architecture) • [Supported Platforms](#supported-platforms) • [Installation & Build](#installation--build) • [Documentation](#documentation)
 
+
+<br />
+
+<img src="./public/banner.jpg" alt="TissueAI — Digital Pathology Workstation Banner" width="100%" />
+
 </div>
 
 ---

@@ -49,32 +49,41 @@ pub struct AppDiagnosticsSummary {
     pub keyring_available: bool,
 }
 
+fn tissueai_data_root() -> Option<PathBuf> {
+    if let Some(dir) = dirs::data_dir() {
+        return Some(dir.join("TissueAI"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        return Some(
+            PathBuf::from(home)
+                .join("AppData")
+                .join("Roaming")
+                .join("TissueAI"),
+        );
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return Some(
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("TissueAI"),
+        );
+    }
+    None
+}
+
 impl Default for TissueAiAppSettings {
     fn default() -> Self {
-        let models_dir = if let Ok(home) = std::env::var("USERPROFILE") {
-            PathBuf::from(home)
-                .join("AppData")
-                .join("Roaming")
-                .join("TissueAI")
-                .join("models")
-                .join("detect")
-                .to_string_lossy()
-                .to_string()
-        } else {
-            "models/detect".to_string()
-        };
+        let root = tissueai_data_root();
+        let models_dir = root
+            .as_ref()
+            .map(|r| r.join("models").join("detect").to_string_lossy().to_string())
+            .unwrap_or_else(|| "models/detect".to_string());
 
-        let reports_dir = if let Ok(home) = std::env::var("USERPROFILE") {
-            PathBuf::from(home)
-                .join("AppData")
-                .join("Roaming")
-                .join("TissueAI")
-                .join("reports")
-                .to_string_lossy()
-                .to_string()
-        } else {
-            "reports".to_string()
-        };
+        let reports_dir = root
+            .as_ref()
+            .map(|r| r.join("reports").to_string_lossy().to_string())
+            .unwrap_or_else(|| "reports".to_string());
 
         Self {
             theme: "dark".to_string(),
@@ -95,11 +104,7 @@ impl Default for TissueAiAppSettings {
 }
 
 fn get_settings_file_path() -> PathBuf {
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        let dir = PathBuf::from(home)
-            .join("AppData")
-            .join("Roaming")
-            .join("TissueAI");
+    if let Some(dir) = tissueai_data_root() {
         let _ = fs::create_dir_all(&dir);
         return dir.join("settings.json");
     }

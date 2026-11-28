@@ -67,18 +67,36 @@ fn dir_has_onnx(dir: &Path) -> bool {
             .unwrap_or(false)
 }
 
+fn tissueai_data_root() -> Option<PathBuf> {
+    if let Some(dir) = dirs::data_dir() {
+        return Some(dir.join("TissueAI"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        return Some(
+            PathBuf::from(home)
+                .join("AppData")
+                .join("Roaming")
+                .join("TissueAI"),
+        );
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return Some(
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("TissueAI"),
+        );
+    }
+    None
+}
+
 /// Seed any bundled ONNX models from the app's install/resource directory into
 /// the writable AppData models directory on first launch.
 pub fn seed_bundled_models(resource_dir: Option<&Path>) {
-    let Ok(home) = std::env::var("USERPROFILE") else {
+    let Some(root) = tissueai_data_root() else {
         return;
     };
-    let app_data = PathBuf::from(home)
-        .join("AppData")
-        .join("Roaming")
-        .join("TissueAI")
-        .join("models")
-        .join("detect");
+    let app_data = root.join("models").join("detect");
     let _ = std::fs::create_dir_all(&app_data);
 
     let mut candidate_dirs: Vec<PathBuf> = Vec::new();
@@ -90,6 +108,8 @@ pub fn seed_bundled_models(resource_dir: Option<&Path>) {
         if let Some(exe_dir) = exe.parent() {
             candidate_dirs.push(exe_dir.join("models").join("detect"));
             candidate_dirs.push(exe_dir.join("_up_").join("models").join("detect"));
+            // macOS .app bundle Contents/MacOS -> Contents/Resources
+            candidate_dirs.push(exe_dir.join("..").join("Resources").join("models").join("detect"));
         }
     }
     candidate_dirs.push(PathBuf::from("models").join("detect"));
@@ -120,13 +140,8 @@ pub fn seed_bundled_models(resource_dir: Option<&Path>) {
 }
 
 fn get_models_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        let app_data = PathBuf::from(&home)
-            .join("AppData")
-            .join("Roaming")
-            .join("TissueAI")
-            .join("models")
-            .join("detect");
+    if let Some(root) = tissueai_data_root() {
+        let app_data = root.join("models").join("detect");
 
         if dir_has_onnx(&app_data) {
             return app_data;
@@ -137,6 +152,10 @@ fn get_models_dir() -> PathBuf {
                 let bundled = exe_dir.join("models").join("detect");
                 if dir_has_onnx(&bundled) {
                     return bundled;
+                }
+                let mac_res = exe_dir.join("..").join("Resources").join("models").join("detect");
+                if dir_has_onnx(&mac_res) {
+                    return mac_res;
                 }
             }
         }

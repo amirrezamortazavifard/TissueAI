@@ -18,15 +18,12 @@ jobs:
           - platform: 'windows-latest'
             args: ''
             rust_target: ''
-          - platform: 'ubuntu-22.04'
+          - platform: 'ubuntu-24.04'
             args: ''
             rust_target: ''
           - platform: 'macos-latest'
             args: '--target aarch64-apple-darwin'
             rust_target: 'aarch64-apple-darwin'
-          - platform: 'macos-latest'
-            args: '--target x86_64-apple-darwin'
-            rust_target: 'x86_64-apple-darwin'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -51,7 +48,7 @@ jobs:
           targets: ${{ matrix.rust_target }}
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
@@ -75,7 +72,7 @@ jobs:
             ### Included Builds (All include bundled `brain_cerebellum_purkinje_v1.onnx`):
             - **Windows**: `.msi` and setup `.exe`
             - **Linux**: `.AppImage` and `.deb`
-            - **macOS**: `.dmg` (Apple Silicon `aarch64` & Intel `x86_64`)
+            - **macOS**: `.dmg` (Apple Silicon `aarch64`)
 
             See the [README](https://github.com/${{ github.repository }}#readme) for documentation and requirements.
           releaseDraft: false

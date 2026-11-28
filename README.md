@@ -16,6 +16,11 @@
 
 [Overview](#overview) • [Key Modules](#key-modules) • [Bundled AI Model](#bundled-ai-model) • [Architecture](#architecture) • [Keyboard Shortcuts](#keyboard-shortcuts) • [Installation & Build](#installation--build)
 
+
+<br />
+
+<img src="./public/banner.jpg" alt="TissueAI — Digital Pathology Workstation Banner" width="100%" />
+
 </div>
 
 ---

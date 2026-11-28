@@ -70,15 +70,17 @@ Sensitive patient slides, ROI annotations, and API credentials stay strictly loc
 
 ---
 
-## Bundled AI Model
+## Bundled & Standalone ONNX Models
 
-Starting with **v1.0.1**, the Windows setup installers (`.exe` / `.msi`) include the pre-trained cerebellum histology detector inside `models/detect/`:
+Starting with **v1.0.1**, the desktop installers (**Windows** `.exe`/`.msi`, **macOS Apple Silicon** `.dmg`, and **Linux** `.AppImage`/`.deb`/`.rpm`) include the pre-trained cerebellum histology detector inside `models/detect/`.
 
-| Model Filename | Size | Format | Default Destination on First Launch |
-| :--- | :---: | :---: | :--- |
-| `brain_cerebellum_purkinje_v1.onnx` | ~97 MB | ONNX | `%USERPROFILE%\AppData\Roaming\TissueAI\models\detect\` |
+You can also download standalone ONNX model weights directly from the dedicated **[ONNX Vision Models Release (`onnx-models-v1`)](https://github.com/amirrezamortazavifard/TissueAI/releases/tag/onnx-models-v1)**:
 
-On first startup, TissueAI automatically detects and seeds bundled `.onnx` weights into your writable AppData models folder so **Cell Detection**, **Multi-Slide Batch**, and **Pathology ONNX Inspector** work immediately after installation.
+| Model Filename | Size | SHA-256 | Default Destination |
+| :--- | :---: | :--- | :--- |
+| `brain_cerebellum_purkinje_v1.onnx` | ~96.76 MiB (`101,457,998` bytes) | `7643766B7ED66548957BDA90916A8989E106B18191AB6945DA9C0E89ABB07D55` | `<AppData>/TissueAI/models/detect/` |
+
+On first startup, TissueAI automatically detects and seeds bundled `.onnx` weights into your writable application data `models/detect/` folder (Windows: `%APPDATA%\TissueAI\models\detect\`, macOS: `~/Library/Application Support/TissueAI/models/detect/`, Linux: `~/.local/share/TissueAI/models/detect/`) so **Cell Detection**, **Multi-Slide Batch**, and **Pathology ONNX Inspector** work immediately after installation.
 
 ---
 

@@ -57,7 +57,7 @@ export default function PreferredOwners({ owners, onChange }: Props) {
     setError(null);
     setValidating(true);
     try {
-      const valid = await invoke<boolean>("validate_hf_owner", { owner: name });
+      const valid = await invoke<boolean>("llm_validate_hf_owner", { owner: name });
       if (valid) {
         onChange([...owners, name]);
         setInput("");

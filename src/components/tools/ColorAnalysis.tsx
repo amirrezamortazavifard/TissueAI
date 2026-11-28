@@ -1,137 +1,320 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
-  Palette, MousePointer, Pencil, Pipette, Eraser, Play, Download,
-  Undo2, Trash2, Target, Droplets, Image, Eye, ChevronDown,
-  ChevronUp
+  Palette,
+  MousePointer,
+  Pencil,
+  Pipette,
+  Eraser,
+  Play,
+  Undo2,
+  Redo2,
+  RotateCcw,
+  Trash2,
+  Target,
+  Droplets,
+  Image as ImageIcon,
+  Eye,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
+import { useNotification } from "../../contexts/NotificationContext";
+import ColorAnalysisViewport, { ColorViewportHandle } from "./color-analysis/ColorAnalysisViewport";
+import ColorResultsPanel from "./color-analysis/ColorResultsPanel";
+import {
+  ColorClusterAnalysisResult,
+  ColorDeconvChannelSummary,
+  ColorImageInfo,
+  ColorMutationResponse,
+  ColorObjectCountResponse,
+  ColorPixelInspection,
+  ColorReportFormat,
+  ColorRoiEllipse,
+  DominantColor,
+  REPLACEMENT_COLORS,
+  STAIN_TYPES,
+  ToolMode,
+} from "./color-analysis/types";
 
-interface DominantColor {
-  r: number; g: number; b: number;
-  hex: string; percentage: number; cluster_index: number;
+const SUPPORTED_EXTENSIONS = ["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "svs", "ndpi"];
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace("#", "");
+  return {
+    r: parseInt(clean.slice(0, 2), 16) || 0,
+    g: parseInt(clean.slice(2, 4), 16) || 0,
+    b: parseInt(clean.slice(4, 6), 16) || 0,
+  };
 }
-
-interface ContourResult {
-  points: [number, number][];
-  area: number; centroid_x: number; centroid_y: number;
-}
-
-interface DeconvChannel {
-  channel_name: string; width: number; height: number; pixels: number[];
-}
-
-type ToolMode = "select" | "roi" | "eyedropper" | "eraser";
-
-const STAIN_TYPES = [
-  "H&E", "H-DAB", "Masson's Trichrome", "PAS",
-  "Giemsa", "Alcian Blue", "Feulgen-Light Green", "Methyl Green-DAB"
-];
-
-const REPLACEMENT_COLORS = [
-  { name: "White", r: 255, g: 255, b: 255 },
-  { name: "Black", r: 0, g: 0, b: 0 },
-  { name: "Red", r: 255, g: 0, b: 0 },
-  { name: "Green", r: 0, g: 128, b: 0 },
-  { name: "Blue", r: 0, g: 0, b: 255 },
-  { name: "Yellow", r: 255, g: 255, b: 0 },
-  { name: "Purple", r: 128, g: 0, b: 128 },
-  { name: "Gray", r: 128, g: 128, b: 128 },
-];
 
 export default function ColorAnalysis() {
-  const [imagePath, setImagePath] = useState<string | null>(null);
-  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const notif = useNotification();
+  const viewportRef = useRef<ColorViewportHandle>(null);
+
+  // Image & History state
+  const [imageInfo, setImageInfo] = useState<ColorImageInfo | null>(null);
+  const [displayUrl, setDisplayUrl] = useState<string | null>(null);
+  const [originalUrl, setOriginalUrl] = useState<string | null>(null);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [isPeekingOriginal, setIsPeekingOriginal] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Tool & Clustering settings
   const [toolMode, setToolMode] = useState<ToolMode>("select");
+  const [clusterCount, setClusterCount] = useState(5);
+  const [excludeBackground, setExcludeBackground] = useState(true);
+  const [seedTolerance, setSeedTolerance] = useState(24);
+  const [brushRadius, setBrushRadius] = useState(10);
+  const [clusterResult, setClusterResult] = useState<ColorClusterAnalysisResult | null>(null);
   const [colors, setColors] = useState<DominantColor[]>([]);
   const [selectedColors, setSelectedColors] = useState<number[]>([]);
-  const [stainType, setStainType] = useState(STAIN_TYPES[0]);
-  const [deconvChannels, setDeconvChannels] = useState<DeconvChannel[]>([]);
+
+  // Stain Deconvolution
+  const [stainType, setStainType] = useState<string>(STAIN_TYPES[0]);
+  const [deconvChannels, setDeconvChannels] = useState<ColorDeconvChannelSummary[]>([]);
   const [activeChannel, setActiveChannel] = useState<number>(-1);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [historyIndex, setHistoryIndex] = useState(0);
-  const [statusText, setStatusText] = useState("Select an image to begin");
 
-  const [colorThreshold, setColorThreshold] = useState(20);
-  const [minArea, setMinArea] = useState(10);
-  const [contours, setContours] = useState<ContourResult[]>([]);
+  // Counting & Heatmap
+  const [colorThreshold, setColorThreshold] = useState(22);
+  const [minArea, setMinArea] = useState(15);
+  const [objectResult, setObjectResult] = useState<ColorObjectCountResponse | null>(null);
+  const [selectedObjectId, setSelectedObjectId] = useState<number | null>(null);
   const [showContours, setShowContours] = useState(false);
-
   const [heatmapRadius, setHeatmapRadius] = useState(30);
-  const [heatmapOpacity, setHeatmapOpacity] = useState(0.7);
-  const [heatmapImage, setHeatmapImage] = useState<string | null>(null);
+  const [heatmapOpacity, setHeatmapOpacity] = useState(0.75);
+  const [heatmapUrl, setHeatmapUrl] = useState<string | null>(null);
+  const [showHeatmap, setShowHeatmap] = useState(false);
 
+  // Manipulation & Quantitative
   const [isolationValue, setIsolationValue] = useState(0);
-  const [quantResults, setQuantResults] = useState<{ metric: string; value: string }[]>([]);
+  const [customReplaceHex, setCustomReplaceHex] = useState("#32D5E8");
+  const [quantResults, setQuantResults] = useState<{ pixel_count: number; percentage: number } | null>(null);
+  const [livePixel, setLivePixel] = useState<ColorPixelInspection | null>(null);
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const roiStartRef = useRef<{ x: number; y: number } | null>(null);
-  const [roiRect, setRoiRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
-  const [liveColor, setLiveColor] = useState<{ r: number; g: number; b: number; hex: string } | null>(null);
-
+  // UI & Export
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [statusText, setStatusText] = useState("Select an image to begin");
   const [countingPanelOpen, setCountingPanelOpen] = useState(true);
-  const [manipulationPanelOpen, setManipulationPanelOpen] = useState(true);
+  const [heatmapPanelOpen, setHeatmapPanelOpen] = useState(true);
   const [replacementPanelOpen, setReplacementPanelOpen] = useState(true);
+  const [reportFormat, setReportFormat] = useState<ColorReportFormat>("csv");
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSendingRois, setIsSendingRois] = useState(false);
+
+  const loadImageByPath = useCallback(
+    async (path: string) => {
+      setError(null);
+      setStatusText("Loading image...");
+      try {
+        const info = await invoke<ColorImageInfo>("color_load_image", { path });
+        setImageInfo(info);
+        setDisplayUrl(info.preview_data_url);
+        setOriginalUrl(info.preview_data_url);
+        setClusterResult(null);
+        setColors([]);
+        setSelectedColors([]);
+        setDeconvChannels([]);
+        setActiveChannel(-1);
+        setObjectResult(null);
+        setSelectedObjectId(null);
+        setShowContours(false);
+        setHeatmapUrl(null);
+        setShowHeatmap(false);
+        setQuantResults(null);
+        setCanUndo(false);
+        setCanRedo(false);
+        setStatusText(
+          `Loaded ${info.width}×${info.height} (${info.format})${info.original_width !== info.width
+            ? ` • Scaled from ${info.original_width}×${info.original_height}`
+            : ""
+          }`
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(`Failed to load image: ${msg}`);
+        setStatusText(`Error: ${msg}`);
+        notif.error(`Failed to load image: ${msg}`);
+      }
+    },
+    [notif]
+  );
+
+  // Tauri native drag & drop
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+    getCurrentWebviewWindow()
+      .onDragDropEvent((event) => {
+        if (!mounted) return;
+        if (event.payload.type === "over") setIsDragOver(true);
+        else if (event.payload.type === "leave") setIsDragOver(false);
+        else if (event.payload.type === "drop") {
+          setIsDragOver(false);
+          const first = event.payload.paths?.[0];
+          if (first) {
+            const ext = first.split(".").pop()?.toLowerCase() || "";
+            if (SUPPORTED_EXTENSIONS.includes(ext)) loadImageByPath(first);
+            else notif.error(`Unsupported file ".${ext}"`);
+          }
+        }
+      })
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => { });
+    return () => {
+      mounted = false;
+      if (unlisten) unlisten();
+    };
+  }, [loadImageByPath, notif]);
 
   const handleSelectImage = async () => {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "bmp"] }],
-    });
-    if (selected && typeof selected === "string") {
-      setImagePath(selected);
-      setColors([]);
-      setSelectedColors([]);
-      setDeconvChannels([]);
-      setActiveChannel(-1);
-      setContours([]);
-      setHeatmapImage(null);
-      setQuantResults([]);
-      setStatusText("Loading image...");
-
-      try {
-        await invoke("load_color_image", { path: selected });
-        const base64 = await invoke<string>("get_image_as_base64");
-        setImagePreview(base64);
-      setHistoryIndex(0);
-        setStatusText("Image loaded. Choose an analysis method.");
-      } catch (e) {
-        setStatusText(`Error: ${e}`);
+    try {
+      const selected = await open({
+        multiple: false,
+        filters: [{ name: "Pathology & Standard Images", extensions: SUPPORTED_EXTENSIONS }],
+      });
+      if (selected && typeof selected === "string") {
+        await loadImageByPath(selected);
       }
+    } catch (e) {
+      setError(`Failed to open file dialog: ${e}`);
     }
   };
 
+  const applyClusterResponse = (res: ColorClusterAnalysisResult, msg: string) => {
+    setClusterResult(res);
+    setColors(res.colors);
+    setSelectedColors([]);
+    setCanUndo(res.can_undo);
+    setCanRedo(res.can_redo);
+    setStatusText(msg);
+  };
+
+  const applyMutation = (res: ColorMutationResponse, msg: string) => {
+    setDisplayUrl(res.preview_data_url);
+    setActiveChannel(-1);
+    setCanUndo(res.can_undo);
+    setCanRedo(res.can_redo);
+    if (res.quantitative) setQuantResults(res.quantitative);
+    setStatusText(msg);
+  };
+
   const handleAnalyze = async () => {
+    if (!imageInfo) return;
     setIsProcessing(true);
-    setStatusText("Analyzing dominant colors...");
+    setError(null);
+    setStatusText("Running K-Means++ clustering...");
     try {
-      const results = await invoke<DominantColor[]>("analyze_dominant_colors", { k: 5 });
-      setColors(results);
-      setSelectedColors([]);
-      const base64 = await invoke<string>("get_image_as_base64");
-      setImagePreview(base64);
-      // history tracked on backend
-      setHistoryIndex(prev => prev + 1);
-      setStatusText(`Found ${results.length} dominant colors`);
+      const res = await invoke<ColorClusterAnalysisResult>("color_analyze_dominant", {
+        k: clusterCount,
+        excludeBackground,
+        bgThreshold: 235,
+        region: null,
+      });
+      applyClusterResponse(
+        res,
+        `Found ${res.colors.length} clusters (${res.tissue_coverage_pct.toFixed(1)}% tissue) in ${res.processing_time_ms.toFixed(0)}ms`
+      );
     } catch (e) {
-      setStatusText(`Error: ${e}`);
+      setError(`Clustering failed: ${e}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const handleDeconvolve = async () => {
+  const handleRoiComplete = async (roi: ColorRoiEllipse) => {
+    if (!imageInfo) return;
     setIsProcessing(true);
+    setError(null);
+    setStatusText("Analyzing elliptical ROI...");
+    try {
+      const res = await invoke<ColorClusterAnalysisResult>("color_analyze_dominant", {
+        k: clusterCount,
+        excludeBackground,
+        bgThreshold: 235,
+        region: roi,
+      });
+      applyClusterResponse(res, `ROI: ${res.colors.length} color clusters extracted`);
+    } catch (e) {
+      setError(`ROI analysis failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleEyedropperClick = async (x: number, y: number) => {
+    if (!imageInfo) return;
+    setIsProcessing(true);
+    try {
+      const px = await invoke<ColorPixelInspection>("color_inspect_pixel", { x, y });
+      const res = await invoke<ColorClusterAnalysisResult>("color_analyze_seed", {
+        seedR: px.r,
+        seedG: px.g,
+        seedB: px.b,
+        tolerance: seedTolerance,
+      });
+      setClusterResult(res);
+      setColors(res.colors);
+      setSelectedColors(res.colors.length > 0 ? [res.colors[0].cluster_index] : []);
+      setCanUndo(res.can_undo);
+      setCanRedo(res.can_redo);
+      setStatusText(
+        `Seed ${px.hex}: ${res.colors[0]?.percentage.toFixed(2) ?? 0}% match`
+      );
+    } catch (e) {
+      setError(`Eyedropper failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleEraserClick = async (x: number, y: number) => {
+    if (!imageInfo) return;
+    setIsProcessing(true);
+    try {
+      const res = await invoke<ColorMutationResponse>("color_inpaint_at_point", {
+        x,
+        y,
+        brushRadius,
+      });
+      applyMutation(res, `Inpainted at (${x}, ${y})`);
+    } catch (e) {
+      setError(`Erase/Inpaint failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleHoverPixel = useCallback(async (x: number, y: number) => {
+    try {
+      const px = await invoke<ColorPixelInspection>("color_inspect_pixel", { x, y });
+      setLivePixel(px);
+    } catch { }
+  }, []);
+
+  const handleDeconvolve = async () => {
+    if (!imageInfo) return;
+    setIsProcessing(true);
+    setError(null);
     setStatusText(`Deconvolving ${stainType}...`);
     try {
-      const results = await invoke<DeconvChannel[]>("deconvolve_stains", { stainType });
-      setDeconvChannels(results);
-      setActiveChannel(-1);
-      // history tracked
-      setHistoryIndex(prev => prev + 1);
-      setStatusText(`Deconvolution complete. ${results.length} channels.`);
+      const channels = await invoke<ColorDeconvChannelSummary[]>("color_deconvolve_stains", {
+        stainType,
+      });
+      setDeconvChannels(channels);
+      setActiveChannel(0);
+      if (channels[0]) {
+        setDisplayUrl(channels[0].image_data_url);
+      }
+      setStatusText(`Deconvolution complete (${channels.length} channels)`);
     } catch (e) {
-      setStatusText(`Error: ${e}`);
+      setError(`Deconvolution failed: ${e}`);
     } finally {
       setIsProcessing(false);
     }
@@ -140,44 +323,10 @@ export default function ColorAnalysis() {
   const handleSelectChannel = async (idx: number) => {
     setActiveChannel(idx);
     if (idx === -1) {
-      const base64 = await invoke<string>("get_image_as_base64");
-      setImagePreview(base64);
+      const base64 = await invoke<string>("get_image_as_base64").catch(() => originalUrl);
+      if (base64) setDisplayUrl(base64);
     } else if (deconvChannels[idx]) {
-      const ch = deconvChannels[idx];
-      const rgba = new Uint8Array(ch.width * ch.height * 4);
-      for (let i = 0; i < ch.width * ch.height; i++) {
-        rgba[i * 4] = ch.pixels[i * 3];
-        rgba[i * 4 + 1] = ch.pixels[i * 3 + 1];
-        rgba[i * 4 + 2] = ch.pixels[i * 3 + 2];
-        rgba[i * 4 + 3] = 255;
-      }
-      const canvas = document.createElement("canvas");
-      canvas.width = ch.width;
-      canvas.height = ch.height;
-      const ctx = canvas.getContext("2d")!;
-      const imgData = ctx.createImageData(ch.width, ch.height);
-      imgData.data.set(rgba);
-      ctx.putImageData(imgData, 0, 0);
-      setImagePreview(canvas.toDataURL("image/png"));
-    }
-  };
-
-  const handleRemoveColor = async () => {
-    if (selectedColors.length === 0) return;
-    setIsProcessing(true);
-    try {
-      for (const idx of selectedColors) {
-        await invoke("remove_color", { clusterIndex: idx });
-      }
-      const base64 = await invoke<string>("get_image_as_base64");
-      setImagePreview(base64);
-      // history tracked
-      setHistoryIndex(prev => prev + 1);
-      setStatusText("Color removed");
-    } catch (e) {
-      setStatusText(`Error: ${e}`);
-    } finally {
-      setIsProcessing(false);
+      setDisplayUrl(deconvChannels[idx].image_data_url);
     }
   };
 
@@ -185,55 +334,51 @@ export default function ColorAnalysis() {
     if (selectedColors.length === 0) return;
     setIsProcessing(true);
     try {
-      for (const idx of selectedColors) {
-        await invoke("replace_color", { clusterIndex: idx, newR: r, newG: g, newB: b });
-      }
-      const base64 = await invoke<string>("get_image_as_base64");
-      setImagePreview(base64);
-      // history tracked
-      setHistoryIndex(prev => prev + 1);
-      setStatusText("Color replaced");
+      const res = await invoke<ColorMutationResponse>("color_replace_clusters", {
+        clusterIndices: selectedColors,
+        newR: r,
+        newG: g,
+        newB: b,
+      });
+      applyMutation(res, `Replaced ${selectedColors.length} cluster(s)`);
     } catch (e) {
-      setStatusText(`Error: ${e}`);
+      setError(`Replace failed: ${e}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const handleUndo = async () => {
-    if (historyIndex <= 0) return;
-    try {
-      await invoke("undo_action");
-      const base64 = await invoke<string>("get_image_as_base64");
-      setImagePreview(base64);
-      setHistoryIndex(prev => prev - 1);
-      // history tracked
-      setStatusText("Undone");
-    } catch (e) {
-      setStatusText(`Error: ${e}`);
-    }
+  const handleRemoveColors = async () => {
+    await handleReplaceColor(128, 128, 128);
   };
 
   const handleIsolation = async () => {
     if (selectedColors.length === 0 || isolationValue === 0) return;
     setIsProcessing(true);
     try {
-      await invoke("apply_isolation", { clusterIndices: selectedColors, isolationValue });
-      const base64 = await invoke<string>("get_image_as_base64");
-      setImagePreview(base64);
-      // history tracked
-      setHistoryIndex(prev => prev + 1);
-
-      const quant = await invoke<{ pixel_count: number; percentage: number }>("get_quantitative_results", {
-        clusterIndex: selectedColors[0],
+      const res = await invoke<ColorMutationResponse>("color_apply_isolation", {
+        clusterIndices: selectedColors,
+        isolationValue,
       });
-      setQuantResults([
-        { metric: "Pixel Count", value: quant.pixel_count.toLocaleString() },
-        { metric: "Percentage", value: `${quant.percentage.toFixed(2)}%` },
-      ]);
-      setStatusText("Isolation applied");
+      applyMutation(res, `Isolation (${isolationValue}%) applied`);
     } catch (e) {
-      setStatusText(`Error: ${e}`);
+      setError(`Isolation failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleInpaintSelected = async () => {
+    if (selectedColors.length === 0) return;
+    setIsProcessing(true);
+    try {
+      const res = await invoke<ColorMutationResponse>("color_inpaint_clusters", {
+        clusterIndices: selectedColors,
+        radius: 5,
+      });
+      applyMutation(res, "Selected cluster(s) inpainted");
+    } catch (e) {
+      setError(`Inpaint failed: ${e}`);
     } finally {
       setIsProcessing(false);
     }
@@ -242,531 +387,656 @@ export default function ColorAnalysis() {
   const handleCountObjects = async () => {
     if (selectedColors.length === 0) return;
     setIsProcessing(true);
-    setStatusText("Counting objects...");
+    setStatusText("Counting color-matched objects...");
     try {
-      const result = await invoke<ContourResult[]>("find_objects_for_color", {
-        clusterIndex: selectedColors[0],
+      const res = await invoke<ColorObjectCountResponse>("color_count_objects", {
+        clusterIndices: selectedColors,
         threshold: colorThreshold,
         minArea,
       });
-      setContours(result);
+      setObjectResult(res);
+      setSelectedObjectId(null);
       setShowContours(true);
-      // history tracked
-      setStatusText(`Found ${result.length} objects`);
+      setStatusText(
+        `Counted ${res.objects.length} objects in ${res.processing_time_ms.toFixed(0)}ms`
+      );
     } catch (e) {
-      setStatusText(`Error: ${e}`);
+      setError(`Object counting failed: ${e}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleGenerateHeatmap = async () => {
-    if (contours.length === 0) return;
+    if (!objectResult || objectResult.objects.length === 0) return;
     setIsProcessing(true);
-    setStatusText("Generating heatmap...");
+    setStatusText("Generating spatial density heatmap...");
     try {
-      const centroids = contours.map(c => [c.centroid_x, c.centroid_y] as [number, number]);
-      const [w, h, pixels] = await invoke<[number, number, number[]]>("generate_heatmap", {
-        contourCentroids: centroids,
+      const url = await invoke<string>("color_generate_heatmap", {
         radius: heatmapRadius,
         opacity: heatmapOpacity,
       });
-
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d")!;
-      const imgData = ctx.createImageData(w, h);
-      for (let i = 0; i < w * h; i++) {
-        imgData.data[i * 4] = pixels[i * 4];
-        imgData.data[i * 4 + 1] = pixels[i * 4 + 1];
-        imgData.data[i * 4 + 2] = pixels[i * 4 + 2];
-        imgData.data[i * 4 + 3] = pixels[i * 4 + 3];
-      }
-      ctx.putImageData(imgData, 0, 0);
-      setHeatmapImage(canvas.toDataURL("image/png"));
-      setStatusText("Heatmap generated");
+      setHeatmapUrl(url);
+      setShowHeatmap(true);
+      setStatusText("Density heatmap generated");
     } catch (e) {
-      setStatusText(`Error: ${e}`);
+      setError(`Heatmap failed: ${e}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const handleInpaint = async () => {
-    if (selectedColors.length === 0) return;
-    setIsProcessing(true);
+  const handleUndo = async () => {
     try {
-      await invoke("inpaint_artifact", { clusterIndex: selectedColors[0] });
-      const base64 = await invoke<string>("get_image_as_base64");
-      setImagePreview(base64);
-      // history tracked
-      setHistoryIndex(prev => prev + 1);
-      setStatusText("Artifact inpainted");
+      const res = await invoke<ColorMutationResponse>("color_undo");
+      applyMutation(res, "Undone");
     } catch (e) {
-      setStatusText(`Error: ${e}`);
-    } finally {
-      setIsProcessing(false);
+      notif.error(`${e}`);
     }
   };
 
-  const handleExportCsv = async () => {
-    if (colors.length === 0) return;
-    const csv = await invoke<string>("export_color_csv", { results: colors });
-    const blob = new Blob([csv], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `color_analysis_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    if (toolMode === "roi") {
-      roiStartRef.current = { x, y };
-      setRoiRect({ x, y, w: 0, h: 0 });
-    } else if (toolMode === "eyedropper") {
-      handleEyedropperClick(x, y);
+  const handleRedo = async () => {
+    try {
+      const res = await invoke<ColorMutationResponse>("color_redo");
+      applyMutation(res, "Redone");
+    } catch (e) {
+      notif.error(`${e}`);
     }
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+  const handleResetOriginal = async () => {
+    try {
+      const res = await invoke<ColorMutationResponse>("color_reset_to_original");
+      applyMutation(res, "Reset to original image");
+    } catch (e) {
+      notif.error(`${e}`);
+    }
+  };
 
-    if (toolMode === "roi" && roiStartRef.current) {
-      const start = roiStartRef.current;
-      setRoiRect({
-        x: Math.min(start.x, x),
-        y: Math.min(start.y, y),
-        w: Math.abs(x - start.x),
-        h: Math.abs(y - start.y),
+  const handleExportReport = async () => {
+    if (!imageInfo) return;
+    const baseName =
+      imageInfo.file_path.split("\\").pop()?.split("/").pop()?.replace(/\.[^/.]+$/, "") ||
+      "color_analysis";
+    try {
+      const target = await save({
+        defaultPath: `${baseName}_color_report.${reportFormat}`,
+        filters: [{ name: reportFormat.toUpperCase(), extensions: [reportFormat] }],
       });
-    }
-  };
+      if (!target) return;
 
-  const handleCanvasMouseUp = async () => {
-    if (toolMode === "roi" && roiStartRef.current && roiRect && roiRect.w > 10 && roiRect.h > 10) {
-      setIsProcessing(true);
-      setStatusText("Analyzing ROI...");
-      try {
-        const canvas = canvasRef.current!;
-        const scaleX = canvas.width / canvas.clientWidth;
-        const scaleY = canvas.height / canvas.clientHeight;
-        const cx = (roiRect.x + roiRect.w / 2) * scaleX;
-        const cy = (roiRect.y + roiRect.h / 2) * scaleY;
-        const rx = (roiRect.w / 2) * scaleX;
-        const ry = (roiRect.h / 2) * scaleY;
-
-        const results = await invoke<DominantColor[]>("analyze_region", {
-          centerX: cx, centerY: cy, radiusX: rx, radiusY: ry, k: 5,
-        });
-        setColors(results);
-        setSelectedColors([]);
-        // history tracked
-        setHistoryIndex(prev => prev + 1);
-        setStatusText(`ROI analysis: ${results.length} colors`);
-      } catch (e) {
-        setStatusText(`Error: ${e}`);
-      } finally {
-        setIsProcessing(false);
-      }
-    }
-    roiStartRef.current = null;
-  };
-
-  const handleEyedropperClick = async (x: number, y: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const scaleX = canvas.width / canvas.clientWidth;
-    const scaleY = canvas.height / canvas.clientHeight;
-    const imgX = Math.floor(x * scaleX);
-    const imgY = Math.floor(y * scaleY);
-
-    try {
-      const [r, g, b] = await invoke<[number, number, number]>("get_color_at_pixel", { x: imgX, y: imgY });
-      const results = await invoke<DominantColor[]>("analyze_with_seed_color", { seedR: r, seedG: g, seedB: b });
-      setColors(results);
-      setSelectedColors(results.length > 0 ? [0] : []);
-      // history tracked
-      setHistoryIndex(prev => prev + 1);
-      setStatusText(`Found color: #${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`);
+      setIsExporting(true);
+      await invoke("color_export_report", {
+        format: reportFormat,
+        savePath: target,
+        colors,
+        deconvStats: deconvChannels,
+      });
+      notif.success(`Exported ${reportFormat.toUpperCase()} report`);
     } catch (e) {
-      setStatusText(`Error: ${e}`);
+      notif.error(`Export failed: ${e}`);
+    } finally {
+      setIsExporting(false);
     }
   };
 
-  const handleCanvasMouseLeave = () => {
-    setLiveColor(null);
+  const handleExportPng = async () => {
+    if (!imageInfo) return;
+    const baseName =
+      imageInfo.file_path.split("\\").pop()?.split("/").pop()?.replace(/\.[^/.]+$/, "") ||
+      "color_image";
+    try {
+      const target = await save({
+        defaultPath: `${baseName}_processed.png`,
+        filters: [{ name: "PNG Image", extensions: ["png"] }],
+      });
+      if (!target) return;
+      setIsExporting(true);
+      await invoke("color_export_image", { savePath: target });
+      notif.success("Processed PNG saved");
+    } catch (e) {
+      notif.error(`Save PNG failed: ${e}`);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
-  const toggleColorSelection = (idx: number) => {
-    setSelectedColors(prev =>
-      prev.includes(idx) ? prev.filter(i => i !== idx) : [...prev, idx]
+  const handleSendToRois = async () => {
+    setIsSendingRois(true);
+    try {
+      const count = await invoke<number>("color_send_to_rois", { slideId: null });
+      notif.success(`Sent ${count} object(s) to ROI Manager`);
+    } catch (e) {
+      notif.error(`Send to ROIs failed: ${e}`);
+    } finally {
+      setIsSendingRois(false);
+    }
+  };
+
+  const toggleColorSelection = (clusterIndex: number) => {
+    setSelectedColors((prev) =>
+      prev.includes(clusterIndex)
+        ? prev.filter((i) => i !== clusterIndex)
+        : [...prev, clusterIndex]
     );
   };
 
-  // Draw image to canvas whenever imagePreview changes
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !imagePreview) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+  const selectedObject =
+    objectResult?.objects.find((o) => o.id === selectedObjectId) || null;
+  const fileName = imageInfo
+    ? imageInfo.file_path.split("\\").pop()?.split("/").pop()
+    : null;
 
-    const img = new window.Image();
-    img.onload = () => {
-      canvas.width = img.width;
-      canvas.height = img.height;
-      ctx.drawImage(img, 0, 0);
+  return (
+    <div className="flex h-full gap-3 p-3">
+      {/* Left Sidebar - TOOLS & CLUSTERING */}
+      <div className="w-[276px] shrink-0 glass-panel p-3.5 flex flex-col gap-3 overflow-y-auto">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 style={{ color: "var(--text-1)" }} className="text-[13px] font-bold tracking-wider uppercase">
+              Color Analysis
+            </h2>
+            <p style={{ color: "var(--text-4)" }} className="text-[10.5px] mt-0.5">
+              K-Means++ & Beer-Lambert Unmixing
+            </p>
+          </div>
+          {imageInfo && (
+            <div className="flex items-center gap-0.5">
+              <button
+                onClick={handleUndo}
+                disabled={!canUndo}
+                className="p-1.5 rounded-lg hover:bg-white/10 disabled:opacity-30"
+                style={{ color: "var(--text-2)" }}
+                title="Undo"
+              >
+                <Undo2 size={13} />
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={!canRedo}
+                className="p-1.5 rounded-lg hover:bg-white/10 disabled:opacity-30"
+                style={{ color: "var(--text-2)" }}
+                title="Redo"
+              >
+                <Redo2 size={13} />
+              </button>
+              <button
+                onClick={handleResetOriginal}
+                disabled={!canUndo}
+                className="p-1.5 rounded-lg hover:bg-white/10 disabled:opacity-30"
+                style={{ color: "var(--text-2)" }}
+                title="Reset to Original Image"
+              >
+                <RotateCcw size={13} />
+              </button>
+            </div>
+          )}
+        </div>
 
-      // Draw contours on top if active
-      if (showContours && contours.length > 0) {
-        ctx.strokeStyle = "#00FFFF";
-        ctx.lineWidth = 2;
-        for (const contour of contours) {
-          ctx.beginPath();
-          for (let i = 0; i < contour.points.length; i++) {
-            const [x, y] = contour.points[i];
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.closePath();
-          ctx.stroke();
-        }
-      }
-    };
-    img.src = imagePreview;
-  }, [imagePreview, showContours, contours]);
-
-  const renderSidebar = () => (
-    <div className="w-[280px] shrink-0 glass-panel p-4 flex flex-col gap-4 overflow-y-auto">
-      <div className="py-1">
-        <h2 style={{ color: "var(--text-1)" }} className="text-[15px] font-semibold">Color Analysis</h2>
-        <p style={{ color: "var(--text-4)" }} className="text-[12px] mt-0.5">K-Means clustering & stain deconvolution</p>
-      </div>
-
-      <button onClick={handleSelectImage} className="btn-accent w-full flex items-center justify-center gap-2 text-[12px] py-2.5">
-        <Image size={14} /> Select Image
-      </button>
-
-      {imagePath && (
-        <div className="glass-card p-3">
+        {/* Image card */}
+        <div className="glass-card p-2.5">
           <div className="flex items-center gap-2.5">
-            <div style={{ background: "var(--bg-2)" }} className="w-8 h-8 rounded-lg flex items-center justify-center">
-              <Palette size={14} style={{ color: "var(--text-4)" }} />
-            </div>
+            {originalUrl ? (
+              <img
+                src={originalUrl}
+                alt=""
+                className="w-11 h-11 rounded-lg object-cover shrink-0"
+                style={{ border: "1px solid var(--border-2)" }}
+              />
+            ) : (
+              <div
+                style={{ background: "var(--bg-2)" }}
+                className="w-11 h-11 rounded-lg flex items-center justify-center shrink-0"
+              >
+                <ImageIcon size={15} style={{ color: "var(--text-4)" }} />
+              </div>
+            )}
             <div className="flex-1 min-w-0">
-              <p style={{ color: "var(--text-1)" }} className="text-[12px] font-medium truncate">
-                {imagePath.split("\\").pop()?.split("/").pop()}
+              <p style={{ color: "var(--text-1)" }} className="text-[11px] font-semibold truncate">
+                {fileName || "No image"}
               </p>
-              <p style={{ color: "var(--text-4)" }} className="text-[10px] truncate mt-0.5">Ready</p>
+              <p style={{ color: "var(--text-4)" }} className="text-[9px] truncate tabular-nums">
+                {imageInfo ? `${imageInfo.width}×${imageInfo.height} • ${imageInfo.format}` : "Drop or select"}
+              </p>
+              <button
+                onClick={handleSelectImage}
+                className="mt-1 text-[9px] font-semibold px-2 py-0.5 rounded"
+                style={{
+                  color: "#32D5E8",
+                  background: "rgba(50,213,232,0.1)",
+                  border: "1px solid rgba(50,213,232,0.28)",
+                }}
+              >
+                {imageInfo ? "Change Image" : "Select Image"}
+              </button>
             </div>
           </div>
         </div>
-      )}
 
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">Tools</span>
-        <div className="flex gap-1 p-1 rounded-xl" style={{ background: "var(--bg-1)", border: "1px solid var(--border-2)" }}>
-          {([
-            { mode: "select" as ToolMode, icon: <MousePointer size={14} />, label: "Select" },
-            { mode: "roi" as ToolMode, icon: <Pencil size={14} />, label: "ROI" },
-            { mode: "eyedropper" as ToolMode, icon: <Pipette size={14} />, label: "Pick" },
-            { mode: "eraser" as ToolMode, icon: <Eraser size={14} />, label: "Erase" },
-          ]).map(t => (
-            <button
-              key={t.mode}
-              onClick={() => setToolMode(t.mode)}
-              className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-medium transition-all"
-              style={{
-                background: toolMode === t.mode ? "var(--bg-4)" : "transparent",
-                color: toolMode === t.mode ? "var(--text-1)" : "var(--text-4)",
-              }}
-            >
-              {t.icon} {t.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div className="space-y-2">
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase block">Analysis</span>
-        <button onClick={handleAnalyze} disabled={!imagePath || isProcessing} className="btn-glass w-full flex items-center justify-center gap-2 text-[12px]">
-          <Play size={13} /> Analyze Dominant Colors
-        </button>
-        <div className="flex gap-2">
-          <select
-            value={stainType}
-            onChange={(e) => setStainType(e.target.value)}
-            className="glass-input text-[11px] flex-1"
+        {/* Canvas Tools */}
+        <div>
+          <span
+            style={{ color: "var(--text-4)" }}
+            className="text-[10px] font-semibold tracking-widest uppercase mb-1.5 block"
           >
-            {STAIN_TYPES.map(s => <option key={s} value={s}>{s}</option>)}
-          </select>
-          <button onClick={handleDeconvolve} disabled={!imagePath || isProcessing} className="btn-glass px-3 text-[11px]">
-            Deconvolve
-          </button>
-        </div>
-      </div>
-
-      {deconvChannels.length > 0 && (
-        <div className="flex gap-1">
-          <button onClick={() => handleSelectChannel(-1)} className="btn-glass text-[10px] px-2 py-1" style={{ background: activeChannel === -1 ? "var(--bg-4)" : undefined }}>
-            Original
-          </button>
-          {deconvChannels.map((ch, i) => (
-            <button key={i} onClick={() => handleSelectChannel(i)} className="btn-glass text-[10px] px-2 py-1" style={{ background: activeChannel === i ? "var(--bg-4)" : undefined }}>
-              {ch.channel_name}
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div className="flex gap-2">
-        <button onClick={handleRemoveColor} disabled={selectedColors.length === 0} className="btn-glass flex-1 flex items-center justify-center gap-1 text-[11px]">
-          <Trash2 size={12} /> Remove
-        </button>
-        <button onClick={handleUndo} disabled={historyIndex <= 0} className="btn-glass flex items-center justify-center gap-1 text-[11px] px-3">
-          <Undo2 size={12} /> Undo
-        </button>
-      </div>
-
-      <div className="mt-auto h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div className="space-y-1">
-        <button onClick={handleExportCsv} disabled={colors.length === 0} className="btn-glass w-full flex items-center justify-center gap-2 text-[11px]">
-          <Download size={12} /> Export CSV
-        </button>
-      </div>
-    </div>
-  );
-
-  const renderToolsPanel = () => {
-    if (selectedColors.length === 0) return null;
-    return (
-      <div className="w-[220px] shrink-0 glass-panel p-4 flex flex-col gap-3 overflow-y-auto">
-        {/* Counting */}
-        <div>
-          <button onClick={() => setCountingPanelOpen(!countingPanelOpen)} className="flex items-center justify-between w-full py-1">
-            <span style={{ color: "var(--text-2)" }} className="text-[13px] font-semibold flex items-center gap-2">
-              <Target size={14} /> Counting
-            </span>
-            {countingPanelOpen ? <ChevronUp size={14} style={{ color: "var(--text-4)" }} /> : <ChevronDown size={14} style={{ color: "var(--text-4)" }} />}
-          </button>
-          {countingPanelOpen && (
-            <div className="space-y-3 mt-2">
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span style={{ color: "var(--text-4)" }} className="text-[10px] uppercase tracking-wider">Color Threshold</span>
-                  <span style={{ color: "#5BA8F5" }} className="text-[11px] font-semibold">{colorThreshold}</span>
-                </div>
-                <input type="range" min={0} max={100} value={colorThreshold} onChange={e => setColorThreshold(+e.target.value)} className="w-full" />
-              </div>
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span style={{ color: "var(--text-4)" }} className="text-[10px] uppercase tracking-wider">Min Object Size</span>
-                  <span style={{ color: "#5BA8F5" }} className="text-[11px] font-semibold">{minArea}px</span>
-                </div>
-                <input type="range" min={0} max={500} step={10} value={minArea} onChange={e => setMinArea(+e.target.value)} className="w-full" />
-              </div>
-              <button onClick={handleCountObjects} disabled={isProcessing} className="btn-accent w-full text-[11px] py-2">
-                Count Objects ({contours.length})
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-        {/* Heatmap */}
-        <div>
-          <button onClick={() => setManipulationPanelOpen(!manipulationPanelOpen)} className="flex items-center justify-between w-full py-1">
-            <span style={{ color: "var(--text-2)" }} className="text-[13px] font-semibold flex items-center gap-2">
-              <Droplets size={14} /> Heatmap
-            </span>
-            {manipulationPanelOpen ? <ChevronUp size={14} style={{ color: "var(--text-4)" }} /> : <ChevronDown size={14} style={{ color: "var(--text-4)" }} />}
-          </button>
-          {manipulationPanelOpen && (
-            <div className="space-y-3 mt-2">
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span style={{ color: "var(--text-4)" }} className="text-[10px] uppercase tracking-wider">Radius</span>
-                  <span style={{ color: "#5BA8F5" }} className="text-[11px] font-semibold">{heatmapRadius}</span>
-                </div>
-                <input type="range" min={5} max={100} step={5} value={heatmapRadius} onChange={e => setHeatmapRadius(+e.target.value)} className="w-full" />
-              </div>
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span style={{ color: "var(--text-4)" }} className="text-[10px] uppercase tracking-wider">Opacity</span>
-                  <span style={{ color: "#5BA8F5" }} className="text-[11px] font-semibold">{heatmapOpacity.toFixed(1)}</span>
-                </div>
-                <input type="range" min={0.1} max={1.0} step={0.1} value={heatmapOpacity} onChange={e => setHeatmapOpacity(+e.target.value)} className="w-full" />
-              </div>
-              <button onClick={handleGenerateHeatmap} disabled={contours.length === 0 || isProcessing} className="btn-accent w-full text-[11px] py-2">
-                Generate Heatmap
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-        {/* Isolation */}
-        <div>
-          <span style={{ color: "var(--text-2)" }} className="text-[13px] font-semibold flex items-center gap-2 mb-2">
-            <Eye size={14} /> Isolation
+            Canvas Tool
           </span>
-          <div className="flex gap-2 items-center">
-            <input type="range" min={-100} max={100} value={isolationValue} onChange={e => setIsolationValue(+e.target.value)} className="flex-1" />
-            <button onClick={handleIsolation} disabled={isolationValue === 0} className="btn-glass text-[10px] px-2 py-1">Apply</button>
+          <div
+            className="flex gap-1 p-1 rounded-xl"
+            style={{ background: "var(--bg-1)", border: "1px solid var(--border-1)" }}
+          >
+            {(
+              [
+                { mode: "select" as ToolMode, icon: <MousePointer size={13} />, label: "Pan" },
+                { mode: "roi" as ToolMode, icon: <Pencil size={13} />, label: "ROI" },
+                { mode: "eyedropper" as ToolMode, icon: <Pipette size={13} />, label: "Pick" },
+                { mode: "eraser" as ToolMode, icon: <Eraser size={13} />, label: "Erase" },
+              ]
+            ).map((t) => (
+              <button
+                key={t.mode}
+                onClick={() => setToolMode(t.mode)}
+                className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg text-[10px] font-semibold transition-all"
+                style={{
+                  background: toolMode === t.mode ? "rgba(50,213,232,0.16)" : "transparent",
+                  color: toolMode === t.mode ? "#32D5E8" : "var(--text-4)",
+                }}
+              >
+                {t.icon} {t.label}
+              </button>
+            ))}
+          </div>
+
+          {toolMode === "eyedropper" && (
+            <div className="mt-2">
+              <div className="flex justify-between text-[9.5px] mb-1">
+                <span style={{ color: "var(--text-4)" }}>Seed Tolerance</span>
+                <span className="text-[#32D5E8] font-bold">{seedTolerance}</span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={80}
+                value={seedTolerance}
+                onChange={(e) => setSeedTolerance(Number(e.target.value))}
+              />
+            </div>
+          )}
+
+          {toolMode === "eraser" && (
+            <div className="mt-2">
+              <div className="flex justify-between text-[9.5px] mb-1">
+                <span style={{ color: "var(--text-4)" }}>Erase Brush Radius</span>
+                <span className="text-[#32D5E8] font-bold">{brushRadius} px</span>
+              </div>
+              <input
+                type="range"
+                min={3}
+                max={35}
+                value={brushRadius}
+                onChange={(e) => setBrushRadius(Number(e.target.value))}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
+
+        {/* K-Means++ Clustering & Stain Deconvolution */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold uppercase">
+              Clusters (k)
+            </span>
+            <span className="text-[11px] font-bold text-[#32D5E8] tabular-nums">{clusterCount}</span>
+          </div>
+          <input
+            type="range"
+            min={2}
+            max={12}
+            value={clusterCount}
+            onChange={(e) => setClusterCount(Number(e.target.value))}
+          />
+
+          <label className="flex items-center justify-between glass-card px-2.5 py-1.5 cursor-pointer">
+            <span className="text-[10px]" style={{ color: "var(--text-2)" }}>
+              Exclude Glass Background
+            </span>
+            <input
+              type="checkbox"
+              checked={excludeBackground}
+              onChange={(e) => setExcludeBackground(e.target.checked)}
+              className="accent-[#32D5E8]"
+            />
+          </label>
+
+          <button
+            onClick={handleAnalyze}
+            disabled={!imageInfo || isProcessing}
+            className="btn-accent w-full flex items-center justify-center gap-2 text-[11px] py-2"
+          >
+            <Play size={13} fill="currentColor" /> Analyze Dominant Colors
+          </button>
+
+          <div className="flex gap-1.5 pt-1">
+            <select
+              value={stainType}
+              onChange={(e) => setStainType(e.target.value)}
+              className="glass-input text-[10.5px] flex-1"
+            >
+              {STAIN_TYPES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={handleDeconvolve}
+              disabled={!imageInfo || isProcessing}
+              className="btn-glass px-2.5 text-[10.5px] font-semibold"
+            >
+              Unmix
+            </button>
           </div>
         </div>
 
-        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-        {/* Replacement */}
-        <div>
-          <button onClick={() => setReplacementPanelOpen(!replacementPanelOpen)} className="flex items-center justify-between w-full py-1">
-            <span style={{ color: "var(--text-2)" }} className="text-[13px] font-semibold flex items-center gap-2">
-              <Palette size={14} /> Replacement
-            </span>
-            {replacementPanelOpen ? <ChevronUp size={14} style={{ color: "var(--text-4)" }} /> : <ChevronDown size={14} style={{ color: "var(--text-4)" }} />}
-          </button>
-          {replacementPanelOpen && (
-            <div className="flex flex-wrap gap-1.5 mt-2">
-              {REPLACEMENT_COLORS.map(c => (
-                <button
-                  key={c.name}
-                  onClick={() => handleReplaceColor(c.r, c.g, c.b)}
-                  className="w-7 h-7 rounded-lg border transition-transform hover:scale-110"
-                  style={{
-                    background: `rgb(${c.r},${c.g},${c.b})`,
-                    borderColor: "var(--border-3)",
-                  }}
-                  title={c.name}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-
-        {toolMode === "eraser" && (
+        {/* Selected Cluster Manipulation Tools */}
+        {selectedColors.length > 0 && (
           <>
             <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-            <button onClick={handleInpaint} className="btn-danger w-full flex items-center justify-center gap-2 text-[11px]">
-              <Eraser size={12} /> Inpaint Selected
-            </button>
+
+            {/* Counting */}
+            <div>
+              <button
+                onClick={() => setCountingPanelOpen(!countingPanelOpen)}
+                className="flex items-center justify-between w-full py-0.5"
+              >
+                <span style={{ color: "var(--text-2)" }} className="text-[11px] font-semibold flex items-center gap-1.5">
+                  <Target size={12} /> Object Counting
+                </span>
+                {countingPanelOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
+              {countingPanelOpen && (
+                <div className="space-y-2 mt-2">
+                  <div>
+                    <div className="flex justify-between text-[9.5px]">
+                      <span style={{ color: "var(--text-4)" }}>Tolerance</span>
+                      <span className="text-[#32D5E8] font-bold">{colorThreshold}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={5}
+                      max={100}
+                      value={colorThreshold}
+                      onChange={(e) => setColorThreshold(Number(e.target.value))}
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[9.5px]">
+                      <span style={{ color: "var(--text-4)" }}>Min Size</span>
+                      <span className="text-[#32D5E8] font-bold">{minArea} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={400}
+                      step={5}
+                      value={minArea}
+                      onChange={(e) => setMinArea(Number(e.target.value))}
+                    />
+                  </div>
+                  <button
+                    onClick={handleCountObjects}
+                    disabled={isProcessing}
+                    className="btn-glass w-full text-[10.5px] py-1.5 font-semibold"
+                  >
+                    Count Objects ({selectedColors.length} cluster)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Heatmap */}
+            <div>
+              <button
+                onClick={() => setHeatmapPanelOpen(!heatmapPanelOpen)}
+                className="flex items-center justify-between w-full py-0.5"
+              >
+                <span style={{ color: "var(--text-2)" }} className="text-[11px] font-semibold flex items-center gap-1.5">
+                  <Droplets size={12} /> Spatial Heatmap
+                </span>
+                {heatmapPanelOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
+              {heatmapPanelOpen && (
+                <div className="space-y-2 mt-2">
+                  <div className="flex justify-between text-[9.5px]">
+                    <span style={{ color: "var(--text-4)" }}>KDE Radius: {heatmapRadius}</span>
+                    <span style={{ color: "var(--text-4)" }}>Alpha: {heatmapOpacity.toFixed(1)}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="range"
+                      min={5}
+                      max={100}
+                      step={5}
+                      value={heatmapRadius}
+                      onChange={(e) => setHeatmapRadius(Number(e.target.value))}
+                      className="flex-1"
+                    />
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1.0}
+                      step={0.1}
+                      value={heatmapOpacity}
+                      onChange={(e) => setHeatmapOpacity(Number(e.target.value))}
+                      className="flex-1"
+                    />
+                  </div>
+                  <button
+                    onClick={handleGenerateHeatmap}
+                    disabled={!objectResult || objectResult.objects.length === 0 || isProcessing}
+                    className="btn-glass w-full text-[10.5px] py-1.5 font-semibold"
+                  >
+                    Generate Heatmap
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Isolation & Replacement */}
+            <div>
+              <span style={{ color: "var(--text-2)" }} className="text-[11px] font-semibold flex items-center gap-1.5 mb-1.5">
+                <Eye size={12} /> Isolate ({isolationValue}%)
+              </span>
+              <div className="flex gap-1.5 items-center">
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={isolationValue}
+                  onChange={(e) => setIsolationValue(Number(e.target.value))}
+                  className="flex-1"
+                />
+                <button
+                  onClick={handleIsolation}
+                  disabled={isolationValue === 0 || isProcessing}
+                  className="btn-glass text-[10px] px-2 py-1"
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <button
+                onClick={() => setReplacementPanelOpen(!replacementPanelOpen)}
+                className="flex items-center justify-between w-full py-0.5"
+              >
+                <span style={{ color: "var(--text-2)" }} className="text-[11px] font-semibold flex items-center gap-1.5">
+                  <Palette size={12} /> Replace / Remove
+                </span>
+                {replacementPanelOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
+              {replacementPanelOpen && (
+                <div className="space-y-2 mt-2">
+                  <div className="flex flex-wrap gap-1.5 items-center">
+                    {REPLACEMENT_COLORS.map((c) => (
+                      <button
+                        key={c.name}
+                        onClick={() => handleReplaceColor(c.r, c.g, c.b)}
+                        className="w-6 h-6 rounded-md border hover:scale-110 transition-transform"
+                        style={{
+                          background: `rgb(${c.r},${c.g},${c.b})`,
+                          borderColor: "var(--border-3)",
+                        }}
+                        title={c.name}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={customReplaceHex}
+                      onChange={(e) => setCustomReplaceHex(e.target.value)}
+                      className="w-6 h-6 rounded cursor-pointer bg-transparent border-0 p-0"
+                      title="Custom replacement color"
+                    />
+                    <button
+                      onClick={() => {
+                        const { r, g, b } = hexToRgb(customReplaceHex);
+                        handleReplaceColor(r, g, b);
+                      }}
+                      className="btn-glass text-[9.5px] px-2 py-1"
+                    >
+                      Fill
+                    </button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={handleRemoveColors}
+                      className="btn-glass flex-1 flex items-center justify-center gap-1 text-[10px] py-1.5"
+                    >
+                      <Trash2 size={11} /> Gray Out
+                    </button>
+                    <button
+                      onClick={handleInpaintSelected}
+                      className="btn-glass flex-1 flex items-center justify-center gap-1 text-[10px] py-1.5"
+                    >
+                      <Eraser size={11} /> Inpaint
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </>
         )}
       </div>
-    );
-  };
 
-  return (
-    <div className="flex h-full gap-0 p-0">
-      {renderSidebar()}
-      {renderToolsPanel()}
+      {/* Center Viewport + Status + Palette */}
+      <div className="flex-1 flex flex-col gap-3 min-w-0">
+        <ColorAnalysisViewport
+          ref={viewportRef}
+          imageInfo={imageInfo}
+          displayUrl={displayUrl}
+          contoursOverlayUrl={objectResult?.contours_overlay_url ?? null}
+          showContours={showContours}
+          heatmapUrl={heatmapUrl}
+          heatmapOpacity={heatmapOpacity}
+          showHeatmap={showHeatmap}
+          toolMode={toolMode}
+          selectedObjectId={selectedObjectId}
+          selectedObject={selectedObject}
+          isProcessing={isProcessing}
+          isDragOver={isDragOver}
+          error={error}
+          isPeekingOriginal={isPeekingOriginal}
+          originalUrl={originalUrl}
+          onTogglePeekOriginal={setIsPeekingOriginal}
+          onToggleContours={() => setShowContours((v) => !v)}
+          onToggleHeatmap={() => setShowHeatmap((v) => !v)}
+          onPickImage={handleSelectImage}
+          onDropFiles={(files) => {
+            setIsDragOver(false);
+            const f = files[0] as File & { path?: string };
+            if (f?.path) loadImageByPath(f.path);
+          }}
+          onDismissError={() => setError(null)}
+          onRoiComplete={handleRoiComplete}
+          onEyedropperClick={handleEyedropperClick}
+          onEraserClick={handleEraserClick}
+          onHoverPixel={handleHoverPixel}
+          onLeaveCanvas={() => setLivePixel(null)}
+        />
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <div className="flex-1 relative m-2 rounded-2xl overflow-hidden" style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border-2)" }}>
-          {imagePreview ? (
-            <canvas
-              ref={canvasRef}
-              className="w-full h-full object-contain cursor-crosshair"
-              onMouseDown={handleCanvasMouseDown}
-              onMouseMove={handleCanvasMouseMove}
-              onMouseUp={handleCanvasMouseUp}
-              onMouseLeave={handleCanvasMouseLeave}
-            />
-          ) : (
-            <div className="flex items-center justify-center h-full" style={{ color: "var(--text-4)" }}>
-              <div className="text-center">
-                <div className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-3" style={{ background: "var(--bg-1)" }}>
-                  <Palette size={28} className="opacity-30" />
-                </div>
-                <p className="text-[13px] font-medium">Select an image to begin</p>
-                <p style={{ color: "var(--text-5)" }} className="text-[11px] mt-1">Click "Select Image" in the sidebar</p>
-              </div>
-            </div>
-          )}
-
-          {heatmapImage && (
-            <img src={heatmapImage} className="absolute inset-0 w-full h-full object-contain mix-blend-screen" style={{ opacity: heatmapOpacity }} />
-          )}
-
-          {roiRect && toolMode === "roi" && (
-            <div
-              className="absolute border-2 border-cyan-400 bg-cyan-400/10 rounded-full pointer-events-none"
-              style={{ left: roiRect.x, top: roiRect.y, width: roiRect.w, height: roiRect.h }}
-            />
-          )}
-
-          {isProcessing && (
-            <div className="absolute inset-0 flex items-center justify-center" style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}>
-              <div className="spinner-lg" />
+        {/* Live Status & Pixel Readout Bar */}
+        <div
+          className="glass-panel px-4 py-2 flex items-center justify-between text-[11px]"
+        >
+          <span style={{ color: "var(--text-3)" }} className="truncate">
+            {statusText}
+          </span>
+          {livePixel && (
+            <div className="flex items-center gap-2 shrink-0 ml-3">
+              <div
+                className="w-4 h-4 rounded border"
+                style={{ background: livePixel.hex, borderColor: "var(--border-3)" }}
+              />
+              <span className="font-mono text-[10px]" style={{ color: "var(--text-1)" }}>
+                ({livePixel.x},{livePixel.y}) {livePixel.hex} RGB({livePixel.r},{livePixel.g},{livePixel.b})
+                {livePixel.cluster_index >= 0 ? ` • C${livePixel.cluster_index + 1}` : ""}
+              </span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-between px-4 py-2 mx-2 mb-2 rounded-xl" style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}>
-          <span style={{ color: "var(--text-3)" }} className="text-[12px]">{statusText}</span>
-          {liveColor && (
-            <div className="flex items-center gap-2">
-              <div className="w-5 h-5 rounded border" style={{ background: liveColor.hex, borderColor: "var(--border-3)" }} />
-              <span style={{ color: "var(--text-1)" }} className="text-[11px] font-mono">{liveColor.hex}</span>
-            </div>
-          )}
-        </div>
-
+        {/* Dominant Colors Palette Bar */}
         {colors.length > 0 && (
-          <div className="mx-2 mb-2 glass-panel p-4 animate-slide-up">
-            <div className="flex items-center justify-between mb-3">
-              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase">Dominant Colors</span>
-              <div className="flex items-center gap-3">
-                <span style={{ color: "var(--text-4)" }} className="text-[11px]">{colors.length} colors found</span>
-                {contours.length > 0 && (
-                  <span className="badge badge-blue">{contours.length} objects</span>
-                )}
-              </div>
+          <div className="glass-panel p-3 animate-slide-up">
+            <div className="flex items-center justify-between mb-2">
+              <span
+                style={{ color: "var(--text-4)" }}
+                className="text-[10px] font-bold tracking-widest uppercase"
+              >
+                Dominant Colors {clusterResult?.roi_applied ? "(ROI)" : ""}
+              </span>
+              <span className="text-[10px] tabular-nums" style={{ color: "var(--text-4)" }}>
+                {colors.length} clusters • Click to select for Counting / Isolation / Inpaint
+              </span>
             </div>
 
-            <div className="flex gap-2 mb-3">
-              {colors.map((c, i) => (
-                <button
-                  key={i}
-                  onClick={() => toggleColorSelection(i)}
-                  className="flex items-center gap-2 px-3 py-2 rounded-xl transition-all"
-                  style={{
-                    background: selectedColors.includes(i) ? "rgba(91,168,245,0.15)" : "var(--bg-2)",
-                    border: `1px solid ${selectedColors.includes(i) ? "rgba(91,168,245,0.3)" : "var(--border-2)"}`,
-                  }}
-                >
-                  <div className="w-6 h-6 rounded-lg border" style={{ background: c.hex, borderColor: "var(--border-3)" }} />
-                  <div className="text-left">
-                    <p style={{ color: "var(--text-1)" }} className="text-[11px] font-medium">{c.hex}</p>
-                    <p style={{ color: "var(--text-4)" }} className="text-[10px]">{c.percentage.toFixed(1)}%</p>
-                  </div>
-                </button>
-              ))}
+            <div className="flex flex-wrap gap-1.5 mb-2.5">
+              {colors.map((c) => {
+                const isSel = selectedColors.includes(c.cluster_index);
+                return (
+                  <button
+                    key={c.cluster_index}
+                    onClick={() => toggleColorSelection(c.cluster_index)}
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl transition-all"
+                    style={{
+                      background: isSel ? "rgba(50, 213, 232, 0.16)" : "var(--bg-2)",
+                      border: `1px solid ${isSel ? "rgba(50, 213, 232, 0.5)" : "var(--border-1)"}`,
+                    }}
+                  >
+                    <div
+                      className="w-5 h-5 rounded-md border"
+                      style={{ background: c.hex, borderColor: "var(--border-3)" }}
+                    />
+                    <div className="text-left">
+                      <p style={{ color: "var(--text-1)" }} className="text-[10.5px] font-semibold font-mono">
+                        {c.hex}
+                      </p>
+                      <p style={{ color: "var(--text-4)" }} className="text-[9px] tabular-nums">
+                        {c.percentage.toFixed(1)}%
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="h-3 rounded-full overflow-hidden flex" style={{ background: "var(--bg-2)" }}>
-              {colors.map((c, i) => (
+            <div className="h-2.5 rounded-full overflow-hidden flex" style={{ background: "var(--bg-2)" }}>
+              {colors.map((c) => (
                 <div
-                  key={i}
+                  key={c.cluster_index}
                   className="h-full transition-all"
                   style={{ width: `${c.percentage}%`, background: c.hex }}
                   title={`${c.hex}: ${c.percentage.toFixed(1)}%`}
@@ -775,21 +1045,34 @@ export default function ColorAnalysis() {
             </div>
           </div>
         )}
-
-        {quantResults.length > 0 && (
-          <div className="mx-2 mb-2 glass-panel p-3">
-            <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">Quantitative Results</span>
-            <div className="flex gap-4">
-              {quantResults.map((q, i) => (
-                <div key={i}>
-                  <p style={{ color: "var(--text-4)" }} className="text-[10px]">{q.metric}</p>
-                  <p style={{ color: "var(--text-1)" }} className="text-[13px] font-semibold">{q.value}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
+
+      {/* Right Quantitative & Objects Panel */}
+      {imageInfo && (
+        <ColorResultsPanel
+          deconvChannels={deconvChannels}
+          activeChannel={activeChannel}
+          objectResult={objectResult}
+          selectedObjectId={selectedObjectId}
+          quantResults={quantResults}
+          reportFormat={reportFormat}
+          isExporting={isExporting}
+          isSendingRois={isSendingRois}
+          hasColors={colors.length > 0}
+          onSelectChannel={handleSelectChannel}
+          onSelectObject={(obj) =>
+            setSelectedObjectId((prev) => (prev === obj.id ? null : obj.id))
+          }
+          onZoomToObject={(obj) => {
+            setSelectedObjectId(obj.id);
+            viewportRef.current?.zoomToObject(obj);
+          }}
+          onChangeReportFormat={setReportFormat}
+          onExportReport={handleExportReport}
+          onExportPng={handleExportPng}
+          onSendToRois={handleSendToRois}
+        />
+      )}
     </div>
   );
 }

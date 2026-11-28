@@ -194,7 +194,7 @@ export function SearchDialog({ open, onOpenChange }: SearchDialogProps) {
 
   const handleStartNewChat = () => {
     handleClose()
-    navigate('/llm/chat')
+    navigate('/agent-workspace')
   }
 
   const showStartNewChat = !searchQuery

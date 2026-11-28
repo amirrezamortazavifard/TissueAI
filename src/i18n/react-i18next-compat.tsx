@@ -1,6 +1,38 @@
+import { useAppSettings } from "@/hooks/useAppSettings"
+
 export function useTranslation() {
+  const language = useAppSettings((s) => s.settings.language)
   return {
     t: (key: string, _options?: unknown) => {
+      const faTranslations: Record<string, string> = {
+        'common:placeholder.chatInput': 'هر سوالی دارید بپرسید...',
+        'tools': 'ابزارها',
+        'common:web_search': 'جستجوی وب',
+        'common:noAssistant': 'بدون دستیار',
+        'common:rename': 'تغییر نام',
+        'common:delete': 'حذف',
+        'common:cancel': 'انصراف',
+        'common:save': 'ذخیره',
+        'common:general': 'عمومی',
+        'common:appearance': 'ظاهر',
+        'common:dark': 'تیره',
+        'common:light': 'روشن',
+        'common:system': 'سیستم',
+        'common:error': 'خطا',
+        'common:copied': 'کپی شد',
+        'common:copy': 'کپی',
+        'common:assistants': 'دستیارها',
+        'common:hardware': 'سخت‌افزار',
+        'common:privacy': 'حریم خصوصی',
+        'common:newThread': 'گفتگوی جدید',
+        'chat:actions.continue': 'ادامه',
+        'chat:actions.regenerate': 'تولید مجدد',
+        'chat:done': 'انجام شد',
+        'common:selectAModel': 'انتخاب مدل',
+        'common:searchModels': 'جستجوی مدل‌ها',
+        'common:create': 'ایجاد',
+        'common:edit': 'ویرایش',
+      }
       const translations: Record<string, string> = {
         'common:placeholder.chatInput': 'Ask me anything.......',
         'chat:embeddings.title': 'Processing embeddings...',
@@ -239,7 +271,7 @@ export function useTranslation() {
         'assistants:parameters': 'Parameters',
         'assistants:save': 'Save',
       }
-      let result = translations[key] || key
+      let result = (language === 'fa' ? faTranslations[key] : undefined) || translations[key] || key
       if (_options && typeof _options === 'object') {
         for (const [k, v] of Object.entries(_options as Record<string, string>)) {
           result = result.replace(`{${k}}`, String(v))

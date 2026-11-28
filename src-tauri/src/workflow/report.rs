@@ -10,12 +10,28 @@ pub struct PathologyReportInput {
     pub mean_nuclear_area_um2: f64,
     pub mean_circularity: f64,
     pub positive_fraction: f64,
+    #[serde(default)]
+    pub area_std_um2: Option<f64>,
+    #[serde(default)]
+    pub median_area_um2: Option<f64>,
+    #[serde(default)]
+    pub object_density_per_mm2: Option<f64>,
+    #[serde(default)]
+    pub skeleton_branches: Option<usize>,
+    #[serde(default)]
+    pub skeleton_total_length_um: Option<f64>,
+    #[serde(default)]
+    pub skeleton_junctions: Option<usize>,
+    #[serde(default)]
+    pub mean_tortuosity: Option<f64>,
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 pub struct ResearchReportGenerator;
 
 impl ResearchReportGenerator {
-    /// Generates structured scientific Markdown report for pathology publication & documentation (options.md WF-06)
+    /// Generates structured scientific Markdown report for pathology publication & documentation
     pub fn generate_markdown(input: &PathologyReportInput, pipeline: &WorkflowPipeline) -> String {
         let mut md = String::new();
         md.push_str("# TissueAI Quantitative Pathology & Morphometric Report\n\n");
@@ -24,32 +40,173 @@ impl ResearchReportGenerator {
         md.push_str(&format!("- **Spatial Calibration:** {:.4} µm/pixel\n", input.pixel_size_um));
         md.push_str(&format!("- **Generated Date:** {}\n\n", chrono::Utc::now().to_rfc3339()));
 
-        md.push_str("## 1. Quantitative Morphometric Summary\n\n");
+        md.push_str("## 1. Cellular & Nuclear Morphometry\n\n");
         md.push_str("| Metric | Value | Unit |\n");
         md.push_str("| :--- | :--- | :--- |\n");
         md.push_str(&format!("| Total Objects / Nuclei Detected | {} | count |\n", input.total_nuclei_detected));
         md.push_str(&format!("| Mean Nuclear Area | {:.2} | µm² |\n", input.mean_nuclear_area_um2));
-        md.push_str(&format!("| Mean Circularity (4π·Area/Perimeter²) | {:.3} | score (0-1) |\n", input.mean_circularity));
+        if let Some(std_a) = input.area_std_um2 {
+            md.push_str(&format!("| Area Standard Deviation | ±{:.2} | µm² |\n", std_a));
+        }
+        if let Some(med_a) = input.median_area_um2 {
+            md.push_str(&format!("| Median Nuclear Area | {:.2} | µm² |\n", med_a));
+        }
+        if let Some(dens) = input.object_density_per_mm2 {
+            md.push_str(&format!("| Cellular Density | {:.1} | cells/mm² |\n", dens));
+        }
+        md.push_str(&format!("| Mean Circularity (4π·Area/Perimeter²) | {:.3} | score (0–1) |\n", input.mean_circularity));
         md.push_str(&format!("| Positive Biomarker Fraction | {:.1}% | percentage |\n\n", input.positive_fraction * 100.0));
 
-        md.push_str("## 2. Scientific Reproducibility & Audit Trail (Provenance)\n\n");
-        md.push_str(&format!("Pipeline ID: `{}`\n\n", pipeline.id));
-        md.push_str("| Step # | Command | Execution Time (ms) | Status |\n");
-        md.push_str("| :--- | :--- | :--- | :--- |\n");
+        if input.skeleton_branches.is_some() || input.skeleton_total_length_um.is_some() {
+            md.push_str("## 2. Filament / Vascular Network Topology\n\n");
+            md.push_str("| Metric | Value | Unit |\n");
+            md.push_str("| :--- | :--- | :--- |\n");
+            if let Some(b) = input.skeleton_branches {
+                md.push_str(&format!("| Traced Branches | {} | segments |\n", b));
+            }
+            if let Some(len) = input.skeleton_total_length_um {
+                md.push_str(&format!("| Total Network Length | {:.2} | µm |\n", len));
+            }
+            if let Some(j) = input.skeleton_junctions {
+                md.push_str(&format!("| Branching Junctions | {} | nodes |\n", j));
+            }
+            if let Some(t) = input.mean_tortuosity {
+                md.push_str(&format!("| Mean Tortuosity Index | {:.3} | ratio (≥1.0) |\n", t));
+            }
+            md.push('\n');
+        }
 
-        for (idx, step) in pipeline.steps.iter().enumerate() {
-            let status = if step.success { "Success" } else { "Failed" };
-            md.push_str(&format!(
-                "| {} | `{}` | {:.2} ms | {} |\n",
-                idx + 1,
-                step.command,
-                step.execution_ms,
-                status
-            ));
+        if let Some(notes) = &input.notes {
+            if !notes.trim().is_empty() {
+                md.push_str("## Pathologist Notes\n\n");
+                md.push_str(notes.trim());
+                md.push_str("\n\n");
+            }
+        }
+
+        md.push_str("## 3. Scientific Reproducibility & Audit Trail (Provenance)\n\n");
+        md.push_str(&format!("Pipeline ID: `{}`\n\n", pipeline.id));
+        if pipeline.steps.is_empty() {
+            md.push_str("*No computational steps recorded in current session yet.*\n");
+        } else {
+            md.push_str("| Step # | Command | Execution Time (ms) | Status |\n");
+            md.push_str("| :--- | :--- | :--- | :--- |\n");
+
+            for (idx, step) in pipeline.steps.iter().enumerate() {
+                let status = if step.success { "Success" } else { "Failed" };
+                md.push_str(&format!(
+                    "| {} | `{}` | {:.2} ms | {} |\n",
+                    idx + 1,
+                    step.command,
+                    step.execution_ms,
+                    status
+                ));
+            }
         }
 
         md.push_str("\n---\n*Report automatically generated by TissueAI (Scientific Image Computing Engine)*\n");
         md
     }
+
+    /// Generates a self-contained printable HTML document for institutional archiving / PDF print.
+    pub fn generate_html(input: &PathologyReportInput, pipeline: &WorkflowPipeline) -> String {
+        let mut rows = String::new();
+        rows.push_str(&format!(
+            "<tr><td>Total Nuclei / Objects</td><td>{}</td><td>count</td></tr>",
+            input.total_nuclei_detected
+        ));
+        rows.push_str(&format!(
+            "<tr><td>Mean Nuclear Area</td><td>{:.2}</td><td>µm²</td></tr>",
+            input.mean_nuclear_area_um2
+        ));
+        if let Some(std_a) = input.area_std_um2 {
+            rows.push_str(&format!("<tr><td>Area Std Dev</td><td>±{:.2}</td><td>µm²</td></tr>", std_a));
+        }
+        if let Some(dens) = input.object_density_per_mm2 {
+            rows.push_str(&format!("<tr><td>Cellular Density</td><td>{:.1}</td><td>cells/mm²</td></tr>", dens));
+        }
+        rows.push_str(&format!(
+            "<tr><td>Mean Circularity</td><td>{:.3}</td><td>0–1</td></tr>",
+            input.mean_circularity
+        ));
+        rows.push_str(&format!(
+            "<tr><td>Positive Biomarker Fraction</td><td>{:.1}%</td><td>%</td></tr>",
+            input.positive_fraction * 100.0
+        ));
+
+        let audit_rows: String = pipeline
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                format!(
+                    "<tr><td>{}</td><td><code>{}</code></td><td>{:.2} ms</td><td>{}</td></tr>",
+                    i + 1,
+                    s.command,
+                    s.execution_ms,
+                    if s.success { "Success" } else { "Failed" }
+                )
+            })
+            .collect();
+
+        format!(
+            "<!DOCTYPE html><html><head><meta charset='utf-8'><title>TissueAI Report - {}</title>\
+<style>body{{font-family:Inter,Arial,sans-serif;max-width:860px;margin:36px auto;color:#0f172a;line-height:1.5}}\
+h1{{border-bottom:2px solid #0284c7;padding-bottom:8px;color:#0f172a}}\
+table{{width:100%;border-collapse:collapse;margin:14px 0}}th,td{{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;font-size:13px}}\
+th{{background:#f1f5f9;font-weight:600}}.meta{{background:#f8fafc;padding:12px;border-radius:8px;border:1px solid #e2e8f0;font-size:13px}}</style></head>\
+<body><h1>TissueAI Quantitative Pathology Report</h1>\
+<div class='meta'><b>Specimen ID:</b> {} &nbsp;|&nbsp; <b>Slide:</b> {} &nbsp;|&nbsp; <b>Calibration:</b> {:.4} µm/px &nbsp;|&nbsp; <b>Generated:</b> {}</div>\
+<h2>1. Quantitative Morphometry</h2><table><thead><tr><th>Metric</th><th>Value</th><th>Unit</th></tr></thead><tbody>{}</tbody></table>\
+<h2>2. Provenance Audit Trail</h2><p>Pipeline ID: <code>{}</code></p>\
+<table><thead><tr><th>#</th><th>Command</th><th>Duration</th><th>Status</th></tr></thead><tbody>{}</tbody></table></body></html>",
+            input.slide_name,
+            input.specimen_id,
+            input.slide_name,
+            input.pixel_size_um,
+            chrono::Utc::now().to_rfc3339(),
+            rows,
+            pipeline.id,
+            audit_rows
+        )
+    }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::WorkflowManager;
+
+    #[test]
+    fn test_report_markdown_and_html_include_optional_topology_and_steps() {
+        let mgr = WorkflowManager::new();
+        mgr.record_step("morph_watershed_analyze_file".to_string(), serde_json::json!({}), 18.4, true);
+        let pipe = mgr.get_pipeline();
+        let input = PathologyReportInput {
+            slide_name: "Sample_H&E".to_string(),
+            specimen_id: "SP-01".to_string(),
+            pixel_size_um: 0.25,
+            total_nuclei_detected: 42,
+            mean_nuclear_area_um2: 52.3,
+            mean_circularity: 0.84,
+            positive_fraction: 0.35,
+            area_std_um2: Some(9.1),
+            median_area_um2: Some(50.0),
+            object_density_per_mm2: Some(1250.0),
+            skeleton_branches: Some(14),
+            skeleton_total_length_um: Some(312.5),
+            skeleton_junctions: Some(4),
+            mean_tortuosity: Some(1.18),
+            notes: Some("Well-preserved architecture.".to_string()),
+        };
+
+        let md = ResearchReportGenerator::generate_markdown(&input, &pipe);
+        assert!(md.contains("Filament / Vascular Network Topology"));
+        assert!(md.contains("morph_watershed_analyze_file"));
+        assert!(md.contains("18.40 ms"));
+
+        let html = ResearchReportGenerator::generate_html(&input, &pipe);
+        assert!(html.contains("<table>"));
+        assert!(html.contains("SP-01"));
+    }
+}

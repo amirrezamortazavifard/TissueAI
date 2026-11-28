@@ -1,6 +1,5 @@
 mod tools;
 mod commands;
-pub mod crypto;
 pub mod hardware_id;
 pub mod llm;
 pub mod scientific_models;
@@ -19,12 +18,20 @@ pub mod workflow;
 pub use llm::open_webui;
 
 use commands::detection::{
-    DetectionState, load_detection_model, run_detection, draw_bounding_boxes,
-    get_detection_results, export_detection_csv, list_models_in_directory,
-    get_models_directory, read_file_bytes,
+    DetectionState, load_detection_model, inspect_detection_model, run_detection,
+    run_detection_advanced, refilter_detection_results, load_detection_image_info,
+    draw_bounding_boxes, export_annotated_image, get_detection_results,
+    export_detection_csv, export_detection_formats, send_detections_to_rois,
+    list_models_in_directory, get_models_directory, read_file_bytes,
 };
 use commands::color_analysis::{
-    ColorAnalysisState, load_color_image, analyze_dominant_colors, analyze_region,
+    ColorAnalysisState,
+    color_load_image, color_analyze_dominant, color_analyze_seed, color_deconvolve_stains,
+    color_replace_clusters, color_apply_isolation, color_inpaint_clusters, color_inpaint_at_point,
+    color_undo, color_redo, color_reset_to_original, color_inspect_pixel,
+    color_count_objects, color_generate_heatmap, color_send_to_rois,
+    color_export_report, color_export_image,
+    load_color_image, analyze_dominant_colors, analyze_region,
     analyze_with_seed_color, replace_color, remove_color, apply_isolation,
     undo_action, get_color_at_pixel, find_cluster_for_pixel,
     deconvolve_stains, find_objects_for_color, generate_heatmap,
@@ -33,24 +40,33 @@ use commands::color_analysis::{
 };
 use commands::editor::{
     EditorState, load_editor_image, get_editor_image_base64, get_pixel_color,
-    flood_fill, crop_image, rotate_image, apply_scale_bar,
+    flood_fill, crop_image, rotate_image, apply_scale_bar, editor_apply_scale_bar_base64,
     undo_editor, redo_editor, save_editor_image, update_image_from_canvas,
     get_image_dimensions, flip_image, rotate_90, resize_image, resize_canvas,
-    create_new_canvas, get_system_fonts,
+    resize_canvas_base64, editor_apply_filter, editor_analyze_stain_region,
+    editor_send_roi_to_manager, create_new_canvas, get_system_fonts,
 };
 use commands::three_d::{save_scene, load_scene};
 use commands::multi_slide::{
-    MultiSlideState, run_batch_detection, export_batch_csv, get_batch_image_preview,
+    MultiSlideState, run_batch_detection, cancel_batch_detection, scan_batch_folder,
+    refilter_batch_slide, export_batch_csv, save_batch_export_file,
+    get_batch_image_preview, get_batch_slide_info, batch_send_slide_to_rois,
 };
 use commands::trainable::{
+    TrainableState, cancel_trainable_training,
     get_feature_count, extract_features_from_image, train_segmentation_model,
-    save_trained_model, load_trained_model, predict_with_model,
-    export_yolo, export_pytorch, train_yolox_model, load_trainable_image,
+    save_trained_model, load_trained_model, predict_with_model, predict_pixel_segmentation,
+    export_yolo, export_pytorch, export_coco, train_yolox_model, predict_yolox,
+    load_trainable_image, load_trainable_image_info, inspect_trainable_directory, inspect_trainable_model,
     save_labelme_json, load_labelme_json, open_directory, get_label_file_path, check_label_exists,
-    train_ssd_model, predict_ssd,
+    train_ssd_model, predict_ssd, trainable_send_to_rois, trainable_import_from_rois,
 };
 use commands::segmentation::{
     SegmentationState,
+    seg_load_image, seg_sample_hsv_at, seg_apply_auto_threshold, seg_apply_manual_threshold,
+    seg_apply_morphology, seg_undo_mask, seg_redo_mask, seg_render_overlay,
+    seg_pick_object_at, seg_remove_object, seg_smart_segment, seg_clear_mask,
+    seg_find_edge_near_cached, seg_export_results, seg_export_manual_csv, seg_send_to_rois,
     calculate_scale_calibration, get_calibration_grid_data, update_grid_settings,
     apply_threshold, apply_auto_threshold, apply_morphology, re_analyze_mask,
     create_threshold_overlay,
@@ -69,7 +85,7 @@ use commands::scientific_image::{
 use commands::wsi::{
     WsiState, wsi_open_slide, wsi_get_slide_info, wsi_get_tile,
     wsi_get_thumbnail, wsi_compute_visible_tiles, wsi_read_region, wsi_close_slide,
-    wsi_get_cache_stats,
+    wsi_get_cache_stats, wsi_clear_cache,
 };
 use commands::roi::{
     RoiState, roi_add, roi_list, roi_update, roi_delete, roi_clear,
@@ -98,16 +114,22 @@ use commands::ai_segmentation::{
 };
 use commands::registration::{
     reg_estimate_affine, reg_apply_transform, reg_evaluate_metrics, reg_compute_difference,
+    reg_run_alignment_files, reg_save_aligned_image,
 };
 use commands::spatial_analysis::{
     spatial_colocalization_analyze, spatial_colocalization_pdm, spatial_directionality_analyze,
+    spatial_load_image_preview, spatial_coloc_analyze_files, spatial_directionality_analyze_file,
 };
 use commands::skeleton::{
-    skel_thin_mask, skel_analyze_graph,
+    skel_thin_mask, skel_analyze_graph, skel_analyze_file, morph_watershed_analyze_file,
 };
 use commands::workflow::{
     WorkflowState, workflow_record_step, workflow_get_pipeline, workflow_clear_pipeline,
-    workflow_generate_report,
+    workflow_generate_report, workflow_generate_html_report, workflow_save_text_file,
+};
+use commands::settings::{
+    settings_get, settings_set, settings_remove, app_settings_get, app_settings_set,
+    app_get_diagnostics,
 };
 
 use llm::config::AppConfig as LlmAppConfig;
@@ -548,6 +570,41 @@ async fn llm_delete_server_preset(name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn llm_get_model_preset(
+    model_path: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<Option<String>, String> {
+    let config = state.config.lock().unwrap();
+    Ok(config.model_presets.get(&model_path).cloned())
+}
+
+#[tauri::command]
+async fn llm_set_model_preset(
+    model_path: String,
+    preset_name: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
+    let mut config = state.config.lock().unwrap();
+    if preset_name.trim().is_empty() {
+        config.model_presets.remove(&model_path);
+    } else {
+        config.model_presets.insert(model_path, preset_name);
+    }
+    config.save().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn write_text_file(path: String, content: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(&path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(&target, content).map_err(|e| format!("Failed to write '{}': {}", path, e))
+}
+
+#[tauri::command]
 async fn llm_start_web_server(port: u16, state: tauri::State<'_, LlmAppState>) -> Result<u16, String> {
     { let ws = state.web_server.lock().unwrap(); if ws.is_some() { return Err("Already running".to_string()); } }
     let data_dir = dirs::data_dir().ok_or("Cannot find data directory")?.join("tissueai").join("llm");
@@ -578,7 +635,21 @@ async fn llm_get_web_server_status(state: tauri::State<'_, LlmAppState>) -> Resu
 async fn llm_get_monitoring_stats(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
-        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+        ws.as_ref().and_then(|h| h.state.clone())
+    };
+    let Some(ws_state) = ws_state else {
+        return Ok(serde_json::json!({
+            "total_users": 0,
+            "active_users": 0,
+            "total_sessions": 0,
+            "total_messages": 0,
+            "online_now": 0,
+            "total_tokens": 0,
+            "total_images": 0,
+            "avg_response_time": 0.0,
+            "messages_last_hour": 0,
+            "messages_last_24h": 0
+        }));
     };
     let sessions = ws_state.sessions.read().await;
     let activity = ws_state.user_activity.read().await;
@@ -587,21 +658,295 @@ async fn llm_get_monitoring_stats(state: tauri::State<'_, LlmAppState>) -> Resul
     let total_messages: usize = sessions.values().map(|s| s.messages.len()).sum();
     let active_users: usize = activity.values().filter(|a| a.is_active).count();
     let total_tokens: u64 = activity.values().map(|a| a.total_tokens).sum();
-    Ok(serde_json::json!({ "total_users": activity.len(), "active_users": active_users, "total_sessions": total_sessions, "total_messages": total_messages, "online_now": active.len(), "total_tokens": total_tokens }))
+    let total_images: u64 = activity.values().map(|a| a.total_images).sum();
+    let total_rt: u64 = activity.values().map(|a| a.total_response_time_ms).sum();
+    let total_resp: u64 = activity.values().map(|a| a.response_count).sum();
+    let avg_response_time = if total_resp > 0 { total_rt as f64 / total_resp as f64 } else { 0.0 };
+
+    let now = chrono::Utc::now();
+    let one_hour_ago = now - chrono::Duration::hours(1);
+    let one_day_ago = now - chrono::Duration::hours(24);
+    let mut messages_last_hour = 0usize;
+    let mut messages_last_24h = 0usize;
+    for session in sessions.values() {
+        for msg in &session.messages {
+            if let Some(ref ts) = msg.timestamp {
+                if let Ok(dt) = ts.parse::<chrono::DateTime<chrono::Utc>>() {
+                    if dt > one_hour_ago { messages_last_hour += 1; }
+                    if dt > one_day_ago { messages_last_24h += 1; }
+                }
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "total_users": activity.len(),
+        "active_users": active_users,
+        "total_sessions": total_sessions,
+        "total_messages": total_messages,
+        "online_now": active.len(),
+        "total_tokens": total_tokens,
+        "total_images": total_images,
+        "avg_response_time": avg_response_time,
+        "messages_last_hour": messages_last_hour,
+        "messages_last_24h": messages_last_24h
+    }))
 }
 
 #[tauri::command]
 async fn llm_get_all_users(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone())
+    };
+    let Some(ws_state) = ws_state else {
+        return Ok(serde_json::json!([]));
+    };
+    let activity = ws_state.user_activity.read().await;
+    let active = ws_state.active_connections.read().await;
+    let mut users: Vec<web_server::UserActivity> = activity.values().cloned().collect();
+    for user in &mut users {
+        user.is_active = active.contains_key(&user.user_id);
+    }
+    users.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+    Ok(serde_json::json!(users))
+}
+
+#[tauri::command]
+async fn llm_get_activity_log(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone())
+    };
+    let Some(ws_state) = ws_state else {
+        return Ok(serde_json::json!([]));
+    };
+    let log = ws_state.activity_log.read().await;
+    let recent: Vec<_> = log.iter().rev().take(200).cloned().collect();
+    Ok(serde_json::json!(recent))
+}
+
+#[tauri::command]
+async fn llm_get_hourly_activity(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone())
+    };
+    let Some(ws_state) = ws_state else {
+        return Ok(serde_json::json!([]));
+    };
+    let hourly = ws_state.hourly_activity.read().await;
+    Ok(serde_json::json!(*hourly))
+}
+
+#[tauri::command]
+async fn llm_get_token_usage_over_time(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone())
+    };
+    let Some(ws_state) = ws_state else {
+        return Ok(serde_json::json!([]));
+    };
+    let sessions = ws_state.sessions.read().await;
+    let mut by_date: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
+    for session in sessions.values() {
+        for msg in &session.messages {
+            let date = msg
+                .timestamp
+                .as_deref()
+                .and_then(|ts| ts.get(0..10))
+                .unwrap_or(&session.created_at[..10.min(session.created_at.len())])
+                .to_string();
+            let toks = msg.tokens.unwrap_or_else(|| (msg.content.len() as u64 + 3) / 4);
+            let entry = by_date.entry(date).or_insert((0, 0));
+            if msg.role == "user" {
+                entry.0 += toks;
+            } else {
+                entry.1 += toks;
+            }
+        }
+    }
+    let out: Vec<serde_json::Value> = by_date
+        .into_iter()
+        .map(|(date, (input_tokens, output_tokens))| {
+            serde_json::json!({
+                "date": date,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens
+            })
+        })
+        .collect();
+    Ok(serde_json::json!(out))
+}
+
+#[tauri::command]
+async fn llm_get_model_usage(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone())
+    };
+    let Some(ws_state) = ws_state else {
+        return Ok(serde_json::json!({ "models": [] }));
+    };
+    let sessions = ws_state.sessions.read().await;
+    let mut by_model: HashMap<String, (u64, u64)> = HashMap::new();
+    for session in sessions.values() {
+        for msg in &session.messages {
+            if let Some(ref model) = msg.model {
+                let toks = msg.tokens.unwrap_or_else(|| (msg.content.len() as u64 + 3) / 4);
+                let entry = by_model.entry(model.clone()).or_insert((0, 0));
+                entry.0 += 1;
+                entry.1 += toks;
+            }
+        }
+    }
+    let mut models: Vec<serde_json::Value> = by_model
+        .into_iter()
+        .map(|(model, (messages, tokens))| {
+            serde_json::json!({ "model": model, "messages": messages, "tokens": tokens })
+        })
+        .collect();
+    models.sort_by(|a, b| {
+        b["tokens"].as_u64().unwrap_or(0).cmp(&a["tokens"].as_u64().unwrap_or(0))
+    });
+    Ok(serde_json::json!({ "models": models }))
+}
+
+#[tauri::command]
+async fn llm_get_error_log(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone())
+    };
+    let Some(ws_state) = ws_state else {
+        return Ok(serde_json::json!([]));
+    };
+    let errors = ws_state.error_log.read().await;
+    let recent: Vec<_> = errors.iter().rev().take(100).cloned().collect();
+    Ok(serde_json::json!(recent))
+}
+
+#[tauri::command]
+async fn llm_get_user_details(
+    user_id: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
     };
     let activity = ws_state.user_activity.read().await;
     let active = ws_state.active_connections.read().await;
-    let users: Vec<serde_json::Value> = activity.values().map(|u| {
-        serde_json::json!({ "user_id": u.user_id, "ip_address": u.ip_address, "total_messages": u.total_messages, "is_active": active.contains_key(&u.user_id), "total_tokens": u.total_tokens })
-    }).collect();
-    Ok(serde_json::json!(users))
+    let sessions = ws_state.sessions.read().await;
+    let user = activity.get(&user_id).ok_or("User not found")?;
+    let mut user_sessions: Vec<&web_server::ChatSession> = sessions
+        .values()
+        .filter(|s| s.user_id == user_id)
+        .collect();
+    user_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let mut user_messages = 0u64;
+    let mut assistant_messages = 0u64;
+    let session_summaries: Vec<serde_json::Value> = user_sessions
+        .iter()
+        .map(|s| {
+            for m in &s.messages {
+                if m.role == "user" {
+                    user_messages += 1;
+                } else {
+                    assistant_messages += 1;
+                }
+            }
+            serde_json::json!({
+                "id": s.id,
+                "title": s.title,
+                "message_count": s.messages.len(),
+                "created_at": s.created_at,
+                "updated_at": s.updated_at
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "user_id": user.user_id,
+        "ip_address": user.ip_address,
+        "first_seen": user.first_seen,
+        "last_seen": user.last_seen,
+        "total_messages": user.total_messages,
+        "total_sessions": user.total_sessions,
+        "is_active": active.contains_key(&user.user_id),
+        "total_tokens": user.total_tokens,
+        "total_input_tokens": user.total_input_tokens,
+        "total_output_tokens": user.total_output_tokens,
+        "total_images": user.total_images,
+        "avg_response_time_ms": user.avg_response_time_ms,
+        "user_messages": user_messages,
+        "assistant_messages": assistant_messages,
+        "sessions": session_summaries
+    }))
+}
+
+#[tauri::command]
+async fn llm_get_session_messages(
+    session_id: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+    };
+    let sessions = ws_state.sessions.read().await;
+    let session = sessions.get(&session_id).ok_or("Session not found")?;
+    Ok(serde_json::json!(session.messages))
+}
+
+#[tauri::command]
+async fn llm_admin_delete_user(
+    user_id: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+    };
+    let mut sessions = ws_state.sessions.write().await;
+    let to_remove: Vec<_> = sessions
+        .keys()
+        .filter(|k| sessions.get(*k).map(|s| s.user_id.as_str()) == Some(user_id.as_str()))
+        .cloned()
+        .collect();
+    for key in to_remove {
+        sessions.remove(&key);
+    }
+    let _ = web_server::save_sessions(&ws_state.config.data_dir, &sessions);
+    drop(sessions);
+
+    let mut activity = ws_state.user_activity.write().await;
+    activity.remove(&user_id);
+    let _ = web_server::save_user_activity(&ws_state.config.data_dir, &activity);
+    drop(activity);
+
+    ws_state.active_connections.write().await.remove(&user_id);
+    ws_state.active_connection_times.write().await.remove(&user_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn llm_admin_delete_session(
+    session_id: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
+    let ws_state = {
+        let ws = state.web_server.lock().unwrap();
+        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+    };
+    let mut sessions = ws_state.sessions.write().await;
+    if sessions.remove(&session_id).is_some() {
+        let _ = web_server::save_sessions(&ws_state.config.data_dir, &sessions);
+        Ok(())
+    } else {
+        Err("Session not found".to_string())
+    }
 }
 
 #[tauri::command]
@@ -615,7 +960,14 @@ async fn llm_get_server_metrics(_state: tauri::State<'_, LlmAppState>) -> Result
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     sys.refresh_cpu_all();
     let cpu_usage = sys.global_cpu_usage() as f64;
-    Ok(serde_json::json!({ "cpu_usage": cpu_usage, "memory_usage": memory_usage, "total_memory_mb": total_memory, "used_memory_mb": used_memory }))
+    let process_count = sys.processes().len();
+    Ok(serde_json::json!({
+        "cpu_usage": cpu_usage,
+        "memory_usage": memory_usage,
+        "total_memory_mb": total_memory,
+        "used_memory_mb": used_memory,
+        "process_count": process_count
+    }))
 }
 
 // ── API Provider Commands ─────────────────────────────────────────────────────
@@ -772,10 +1124,36 @@ async fn llm_send_api_chat_stream(
     let model = Arc::new(Mutex::new(req.model.clone()));
     let usage = Arc::new(Mutex::new(serde_json::Value::Null));
     let finish_reason = Arc::new(Mutex::new(None::<String>));
-    let mut pending = String::new();
+    let mut sse = llm::converters::SseAccumulator::new();
 
     let emit_payload = |payload: serde_json::Value| {
         let _ = app.emit("llm-api-chat-stream", payload);
+    };
+
+    let process_sse_data = |data: &str| {
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            return;
+        }
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(data) else {
+            return;
+        };
+        if let Some(delta) = event["choices"][0]["delta"]["content"].as_str() {
+            emit_payload(serde_json::json!({
+                "provider_id": provider_id,
+                "type": "delta",
+                "delta": delta,
+            }));
+        }
+        if let Some(m) = event["model"].as_str() {
+            *model.lock().unwrap() = m.to_string();
+        }
+        if let Some(reason) = event["choices"][0]["finish_reason"].as_str() {
+            *finish_reason.lock().unwrap() = Some(reason.to_string());
+        }
+        if event["usage"].is_object() {
+            *usage.lock().unwrap() = event["usage"].clone();
+        }
     };
 
     let result = llm::remote_chat::chat_completions_stream(
@@ -783,40 +1161,18 @@ async fn llm_send_api_chat_stream(
         &config,
         &body,
         |chunk| {
-            pending.push_str(&chunk);
-            while let Some(idx) = pending.find("\n\n") {
-                let frame = pending[..idx].to_string();
-                pending.drain(..idx + 2);
-                for line in frame.lines() {
-                    let line = line.trim();
-                    let Some(data) = line.strip_prefix("data: ") else { continue };
-                    if data == "[DONE]" {
-                        continue;
-                    }
-                    let Ok(event) = serde_json::from_str::<serde_json::Value>(data) else {
-                        continue;
-                    };
-                    if let Some(delta) = event["choices"][0]["delta"]["content"].as_str() {
-                        emit_payload(serde_json::json!({
-                            "provider_id": provider_id,
-                            "type": "delta",
-                            "delta": delta,
-                        }));
-                    }
-                    if let Some(m) = event["model"].as_str() {
-                        *model.lock().unwrap() = m.to_string();
-                    }
-                    if let Some(reason) = event["choices"][0]["finish_reason"].as_str() {
-                        *finish_reason.lock().unwrap() = Some(reason.to_string());
-                    }
-                    if event["usage"].is_object() {
-                        *usage.lock().unwrap() = event["usage"].clone();
-                    }
-                }
+            for ev in sse.push(&chunk) {
+                process_sse_data(&ev.data);
             }
         },
     )
     .await;
+
+    if result.is_ok() {
+        if let Some(ev) = sse.finish() {
+            process_sse_data(&ev.data);
+        }
+    }
 
     if let Err(error) = result {
         emit_payload(serde_json::json!({
@@ -945,21 +1301,32 @@ pub fn run() {
         .build()
         .expect("Failed to build HTTP client");
 
+    let wsi_state = WsiState::default();
+    if let Ok(app_cfg) = app_settings_get() {
+        wsi_state.registry.cache().set_max_megabytes(app_cfg.wsi_cache_size_mb);
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_http::init())
+        .setup(|app| {
+            let res_dir = app.path().resource_dir().ok();
+            commands::detection::seed_bundled_models(res_dir.as_deref());
+            Ok(())
+        })
         .manage(DetectionState::new())
         .manage(ColorAnalysisState::default())
         .manage(EditorState::default())
         .manage(MultiSlideState::new())
         .manage(SegmentationState::default())
         .manage(ScientificWorkspaceState::default())
-        .manage(WsiState::default())
+        .manage(wsi_state)
         .manage(RoiState::default())
         .manage(ProjectState::default())
         .manage(JobManagerState::default())
+        .manage(TrainableState::default())
         .manage(LlmAppState {
             config: Mutex::new(llm_config),
             server: server::new_server_state(),
@@ -993,6 +1360,7 @@ pub fn run() {
             wsi_read_region,
             wsi_close_slide,
             wsi_get_cache_stats,
+            wsi_clear_cache,
             // ROI Manager & Quantitative Measurements (Phase 3)
             roi_add,
             roi_list,
@@ -1039,28 +1407,61 @@ pub fn run() {
             reg_apply_transform,
             reg_evaluate_metrics,
             reg_compute_difference,
+            reg_run_alignment_files,
+            reg_save_aligned_image,
             // Spatial Analysis & Colocalization & Directionality (Phase 7)
             spatial_colocalization_analyze,
             spatial_colocalization_pdm,
             spatial_directionality_analyze,
-            // Skeletonization & Filament Branch Analysis (Phase 8)
+            spatial_load_image_preview,
+            spatial_coloc_analyze_files,
+            spatial_directionality_analyze_file,
+            // Skeletonization, Watershed Morphometry & Branch Graph Analysis (Phase 8)
             skel_thin_mask,
             skel_analyze_graph,
+            skel_analyze_file,
+            morph_watershed_analyze_file,
             // Workflow Automation & Research Audit Trail (Phase 9)
             workflow_record_step,
             workflow_get_pipeline,
             workflow_clear_pipeline,
             workflow_generate_report,
+            workflow_generate_html_report,
+            workflow_save_text_file,
             // Detection
             get_models_directory,
             load_detection_model,
+            inspect_detection_model,
             run_detection,
+            run_detection_advanced,
+            refilter_detection_results,
+            load_detection_image_info,
             draw_bounding_boxes,
+            export_annotated_image,
             get_detection_results,
             export_detection_csv,
+            export_detection_formats,
+            send_detections_to_rois,
             list_models_in_directory,
             read_file_bytes,
             // Color Analysis
+            color_load_image,
+            color_analyze_dominant,
+            color_analyze_seed,
+            color_deconvolve_stains,
+            color_replace_clusters,
+            color_apply_isolation,
+            color_inpaint_clusters,
+            color_inpaint_at_point,
+            color_undo,
+            color_redo,
+            color_reset_to_original,
+            color_inspect_pixel,
+            color_count_objects,
+            color_generate_heatmap,
+            color_send_to_rois,
+            color_export_report,
+            color_export_image,
             load_color_image,
             analyze_dominant_colors,
             analyze_region,
@@ -1087,6 +1488,7 @@ pub fn run() {
             crop_image,
             rotate_image,
             apply_scale_bar,
+            editor_apply_scale_bar_base64,
             undo_editor,
             redo_editor,
             save_editor_image,
@@ -1096,6 +1498,10 @@ pub fn run() {
             rotate_90,
             resize_image,
             resize_canvas,
+            resize_canvas_base64,
+            editor_apply_filter,
+            editor_analyze_stain_region,
+            editor_send_roi_to_manager,
             create_new_canvas,
             get_system_fonts,
             // Workspace (agent folder browsing + image reading)
@@ -1106,19 +1512,32 @@ pub fn run() {
             load_scene,
             // MultiSlide
             run_batch_detection,
+            cancel_batch_detection,
+            scan_batch_folder,
+            refilter_batch_slide,
             export_batch_csv,
+            save_batch_export_file,
             get_batch_image_preview,
+            get_batch_slide_info,
+            batch_send_slide_to_rois,
             // Trainable
+            cancel_trainable_training,
             get_feature_count,
             extract_features_from_image,
             train_segmentation_model,
             save_trained_model,
             load_trained_model,
             predict_with_model,
+            predict_pixel_segmentation,
             export_yolo,
             export_pytorch,
+            export_coco,
             train_yolox_model,
+            predict_yolox,
             load_trainable_image,
+            load_trainable_image_info,
+            inspect_trainable_directory,
+            inspect_trainable_model,
             save_labelme_json,
             load_labelme_json,
             open_directory,
@@ -1126,6 +1545,25 @@ pub fn run() {
             check_label_exists,
             train_ssd_model,
             predict_ssd,
+            trainable_send_to_rois,
+            trainable_import_from_rois,
+            // Segmentation - Cached & Advanced
+            seg_load_image,
+            seg_sample_hsv_at,
+            seg_apply_auto_threshold,
+            seg_apply_manual_threshold,
+            seg_apply_morphology,
+            seg_undo_mask,
+            seg_redo_mask,
+            seg_render_overlay,
+            seg_pick_object_at,
+            seg_remove_object,
+            seg_smart_segment,
+            seg_clear_mask,
+            seg_find_edge_near_cached,
+            seg_export_results,
+            seg_export_manual_csv,
+            seg_send_to_rois,
             // Segmentation - Scale
             calculate_scale_calibration,
             get_calibration_grid_data,
@@ -1205,6 +1643,8 @@ pub fn run() {
             llm_save_server_preset,
             llm_load_server_preset,
             llm_delete_server_preset,
+            llm_get_model_preset,
+            llm_set_model_preset,
             // LLM - Web Server
             llm_start_web_server,
             llm_stop_web_server,
@@ -1212,7 +1652,17 @@ pub fn run() {
             // LLM - Monitoring
             llm_get_monitoring_stats,
             llm_get_all_users,
+            llm_get_activity_log,
+            llm_get_hourly_activity,
+            llm_get_token_usage_over_time,
+            llm_get_model_usage,
+            llm_get_error_log,
+            llm_get_user_details,
+            llm_get_session_messages,
+            llm_admin_delete_user,
+            llm_admin_delete_session,
             llm_get_server_metrics,
+            write_text_file,
             // LLM - API Providers
             llm_get_provider_presets,
             llm_get_api_providers,
@@ -1264,6 +1714,13 @@ pub fn run() {
             app_window_minimize,
             app_window_toggle_maximize,
             app_window_close,
+            // App & Key-Value Settings
+            settings_get,
+            settings_set,
+            settings_remove,
+            app_settings_get,
+            app_settings_set,
+            app_get_diagnostics,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

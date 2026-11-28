@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TissueAI",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "com.fard.tissueai",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -29,6 +29,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../models/detect/brain_cerebellum_purkinje_v1.onnx": "models/detect/brain_cerebellum_purkinje_v1.onnx"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

@@ -44,6 +44,8 @@ pub struct BBoxAnnotation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageAnnotations {
     pub file_name: String,
+    #[serde(default)]
+    pub source_path: Option<String>,
     pub image_width: u32,
     pub image_height: u32,
     pub annotations: Vec<BBoxAnnotation>,
@@ -55,14 +57,25 @@ pub struct DatasetClass {
     pub name: String,
 }
 
-fn shuffle_and_split<T: Clone>(items: &mut Vec<T>, train_r: f32, val_r: f32) -> (Vec<T>, Vec<T>, Vec<T>) {
+fn shuffle_and_split<T: Clone>(
+    items: &mut Vec<T>,
+    train_r: f32,
+    val_r: f32,
+) -> (Vec<T>, Vec<T>, Vec<T>) {
     use rand::seq::SliceRandom;
     let mut rng = rand::thread_rng();
     items.shuffle(&mut rng);
 
     let n = items.len();
-    let train_n = (n as f32 * train_r).ceil() as usize;
-    let val_n = (n as f32 * val_r).floor() as usize;
+    if n == 0 {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    if n == 1 {
+        return (items.clone(), Vec::new(), Vec::new());
+    }
+
+    let train_n = ((n as f32 * train_r).round() as usize).max(1).min(n);
+    let val_n = ((n as f32 * val_r).round() as usize).min(n - train_n);
 
     let val_end = train_n + val_n;
     let test = items[val_end..].to_vec();
@@ -71,16 +84,17 @@ fn shuffle_and_split<T: Clone>(items: &mut Vec<T>, train_r: f32, val_r: f32) -> 
     (train, val, test)
 }
 
-#[allow(dead_code)]
-fn write_yolo_label(path: &Path, annotations: &[BBoxAnnotation]) -> std::io::Result<()> {
-    let mut content = String::new();
-    for a in annotations {
-        content.push_str(&format!(
-            "{} {:.6} {:.6} {:.6} {:.6}\n",
-            a.class_id, a.x_center, a.y_center, a.width, a.height
-        ));
+fn copy_source_image(img: &ImageAnnotations, dest_dir: &Path) {
+    if let Some(src) = &img.source_path {
+        let src_path = Path::new(src);
+        if src_path.exists() {
+            let file_name = src_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&img.file_name);
+            let _ = std::fs::copy(src_path, dest_dir.join(file_name));
+        }
     }
-    std::fs::write(path, content)
 }
 
 fn write_pascal_voc_xml(
@@ -94,10 +108,18 @@ fn write_pascal_voc_xml(
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     xml.push_str("<annotation>\n");
     xml.push_str(&format!("  <filename>{}</filename>\n", file_name));
-    xml.push_str(&format!("  <size>\n    <width>{}</width>\n    <height>{}</height>\n    <depth>3</depth>\n  </size>\n", width, height));
+    xml.push_str(&format!(
+        "  <size>\n    <width>{}</width>\n    <height>{}</height>\n    <depth>3</depth>\n  </size>\n",
+        width, height
+    ));
 
     for a in annotations {
-        let class_name = class_names.get(a.class_id).map(|c| c.name.as_str()).unwrap_or("unknown");
+        let class_name = class_names
+            .iter()
+            .find(|c| c.id == a.class_id)
+            .or_else(|| class_names.get(a.class_id))
+            .map(|c| c.name.as_str())
+            .unwrap_or("unknown");
         let xmin = ((a.x_center - a.width / 2.0) * width as f32).max(0.0) as i32;
         let ymin = ((a.y_center - a.height / 2.0) * height as f32).max(0.0) as i32;
         let xmax = ((a.x_center + a.width / 2.0) * width as f32).min(width as f32) as i32;
@@ -125,47 +147,142 @@ pub fn export_yolo_dataset(
         std::fs::create_dir_all(labels_dir.join(split)).map_err(|e| e.to_string())?;
     }
 
-    let mut annotated: Vec<ImageAnnotations> = images.iter()
+    let mut annotated: Vec<ImageAnnotations> = images
+        .iter()
         .filter(|i| !i.annotations.is_empty())
         .cloned()
         .collect();
+    if annotated.is_empty() {
+        return Err("No annotated images to export".to_string());
+    }
 
-    let (train, val, test) = shuffle_and_split(&mut annotated, settings.train_ratio, settings.val_ratio);
+    let (train, val, test) =
+        shuffle_and_split(&mut annotated, settings.train_ratio, settings.val_ratio);
 
     for (split_name, split_data) in [("train", &train), ("val", &val), ("test", &test)] {
         for img in split_data {
-            let stem = Path::new(&img.file_name).file_stem().unwrap().to_str().unwrap();
-            let label_content: String = img.annotations.iter().map(|a| {
-                format!("{} {:.6} {:.6} {:.6} {:.6}\n", a.class_id, a.x_center, a.y_center, a.width, a.height)
-            }).collect();
+            copy_source_image(img, &images_dir.join(split_name));
+            let stem = Path::new(&img.file_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("image");
+            let label_content: String = img
+                .annotations
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{} {:.6} {:.6} {:.6} {:.6}\n",
+                        a.class_id, a.x_center, a.y_center, a.width, a.height
+                    )
+                })
+                .collect();
             std::fs::write(
                 labels_dir.join(split_name).join(format!("{}.txt", stem)),
                 label_content,
-            ).map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
         }
     }
 
     let class_names: Vec<String> = classes.iter().map(|c| c.name.clone()).collect();
     let yaml = format!(
-        "train: ./images/train\nval: ./images/val\ntest: ./images/test\n\nnc: {}\nnames: {:?}\n",
-        classes.len(), class_names
+        "path: .\ntrain: images/train\nval: images/val\ntest: images/test\n\nnc: {}\nnames: {:?}\n",
+        classes.len(),
+        class_names
     );
     std::fs::write(base.join("data.yaml"), yaml).map_err(|e| e.to_string())?;
 
-    let train_script = generate_yolo_train_script(settings, base.to_str().unwrap());
+    let train_script = generate_yolo_train_script(settings, &base.to_string_lossy());
     std::fs::write(base.join("train_yolo.py"), train_script).map_err(|e| e.to_string())?;
-
-    let reqs = "torch\ntorchvision\nultralytics\n";
-    std::fs::write(base.join("requirements.txt"), reqs).map_err(|e| e.to_string())?;
+    std::fs::write(
+        base.join("requirements.txt"),
+        "torch\ntorchvision\nultralytics\n",
+    )
+    .map_err(|e| e.to_string())?;
 
     let readme = format!(
-        "# {} YOLO Dataset\n\nGenerated by TissueAI.\n\n## Classes\n{}\n\n## Usage\n```bash\npip install -r requirements.txt\npython train_yolo.py\n```\n",
+        "# {} YOLO Dataset\n\nGenerated by TissueAI ({} images).\n\n## Classes\n{}\n\n## Usage\n```bash\npip install -r requirements.txt\npython train_yolo.py\n```\n",
         settings.project_name,
-        classes.iter().map(|c| format!("- {}: {}", c.id, c.name)).collect::<Vec<_>>().join("\n")
+        train.len() + val.len() + test.len(),
+        classes
+            .iter()
+            .map(|c| format!("- {}: {}", c.id, c.name))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     std::fs::write(base.join("README.md"), readme).map_err(|e| e.to_string())?;
 
-    Ok(base.to_str().unwrap().to_string())
+    Ok(base.to_string_lossy().to_string())
+}
+
+pub fn export_coco_dataset(
+    images: &[ImageAnnotations],
+    classes: &[DatasetClass],
+    settings: &ExportSettings,
+) -> Result<String, String> {
+    let base = Path::new(&settings.output_dir).join(&settings.project_name);
+    let images_dir = base.join("images");
+    std::fs::create_dir_all(&images_dir).map_err(|e| e.to_string())?;
+
+    let annotated: Vec<&ImageAnnotations> =
+        images.iter().filter(|i| !i.annotations.is_empty()).collect();
+    if annotated.is_empty() {
+        return Err("No annotated images to export".to_string());
+    }
+
+    let categories: Vec<_> = classes
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "id": c.id + 1,
+                "name": c.name,
+                "supercategory": "tissue"
+            })
+        })
+        .collect();
+
+    let mut coco_images = Vec::new();
+    let mut coco_anns = Vec::new();
+    let mut ann_id = 1usize;
+
+    for (img_idx, img) in annotated.iter().enumerate() {
+        copy_source_image(img, &images_dir);
+        let image_id = img_idx + 1;
+        let w = img.image_width.max(1) as f32;
+        let h = img.image_height.max(1) as f32;
+        coco_images.push(serde_json::json!({
+            "id": image_id,
+            "file_name": img.file_name,
+            "width": img.image_width,
+            "height": img.image_height,
+        }));
+
+        for a in &img.annotations {
+            let bw = a.width * w;
+            let bh = a.height * h;
+            let x = (a.x_center * w - bw / 2.0).max(0.0);
+            let y = (a.y_center * h - bh / 2.0).max(0.0);
+            coco_anns.push(serde_json::json!({
+                "id": ann_id,
+                "image_id": image_id,
+                "category_id": a.class_id + 1,
+                "bbox": [x, y, bw, bh],
+                "area": bw * bh,
+                "iscrowd": 0
+            }));
+            ann_id += 1;
+        }
+    }
+
+    let coco = serde_json::json!({
+        "images": coco_images,
+        "categories": categories,
+        "annotations": coco_anns
+    });
+    let json = serde_json::to_string_pretty(&coco).map_err(|e| e.to_string())?;
+    std::fs::write(base.join("annotations_coco.json"), json).map_err(|e| e.to_string())?;
+
+    Ok(base.to_string_lossy().to_string())
 }
 
 pub fn export_pytorch_dataset(
@@ -184,17 +301,25 @@ pub fn export_pytorch_dataset(
     }
     std::fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
 
-    let mut annotated: Vec<ImageAnnotations> = images.iter()
+    let mut annotated: Vec<ImageAnnotations> = images
+        .iter()
         .filter(|i| !i.annotations.is_empty())
         .cloned()
         .collect();
+    if annotated.is_empty() {
+        return Err("No annotated images to export".to_string());
+    }
 
     let val_ratio = settings.val_ratio;
     let (train, val, _) = shuffle_and_split(&mut annotated, 1.0 - val_ratio, val_ratio);
 
     for (split_name, split_data) in [("train", &train), ("val", &val)] {
         for img in split_data {
-            let stem = Path::new(&img.file_name).file_stem().unwrap().to_str().unwrap();
+            copy_source_image(img, &images_dir.join(split_name));
+            let stem = Path::new(&img.file_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("image");
             write_pascal_voc_xml(
                 &labels_dir.join(split_name).join(format!("{}.xml", stem)),
                 &img.file_name,
@@ -202,15 +327,20 @@ pub fn export_pytorch_dataset(
                 img.image_height,
                 &img.annotations,
                 classes,
-            ).map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
         }
     }
 
     let class_names: Vec<String> = classes.iter().map(|c| c.name.clone()).collect();
-
     let config_py = format!(
         "CLASSES = {:?}\nNUM_CLASSES = {}\nIMAGE_SIZE = {}\nBATCH_SIZE = {}\nEPOCHS = {}\nLEARNING_RATE = {}\n",
-        class_names, classes.len(), settings.image_size, settings.batch_size, settings.epochs, settings.learning_rate
+        class_names,
+        classes.len(),
+        settings.image_size,
+        settings.batch_size,
+        settings.epochs,
+        settings.learning_rate
     );
     std::fs::write(base.join("config.py"), config_py).map_err(|e| e.to_string())?;
 
@@ -231,13 +361,15 @@ import torch
 from torch.utils.data import Dataset
 from PIL import Image
 import xml.etree.ElementTree as ET
+from config import CLASSES
 
 class TissueDataset(Dataset):
     def __init__(self, images_dir, labels_dir, transforms=None):
         self.images_dir = images_dir
         self.labels_dir = labels_dir
         self.transforms = transforms
-        self.images = [f for f in os.listdir(images_dir) if f.endswith(('.png', '.jpg', '.jpeg', '.bmp'))]
+        self.images = [f for f in os.listdir(images_dir) if f.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff'))]
+        self.class_to_id = {name: i + 1 for i, name in enumerate(CLASSES)}
 
     def __len__(self):
         return len(self.images)
@@ -259,7 +391,7 @@ class TissueDataset(Dataset):
                 xmax = float(bndbox.find('xmax').text)
                 ymax = float(bndbox.find('ymax').text)
                 boxes.append([xmin, ymin, xmax, ymax])
-                labels.append(1)
+                labels.append(self.class_to_id.get(name, 1))
         target = {}
         target['boxes'] = torch.tensor(boxes, dtype=torch.float32) if boxes else torch.zeros((0, 4), dtype=torch.float32)
         target['labels'] = torch.tensor(labels, dtype=torch.int64) if labels else torch.zeros(0, dtype=torch.int64)
@@ -292,20 +424,26 @@ def collate_fn(batch):
 "#;
     std::fs::write(base.join("utils.py"), utils_py).map_err(|e| e.to_string())?;
 
-    let train_script = generate_pytorch_train_script(settings, base.to_str().unwrap());
+    let train_script = generate_pytorch_train_script(settings, classes.len() + 1, &base.to_string_lossy());
     std::fs::write(base.join("train.py"), train_script).map_err(|e| e.to_string())?;
-
-    let reqs = "torch\ntorchvision\nopencv-python-headless\nalbumentations\ntqdm\nnumpy\n";
-    std::fs::write(base.join("requirements.txt"), reqs).map_err(|e| e.to_string())?;
+    std::fs::write(
+        base.join("requirements.txt"),
+        "torch\ntorchvision\nalbumentations\ntqdm\nnumpy\n",
+    )
+    .map_err(|e| e.to_string())?;
 
     let readme = format!(
         "# {} PyTorch Dataset\n\nGenerated by TissueAI.\n\n## Classes\n{}\n\n## Usage\n```bash\npip install -r requirements.txt\npython train.py\n```\n",
         settings.project_name,
-        classes.iter().map(|c| format!("- {}: {}", c.id, c.name)).collect::<Vec<_>>().join("\n")
+        classes
+            .iter()
+            .map(|c| format!("- {}: {}", c.id, c.name))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     std::fs::write(base.join("README.md"), readme).map_err(|e| e.to_string())?;
 
-    Ok(base.to_str().unwrap().to_string())
+    Ok(base.to_string_lossy().to_string())
 }
 
 fn generate_yolo_train_script(settings: &ExportSettings, project_path: &str) -> String {
@@ -335,7 +473,11 @@ if __name__ == "__main__":
     )
 }
 
-fn generate_pytorch_train_script(settings: &ExportSettings, project_path: &str) -> String {
+fn generate_pytorch_train_script(
+    settings: &ExportSettings,
+    num_classes_with_bg: usize,
+    project_path: &str,
+) -> String {
     format!(
         r#"import os
 import torch
@@ -344,7 +486,6 @@ from torchvision.transforms import ToTensor
 from dataset import TissueDataset
 from model import create_model
 from utils import collate_fn
-from config import CLASSES, NUM_CLASSES, IMAGE_SIZE, BATCH_SIZE, EPOCHS, LEARNING_RATE
 
 def main():
     train_dataset = TissueDataset(
@@ -358,7 +499,7 @@ def main():
         transforms=ToTensor()
     )
     train_loader = DataLoader(train_dataset, batch_size={batch_size}, shuffle=True, collate_fn=collate_fn)
-    val_loader = DataLoader(val_dataset, batch_size={batch_size}, shuffle=False, collate_fn=collate_fn)
+    _val_loader = DataLoader(val_dataset, batch_size={batch_size}, shuffle=False, collate_fn=collate_fn)
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     model = create_model({num_classes})
@@ -377,7 +518,7 @@ def main():
             optimizer.zero_grad()
             losses.backward()
             optimizer.step()
-        print(f"Epoch {{epoch+1}}/{{ {epochs} }} Complete")
+        print(f"Epoch {{epoch+1}}/{epochs} Complete")
 
         save_path = os.path.join("{project}", "outputs", f"model_epoch_{{epoch+1}}.pth")
         torch.save(model.state_dict(), save_path)
@@ -389,7 +530,7 @@ if __name__ == "__main__":
 "#,
         project = project_path.replace('\\', "/"),
         batch_size = settings.batch_size,
-        num_classes = settings.epochs,
+        num_classes = num_classes_with_bg,
         lr = settings.learning_rate,
         epochs = settings.epochs,
     )

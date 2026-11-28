@@ -14,7 +14,10 @@ import type { Thread, ThreadMessage } from '@/types/core'
 import type { ThreadFolder } from '@/services/projects/types'
 import { getLoadedModels } from '@/lib/llamacpp-session'
 import { useModelProvider } from '@/hooks/useModelProvider'
+import { resolveProviderApiKey } from '@/lib/provider-api-keys'
 import type { ModelProvider } from '@/types'
+import { invoke } from '@tauri-apps/api/core'
+import { open as openTauriDialog } from '@tauri-apps/plugin-dialog'
 import { fetch as httpFetch } from '@tauri-apps/plugin-http'
 
 // ═══════════════════════════════════════════════════════════════════
@@ -170,7 +173,7 @@ const modelsService: ServiceHubModels = {
   },
 
   async stopModel(_modelId: string): Promise<void> {
-    // No-op for now
+    await invoke('llm_stop_server').catch(() => {})
   },
 
   async getActiveModels(): Promise<string[]> {
@@ -186,19 +189,19 @@ const modelsService: ServiceHubModels = {
   },
 
   async updateMtpSettings() {
-    // No-op for now
+    // Not supported by current local runtime config
   },
 
-  async pauseDownload() {
-    // No-op for now
+  async pauseDownload(modelId: string) {
+    await invoke('llm_abort_download', { filename: modelId }).catch(() => {})
   },
 
   async pullModelWithMetadata() {
-    // No-op for now
+    // Model downloads are initiated via BrowseTab -> llm_download_model
   },
 
-  async abortDownload() {
-    // No-op for now
+  async abortDownload(name: string) {
+    await invoke('llm_abort_download', { filename: name }).catch(() => {})
   },
 }
 
@@ -214,8 +217,9 @@ const providersService: ServiceHubProviders = {
     if (!provider.base_url) return []
     const url = provider.base_url.replace(/\/+$/, '') + '/models'
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (provider.api_key && !provider.api_key.startsWith('\u2022')) {
-      headers['Authorization'] = `Bearer ${provider.api_key}`
+    const resolvedKey = await resolveProviderApiKey(provider)
+    if (resolvedKey) {
+      headers['Authorization'] = `Bearer ${resolvedKey}`
     }
     const res = await httpFetch(url, { method: 'GET', headers })
     if (!res.ok) {
@@ -231,17 +235,25 @@ const providersService: ServiceHubProviders = {
 // ═══════════════════════════════════════════════════════════════════
 
 const dialogService: ServiceHubDialog = {
-  async open(_options: {
+  async open(options: {
     multiple?: boolean
     filters?: Array<{ name: string; extensions: string[] }>
   }): Promise<string | string[] | null> {
-    // Use native file input as fallback
+    try {
+      const selected = await openTauriDialog({
+        multiple: options.multiple ?? false,
+        filters: options.filters,
+      })
+      if (selected) return selected as string | string[]
+    } catch {
+      // Fallback to browser file input when running outside Tauri webview
+    }
     return new Promise((resolve) => {
       const input = document.createElement('input')
       input.type = 'file'
-      input.multiple = _options.multiple ?? false
-      if (_options.filters?.length) {
-        const accept = _options.filters
+      input.multiple = options.multiple ?? false
+      if (options.filters?.length) {
+        const accept = options.filters
           .flatMap((f) => f.extensions.map((e) => `.${e}`))
           .join(',')
         input.accept = accept
@@ -252,7 +264,7 @@ const dialogService: ServiceHubDialog = {
           return
         }
         const paths = Array.from(input.files).map((f) => f.name)
-        resolve(_options.multiple ? paths : paths[0])
+        resolve(options.multiple ? paths : paths[0])
       }
       input.oncancel = () => resolve(null)
       input.click()
@@ -321,11 +333,35 @@ const ragService: ServiceHubRag = {
 
 const mcpService: ServiceHubMcp = {
   async getTools() {
-    return []
+    try {
+      return await invoke<Array<{ name: string; description: string; inputSchema: unknown; server?: string }>>('mcp_get_tools')
+    } catch {
+      return []
+    }
   },
 
-  async callTool(_params) {
-    return { error: 'MCP not configured' }
+  async getToolsForServers(serverNames: string[]) {
+    try {
+      return await invoke<Array<{ name: string; description: string; inputSchema: unknown; server?: string }>>('mcp_get_tools_for_servers', { serverNames })
+    } catch {
+      return []
+    }
+  },
+
+  async updateMCPConfig(configs: string) {
+    await invoke('mcp_update_config', { configs })
+  },
+
+  async callTool(params) {
+    try {
+      const res = await invoke<{ content?: unknown; error?: string; isError?: boolean }>('mcp_call_tool', {
+        toolName: params.toolName,
+        arguments: params.arguments,
+      })
+      return { content: res.content, error: res.error }
+    } catch (e) {
+      return { error: String(e) }
+    }
   },
 }
 

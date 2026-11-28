@@ -155,7 +155,7 @@ const ThreadItem = memo(
       <SidebarMenuItem>
         {currentProjectId ? (
           <Link
-            to={`/llm/chat/${thread.id}`}
+            to={`/agent-workspace/${thread.id}`}
             className={cn(
               'bg-card dark:bg-secondary/20 mb-2 px-4 py-4 border hover:dark:bg-secondary/30 rounded-lg block max-w-full overflow-hidden',
               isSelected && 'border-primary'
@@ -183,7 +183,7 @@ const ThreadItem = memo(
           </Link>
         ) : (
           <Link
-            to={`/llm/chat/${thread.id}`}
+            to={`/agent-workspace/${thread.id}`}
             className={cn(
               'nav-thread-row mb-1 flex items-start gap-2.5 rounded-xl px-2.5 py-2',
               isSelected && 'nav-thread-row-active'

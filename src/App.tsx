@@ -1,11 +1,12 @@
 import { Suspense, lazy, useEffect } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate, useParams } from "react-router-dom";
 import { NotificationProvider } from "./contexts/NotificationContext";
 import ToastContainer from "./components/ToastContainer";
 import MainLayout from "./components/Layout/MainLayout";
 import ChatLayout from "./components/Layout/ChatLayout";
 import Home from "./components/pages/Home";
 import { useChatHydration } from "./hooks/useChatHydration";
+import { useAppSettings } from "./hooks/useAppSettings";
 import ErrorDialog from "./containers/dialogs/ErrorDialog";
 import OutOfContextPromiseModal from "./containers/dialogs/OutOfContextDialog";
 
@@ -25,11 +26,14 @@ const Morphometry = lazy(() => import("./components/tools/Morphometry"));
 const AgentWorkspace = lazy(() => import("./components/tools/agent-workspace/index.tsx"));
 const AnatomyApp = lazy(() => import("./components/anatomy/AnatomyApp").then(m => ({ default: m.AnatomyApp })));
 const LlmModelsPage = lazy(() => import("./pages/llm/ModelsPage"));
-const LlmThreadDetail = lazy(() => import("./pages/llm/ThreadDetail"));
 const LlmMonitoring = lazy(() => import("./pages/llm/Monitoring"));
 const LlmSettings = lazy(() => import("./pages/llm/Settings"));
-const McpSettings = lazy(() => import("./pages/llm/McpSettings"));
 const ProjectPage = lazy(() => import("./pages/project/ProjectPage"));
+
+function LegacyChatThreadRedirect() {
+  const { threadId } = useParams<{ threadId: string }>();
+  return <Navigate to={threadId ? `/agent-workspace/${threadId}` : "/agent-workspace"} replace />;
+}
 
 function PageLoader() {
   return (
@@ -43,6 +47,7 @@ function App() {
   useChatHydration();
 
   useEffect(() => {
+    useAppSettings.getState().loadSettings();
     if (typeof window !== "undefined" && (window as any).__splashExit) {
       (window as any).__splashExit();
     }
@@ -131,7 +136,9 @@ function App() {
             </Suspense>
           }
         />
-        <Route path="chat" element={<Navigate to="/llm/chat" replace />} />
+        <Route path="chat" element={<Navigate to="/agent-workspace" replace />} />
+        <Route path="llm/chat" element={<Navigate to="/agent-workspace" replace />} />
+        <Route path="llm/chat/:threadId" element={<LegacyChatThreadRedirect />} />
         <Route
           path="detection"
           element={
@@ -213,7 +220,7 @@ function App() {
           }
         />
         <Route
-          path="agent-workspace"
+          path="agent-workspace/:threadId?"
           element={
             <Suspense fallback={<PageLoader />}>
               <AgentWorkspace />
@@ -228,6 +235,7 @@ function App() {
             </Suspense>
           }
         />
+        <Route path="llm/models" element={<Navigate to="/llm" replace />} />
         <Route
           path="llm/monitoring"
           element={
@@ -245,26 +253,7 @@ function App() {
           }
         />
         <Route path="agent-settings" element={<Navigate to="/llm" replace />} />
-        <Route
-          path="mcp-settings"
-          element={
-            <Suspense fallback={<PageLoader />}>
-              <McpSettings />
-            </Suspense>
-          }
-        />
-      </Route>
-      <Route path="/llm/chat" element={<ChatLayout />}>
-        <Route index element={
-          <Suspense fallback={<PageLoader />}>
-            <LlmThreadDetail />
-          </Suspense>
-        } />
-        <Route path=":threadId" element={
-          <Suspense fallback={<PageLoader />}>
-            <LlmThreadDetail />
-          </Suspense>
-        } />
+        <Route path="mcp-settings" element={<Navigate to="/llm?tab=mcp" replace />} />
       </Route>
       <Route path="/project/:projectId" element={<ChatLayout />}>
         <Route index element={

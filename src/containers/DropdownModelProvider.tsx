@@ -386,10 +386,10 @@ const DropdownModelProvider = memo(function DropdownModelProvider({
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
-        <div className="chat-model-dropdown relative z-20 px-4 py-1.5 flex items-center gap-1.5 rounded-full">
+        <div className="chat-model-dropdown relative z-20 px-4 py-1.5 flex items-center gap-1.5 rounded-full min-w-0 max-w-full overflow-hidden">
           <button
             type="button"
-            className="font-medium cursor-pointer flex items-center gap-1.5 relative z-20 min-w-0"
+            className="font-medium cursor-pointer flex items-center gap-1.5 relative z-20 min-w-0 flex-1 overflow-hidden"
           >
             {provider && (
               <div className="shrink-0">

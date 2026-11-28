@@ -1,525 +1,1100 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { useNavigate } from "react-router-dom";
 import {
-  Layers, Plus, Trash2, ChevronUp, ChevronDown, Play, CheckCircle,
-  AlertCircle, Loader2, Image as ImageIcon, Clock,
-  FolderOpen, Download, LayoutGrid
+  Layers,
+  Plus,
+  Trash2,
+  ChevronUp,
+  ChevronDown,
+  Play,
+  Square as StopIcon,
+  CheckCircle,
+  AlertCircle,
+  Loader2,
+  Image as ImageIcon,
+  Clock,
+  FolderOpen,
+  Download,
+  LayoutGrid,
+  Table as TableIcon,
+  Search,
+  RefreshCw,
+  Grid,
+  Cpu,
+  UploadCloud,
 } from "lucide-react";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { useNotification } from "../../contexts/NotificationContext";
+import SlideInspector from "./multi-slide/SlideInspector";
+import BatchDashboardModal from "./multi-slide/BatchDashboardModal";
+import {
+  BatchDetectionResult,
+  BatchImageResult,
+  BatchSlidePreviewInfo,
+  BatchSlideProgressPayload,
+  BoundingBox,
+  FilterMode,
+  ImageItem,
+  SortKey,
+  ViewMode,
+  formatDurationMs,
+  summarizeClasses,
+} from "./multi-slide/types";
 
-interface BoundingBox {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  confidence: number;
-  class_id: number;
-  class_name: string;
-}
+const SUPPORTED_EXT = ["jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp", "gif"];
 
-interface BatchImageResult {
-  file_path: string;
-  file_name: string;
-  detections: BoundingBox[];
-  detection_count: number;
-  processing_time_ms: number;
-  status: string;
-}
-
-interface BatchDetectionResult {
-  results: BatchImageResult[];
-  total_images: number;
-  total_detections: number;
-  total_time_ms: number;
-}
-
-interface ImageItem {
-  path: string;
-  name: string;
-  preview?: string;
-  status: "queued" | "scanning" | "completed" | "error";
-  detectionCount?: number;
-  scanTimeMs?: number;
-}
-
-async function fileToBase64(path: string): Promise<string> {
-  const bytes = await invoke<number[]>("read_file_bytes", { path });
-  const binary = bytes.map(b => String.fromCharCode(b)).join('');
-  return `data:image/jpeg;base64,${btoa(binary)}`;
-}
-
-function CircularProgress({ value, max, size = 56, strokeWidth = 4, color = "#32D5E8", label, sub }: {
-  value: number; max: number; size?: number; strokeWidth?: number; color?: string; label: string; sub?: string;
+function CircularProgress({
+  value,
+  max,
+  size = 50,
+  strokeWidth = 4,
+  color = "#32D5E8",
+}: {
+  value: number;
+  max: number;
+  size?: number;
+  strokeWidth?: number;
+  color?: string;
 }) {
   const r = (size - strokeWidth) / 2;
   const circ = 2 * Math.PI * r;
   const pct = max > 0 ? Math.min(value / max, 1) : 0;
   return (
-    <div className="flex flex-col items-center gap-1.5">
-      <div className="relative" style={{ width: size, height: size }}>
-        <svg className="w-full h-full -rotate-90" viewBox={`0 0 ${size} ${size}`}>
-          <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color + "18"} strokeWidth={strokeWidth} />
-          <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={strokeWidth}
-            strokeDasharray={`${pct * circ} ${circ}`} strokeLinecap="round"
-            style={{ transition: "stroke-dasharray 0.8s ease" }} />
-        </svg>
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span className="text-[14px] font-bold" style={{ color }}>{value}</span>
-        </div>
-      </div>
-      <div className="text-center">
-        <p className="text-[10px] font-bold tracking-wider uppercase" style={{ color: "var(--text-2)" }}>{label}</p>
-        {sub && <p className="text-[9px] mt-0.5" style={{ color: "var(--text-5)" }}>{sub}</p>}
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      <svg className="w-full h-full -rotate-90" viewBox={`0 0 ${size} ${size}`}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color + "22"} strokeWidth={strokeWidth} />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeDasharray={`${pct * circ} ${circ}`}
+          strokeLinecap="round"
+          style={{ transition: "stroke-dasharray 0.35s ease" }}
+        />
+      </svg>
+      <div className="absolute inset-0 flex items-center justify-center">
+        <span className="text-[11px] font-bold font-mono" style={{ color }}>
+          {Math.round(pct * 100)}%
+        </span>
       </div>
     </div>
   );
 }
 
 export default function MultiSlide() {
+  const navigate = useNavigate();
+  const notif = useNotification();
+  const { settings } = useAppSettings();
+
   const [images, setImages] = useState<ImageItem[]>([]);
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
-  const [progress, setProgress] = useState({ current: 0, total: 0, status: "" });
-  const [results, setResults] = useState<BatchImageResult[]>([]);
-  const [selectedModel, setSelectedModel] = useState("");
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [resultsMap, setResultsMap] = useState<Record<string, BatchImageResult>>({});
+
+  // Model & Execution Settings
+  const [modelsDir, setModelsDir] = useState(settings.default_models_dir || "");
   const [models, setModels] = useState<string[]>([]);
-  const [confidence, setConfidence] = useState(50);
-  const [nms, setNms] = useState(45);
+  const [selectedModel, setSelectedModel] = useState("");
+  const [provider, setProvider] = useState<"cpu" | "gpu">((settings.execution_provider as "cpu" | "gpu") || "cpu");
+  const [confidence, setConfidence] = useState(Math.round((settings.confidence_threshold ?? 0.5) * 100));
+  const [nms, setNms] = useState(Math.round((settings.nms_threshold ?? 0.45) * 100));
+  const [tiled, setTiled] = useState(false);
+  const [tileSize, setTileSize] = useState(640);
+
+  // Run & Progress State
+  const [isRunning, setIsRunning] = useState(false);
+  const [progress, setProgress] = useState({
+    current: 0,
+    total: 0,
+    elapsedMs: 0,
+    etaMs: 0,
+    status: "",
+  });
+
+  // Workspace View / Filter / Sort State
+  const [viewMode, setViewMode] = useState<ViewMode>("table");
+  const [filterMode, setFilterMode] = useState<FilterMode>("all");
+  const [sortKey, setSortKey] = useState<SortKey>("queue");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isDragOver, setIsDragOver] = useState(false);
   const [showDashboardModal, setShowDashboardModal] = useState(false);
-  const modelsDirRef = useRef("");
 
-  useEffect(() => { loadModels(); }, []);
+  const modelsDirRef = useRef(modelsDir);
+  modelsDirRef.current = modelsDir;
 
-  const loadModels = async () => {
+  const loadModels = useCallback(async (overrideDir?: string) => {
     try {
-      const dir = await invoke<string>("get_models_directory");
+      const dir = overrideDir || modelsDirRef.current || (await invoke<string>("get_models_directory"));
+      setModelsDir(dir);
       modelsDirRef.current = dir;
-      const modelList = await invoke<string[]>("list_models_in_directory", { directory: dir });
-      setModels(modelList);
-      if (modelList.length > 0) setSelectedModel(modelList[0]);
+      const list = await invoke<string[]>("list_models_in_directory", { directory: dir });
+      setModels(list);
+      if (list.length > 0 && (!selectedModel || !list.includes(selectedModel))) {
+        setSelectedModel(list[0]);
+      } else if (list.length === 0) {
+        setSelectedModel("");
+      }
     } catch (e) {
       console.error("Failed to load models:", e);
     }
-  };
+  }, [selectedModel]);
+
+  useEffect(() => {
+    loadModels();
+  }, []);
+
+  useEffect(() => {
+    if (settings.execution_provider === "gpu" || settings.execution_provider === "cpu") {
+      setProvider(settings.execution_provider);
+    }
+  }, [settings.execution_provider]);
+
+  // Live Batch Progress Event Stream (per slide)
+  useEffect(() => {
+    let unlistenFn: (() => void) | null = null;
+    listen<BatchSlideProgressPayload>("batch-slide-progress", (event) => {
+      const p = event.payload;
+      setProgress({
+        current: p.current,
+        total: p.total,
+        elapsedMs: p.elapsed_ms,
+        etaMs: p.eta_ms,
+        status: p.message,
+      });
+
+      if (!p.result) {
+        // Mark this slide as currently scanning
+        setImages((prev) =>
+          prev.map((im) => (im.path === p.file_path ? { ...im, status: "scanning" } : im))
+        );
+      } else {
+        const res = p.result;
+        const ok = res.status === "completed";
+        setResultsMap((prev) => ({ ...prev, [res.file_path]: res }));
+        setImages((prev) =>
+          prev.map((im) =>
+            im.path === res.file_path
+              ? {
+                  ...im,
+                  width: res.image_width || im.width,
+                  height: res.image_height || im.height,
+                  status: ok ? "completed" : "error",
+                  detectionCount: res.detection_count,
+                  scanTimeMs: res.processing_time_ms,
+                  errorMessage: ok ? undefined : res.status,
+                }
+              : im
+          )
+        );
+      }
+    })
+      .then((fn) => {
+        unlistenFn = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlistenFn) unlistenFn();
+    };
+  }, []);
+
+  const ingestImagePaths = useCallback(async (paths: string[]) => {
+    const uniquePaths: string[] = [];
+    setImages((prev) => {
+      const existing = new Set(prev.map((p) => p.path));
+      const toAdd: ImageItem[] = [];
+      for (const p of paths) {
+        const ext = p.split(".").pop()?.toLowerCase() || "";
+        if (!SUPPORTED_EXT.includes(ext)) continue;
+        if (!existing.has(p)) {
+          existing.add(p);
+          uniquePaths.push(p);
+          toAdd.push({
+            path: p,
+            name: p.split(/[\\/]/).pop() || p,
+            status: "queued",
+          });
+        }
+      }
+      return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+    });
+
+    // Hydrate fast 200px JPEG previews + true dims asynchronously in small batches
+    const batchSize = 4;
+    for (let i = 0; i < uniquePaths.length; i += batchSize) {
+      const slice = uniquePaths.slice(i, i + batchSize);
+      const infos = await Promise.all(
+        slice.map((p) =>
+          invoke<BatchSlidePreviewInfo>("get_batch_slide_info", { imagePath: p, maxSize: 200 }).catch(
+            () => null
+          )
+        )
+      );
+      setImages((prev) =>
+        prev.map((im) => {
+          const hit = infos.find((x) => x && x.file_path === im.path);
+          if (!hit) return im;
+          return {
+            ...im,
+            preview: hit.preview_data_url,
+            width: hit.width,
+            height: hit.height,
+            format: hit.format,
+            fileSizeBytes: hit.file_size_bytes,
+          };
+        })
+      );
+    }
+  }, []);
+
+  // Desktop File Drag & Drop via Tauri WebviewWindow
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    getCurrentWebviewWindow()
+      .onDragDropEvent(async (event) => {
+        if (event.payload.type === "over") {
+          setIsDragOver(true);
+        } else if (event.payload.type === "leave") {
+          setIsDragOver(false);
+        } else if (event.payload.type === "drop") {
+          setIsDragOver(false);
+          const dropped = event.payload.paths || [];
+          const expanded: string[] = [];
+          for (const p of dropped) {
+            const ext = p.split(".").pop()?.toLowerCase() || "";
+            if (SUPPORTED_EXT.includes(ext)) {
+              expanded.push(p);
+            } else {
+              // Check if dropped item is a directory
+              try {
+                const sub = await invoke<string[]>("scan_batch_folder", { directory: p });
+                expanded.push(...sub);
+              } catch {
+                /* ignore non-image file */
+              }
+            }
+          }
+          if (expanded.length > 0) ingestImagePaths(expanded);
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [ingestImagePaths]);
 
   const addImages = async () => {
     try {
       const selected = await open({
         multiple: true,
-        filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "bmp"] }],
+        filters: [{ name: "Slides & Images", extensions: SUPPORTED_EXT }],
       });
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
-      const newImages: ImageItem[] = [];
-      for (const p of paths) {
-        if (!images.find(img => img.path === p)) {
-          const name = p.split(/[\\/]/).pop() || p;
-          let preview: string | undefined;
-          try { preview = await fileToBase64(p); } catch { /* skip */ }
-          newImages.push({ path: p, name, preview, status: "queued" });
-        }
-      }
-      setImages(prev => [...prev, ...newImages]);
+      await ingestImagePaths(paths);
     } catch (e) {
-      console.error("Failed to open dialog:", e);
+      notif.error(`Failed to open images: ${String(e)}`);
     }
   };
 
-  const removeSelected = () => {
-    if (selectedIndex === null) return;
-    setImages(prev => prev.filter((_, i) => i !== selectedIndex));
-    setSelectedIndex(null);
+  const addFolder = async () => {
+    try {
+      const dir = await open({ directory: true, title: "Select Folder of Slides" });
+      if (!dir || typeof dir !== "string") return;
+      const found = await invoke<string[]>("scan_batch_folder", { directory: dir });
+      if (found.length === 0) {
+        notif.info("No supported image files found in folder.");
+        return;
+      }
+      await ingestImagePaths(found);
+      notif.success(`Added ${found.length} slide(s) from folder.`);
+    } catch (e) {
+      notif.error(`Folder scan failed: ${String(e)}`);
+    }
   };
 
-  const moveUp = (index: number) => {
-    if (index === 0) return;
-    setImages(prev => { const n = [...prev];[n[index - 1], n[index]] = [n[index], n[index - 1]]; return n; });
-    if (selectedIndex === index) setSelectedIndex(index - 1);
-    else if (selectedIndex === index - 1) setSelectedIndex(index);
+  const browseModelsDir = async () => {
+    const dir = await open({ directory: true, title: "Select ONNX Models Directory" });
+    if (dir && typeof dir === "string") {
+      await loadModels(dir);
+    }
   };
 
-  const moveDown = (index: number) => {
-    if (index >= images.length - 1) return;
-    setImages(prev => { const n = [...prev];[n[index], n[index + 1]] = [n[index + 1], n[index]]; return n; });
-    if (selectedIndex === index) setSelectedIndex(index + 1);
-    else if (selectedIndex === index + 1) setSelectedIndex(index);
+  const moveSlide = (path: string, dir: -1 | 1) => {
+    setImages((prev) => {
+      const idx = prev.findIndex((i) => i.path === path);
+      if (idx < 0) return prev;
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[idx], copy[target]] = [copy[target], copy[idx]];
+      return copy;
+    });
+  };
+
+  const removeSlide = (path: string) => {
+    setImages((prev) => prev.filter((i) => i.path !== path));
+    if (selectedPath === path) setSelectedPath(null);
+  };
+
+  const clearQueue = () => {
+    if (isRunning) return;
+    setImages([]);
+    setResultsMap({});
+    setSelectedPath(null);
+    setProgress({ current: 0, total: 0, elapsedMs: 0, etaMs: 0, status: "" });
   };
 
   const startBatchDetection = async () => {
     if (images.length === 0 || !selectedModel) return;
     setIsRunning(true);
-    setResults([]);
-    setImages(prev => prev.map(img => ({ ...img, status: "queued" as const })));
-    setProgress({ current: 0, total: images.length, status: "Loading model..." });
+    setResultsMap({});
+    setImages((prev) =>
+      prev.map((img) => ({
+        ...img,
+        status: "queued",
+        detectionCount: undefined,
+        scanTimeMs: undefined,
+        errorMessage: undefined,
+      }))
+    );
+    setProgress({
+      current: 0,
+      total: images.length,
+      elapsedMs: 0,
+      etaMs: 0,
+      status: "Loading ONNX model...",
+    });
 
     try {
-      const modelPath = `${modelsDirRef.current}\\${selectedModel}`;
-      const imagePaths = images.map(img => img.path);
+      const cleanDir = modelsDirRef.current.replace(/[\\/]+$/, "");
+      const modelPath = cleanDir ? `${cleanDir}/${selectedModel}` : selectedModel;
+      const imagePaths = images.map((img) => img.path);
 
-      // Mark first as scanning
-      setImages(prev => prev.map((img, i) => i === 0 ? { ...img, status: "scanning" as const } : img));
-      setProgress({ current: 0, total: imagePaths.length, status: "Running detection..." });
-
-      const result = await invoke<BatchDetectionResult>("run_batch_detection", {
-        imagePaths, modelPath,
+      const res = await invoke<BatchDetectionResult>("run_batch_detection", {
+        imagePaths,
+        modelPath,
         confidenceThreshold: confidence / 100,
         nmsThreshold: nms / 100,
+        tiled,
+        tileSize,
+        tileOverlap: Math.round(tileSize * 0.15),
+        preferredProvider: provider,
       });
 
-      // Merge results back into images
-      setImages(prev => prev.map((img, i) => {
-        const r = result.results[i];
-        if (r) {
-          return {
-            ...img,
-            status: r.status === "completed" ? "completed" as const : "error" as const,
-            detectionCount: r.detection_count,
-            scanTimeMs: r.processing_time_ms,
-          };
-        }
-        return img;
+      const nextMap: Record<string, BatchImageResult> = {};
+      for (const r of res.results) {
+        nextMap[r.file_path] = r;
+      }
+      setResultsMap(nextMap);
+
+      setProgress((prev) => ({
+        ...prev,
+        current: res.total_images,
+        total: images.length,
+        status: res.cancelled
+          ? `Stopped early (${res.total_images}/${images.length} processed)`
+          : `Completed: ${res.total_detections.toLocaleString()} objects in ${(res.total_time_ms / 1000).toFixed(1)}s`,
       }));
 
-      setResults(result.results);
-      setProgress({
-        current: result.total_images,
-        total: result.total_images,
-        status: `Completed: ${result.total_detections} detections in ${(result.total_time_ms / 1000).toFixed(1)}s`,
-      });
+      if (!selectedPath && images.length > 0) {
+        setSelectedPath(images[0].path);
+      }
+      if (res.cancelled) {
+        notif.info("Batch analysis stopped safely.");
+      } else {
+        notif.success(`Batch complete: ${res.total_detections.toLocaleString()} detections across ${res.total_images} slides.`);
+      }
     } catch (e) {
-      setProgress({ current: 0, total: 0, status: `Error: ${e}` });
-      setImages(prev => prev.map(img => ({ ...img, status: "error" as const })));
+      setProgress({ current: 0, total: 0, elapsedMs: 0, etaMs: 0, status: `Error: ${String(e)}` });
+      setImages((prev) => prev.map((img) => ({ ...img, status: "error", errorMessage: String(e) })));
+      notif.error(`Batch detection error: ${String(e)}`);
     } finally {
       setIsRunning(false);
     }
   };
 
-  const exportCsv = async () => {
-    if (results.length === 0) return;
+  const stopBatchDetection = async () => {
     try {
-      const csv = await invoke<string>("export_batch_csv", { results });
-      const blob = new Blob([csv], { type: "text/csv" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "multislide_results.csv";
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error("Export failed:", e);
+      await invoke("cancel_batch_detection");
+      setProgress((p) => ({ ...p, status: "Stopping after current slide..." }));
+    } catch {
+      /* ignore */
     }
   };
 
-  const totalDetections = results.reduce((sum, r) => sum + r.detection_count, 0);
-  const totalTime = results.reduce((sum, r) => sum + r.processing_time_ms, 0);
-  const completedCount = results.filter(r => r.status === "completed").length;
+  const handleUpdateResultBoxes = (filePath: string, nextBoxes: BoundingBox[]) => {
+    setResultsMap((prev) => {
+      const existing = prev[filePath];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [filePath]: {
+          ...existing,
+          detections: nextBoxes,
+          detection_count: nextBoxes.length,
+        },
+      };
+    });
+    setImages((prev) =>
+      prev.map((im) =>
+        im.path === filePath ? { ...im, detectionCount: nextBoxes.length } : im
+      )
+    );
+  };
+
+  const resultsList = useMemo(
+    () => images.map((im) => resultsMap[im.path]).filter((r): r is BatchImageResult => Boolean(r)),
+    [images, resultsMap]
+  );
+
+  const exportCsv = async (mode: "detailed" | "summary" = "detailed") => {
+    if (resultsList.length === 0) return;
+    try {
+      const savePath = await save({
+        defaultPath: mode === "summary" ? "multislide_summary.csv" : "multislide_detections.csv",
+        filters: [{ name: "CSV File", extensions: ["csv"] }],
+      });
+      if (!savePath) return;
+      const csv = await invoke<string>("export_batch_csv", { results: resultsList, mode });
+      await invoke("save_batch_export_file", { savePath, content: csv });
+      notif.success(`Saved CSV report to ${savePath}`);
+    } catch (e) {
+      notif.error(`CSV export failed: ${String(e)}`);
+    }
+  };
+
+  const exportJson = async () => {
+    if (resultsList.length === 0) return;
+    try {
+      const savePath = await save({
+        defaultPath: "multislide_report.json",
+        filters: [{ name: "JSON File", extensions: ["json"] }],
+      });
+      if (!savePath) return;
+      const payload = JSON.stringify(
+        {
+          exported_at: new Date().toISOString(),
+          model: selectedModel,
+          confidence_threshold: confidence / 100,
+          nms_threshold: nms / 100,
+          tiled,
+          slides: resultsList.map(({ raw_candidates: _raw, ...rest }) => rest),
+        },
+        null,
+        2
+      );
+      await invoke("save_batch_export_file", { savePath, content: payload });
+      notif.success(`Saved JSON report to ${savePath}`);
+    } catch (e) {
+      notif.error(`JSON export failed: ${String(e)}`);
+    }
+  };
+
+  // Filtered + Sorted list for Center Workspace
+  const displayedImages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = images.filter((im) => {
+      if (q && !im.name.toLowerCase().includes(q)) return false;
+      if (filterMode === "detected") return im.status === "completed" && (im.detectionCount || 0) > 0;
+      if (filterMode === "empty") return im.status === "completed" && (im.detectionCount || 0) === 0;
+      if (filterMode === "error") return im.status === "error";
+      return true;
+    });
+
+    if (sortKey === "queue") return filtered;
+    return [...filtered].sort((a, b) => {
+      if (sortKey === "name") return a.name.localeCompare(b.name);
+      if (sortKey === "detections") return (b.detectionCount ?? -1) - (a.detectionCount ?? -1);
+      if (sortKey === "time") return (b.scanTimeMs ?? -1) - (a.scanTimeMs ?? -1);
+      return 0;
+    });
+  }, [images, searchQuery, filterMode, sortKey]);
+
+  // ArrowUp / ArrowDown keyboard navigation across slides
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        displayedImages.length === 0
+      ) {
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const cur = displayedImages.findIndex((i) => i.path === selectedPath);
+        const next =
+          e.key === "ArrowDown"
+            ? Math.min(displayedImages.length - 1, cur + 1)
+            : Math.max(0, cur <= 0 ? 0 : cur - 1);
+        setSelectedPath(displayedImages[next].path);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [displayedImages, selectedPath]);
+
+  const completedCount = resultsList.filter((r) => r.status === "completed").length;
+  const errorCount = images.filter((i) => i.status === "error").length;
+  const totalDetections = resultsList.reduce((s, r) => s + r.detection_count, 0);
+  const totalTimeMs = resultsList.reduce((s, r) => s + r.processing_time_ms, 0);
+  const cohortClassCount = useMemo(
+    () => new Set(resultsList.flatMap((r) => r.detections.map((d) => d.class_name))).size,
+    [resultsList]
+  );
+
+  const selectedSlide = useMemo(
+    () => images.find((i) => i.path === selectedPath) || null,
+    [images, selectedPath]
+  );
+  const selectedSlideIdx = useMemo(
+    () => images.findIndex((i) => i.path === selectedPath),
+    [images, selectedPath]
+  );
+
   const progressPct = progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0;
 
-  const statusIcon = (status: ImageItem["status"]) => {
-    switch (status) {
-      case "completed": return <CheckCircle size={12} style={{ color: "#22c55e" }} />;
-      case "scanning": return <Loader2 size={12} className="animate-spin text-[#32D5E8]" />;
-      case "error": return <AlertCircle size={12} style={{ color: "#ef4444" }} />;
-      default: return <div className="w-3 h-3 rounded-full" style={{ background: "var(--text-5)", opacity: 0.3 }} />;
-    }
-  };
-
-  const statusBadge = (status: ImageItem["status"]) => {
-    switch (status) {
-      case "completed": return (
-        <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1"
-          style={{ color: "#22c55e", background: "#22c55e18" }}>
-          <CheckCircle size={9} /> Analysis Complete
-        </span>);
-      case "scanning": return (
-        <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1"
-          style={{ color: "#32D5E8", background: "rgba(50, 213, 232, 0.1)" }}>
-          <Loader2 size={9} className="animate-spin" /> Scanning...
-        </span>);
-      case "error": return (
-        <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1"
-          style={{ color: "#ef4444", background: "#ef444418" }}>
-          <AlertCircle size={9} /> Failed
-        </span>);
-      default: return (
-        <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full"
-          style={{ color: "var(--text-5)", background: "var(--bg-2)" }}>
-          Queued
-        </span>);
+  const statusBadge = (img: ImageItem) => {
+    switch (img.status) {
+      case "completed":
+        return (
+          <span
+            className="text-[10px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1"
+            style={{ color: "#20C997", background: "rgba(32, 201, 151, 0.14)" }}
+          >
+            <CheckCircle size={10} /> Done
+          </span>
+        );
+      case "scanning":
+        return (
+          <span
+            className="text-[10px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1"
+            style={{ color: "#32D5E8", background: "rgba(50, 213, 232, 0.14)" }}
+          >
+            <Loader2 size={10} className="animate-spin" /> Scanning
+          </span>
+        );
+      case "error":
+        return (
+          <span
+            title={img.errorMessage || "Scan failed"}
+            className="text-[10px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1 cursor-help"
+            style={{ color: "#F16B75", background: "rgba(241, 107, 117, 0.16)" }}
+          >
+            <AlertCircle size={10} /> Failed
+          </span>
+        );
+      default:
+        return (
+          <span
+            className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
+            style={{ color: "var(--color-text-muted)", background: "var(--color-surface-2)" }}
+          >
+            Queued
+          </span>
+        );
     }
   };
 
   return (
     <div className="flex-1 overflow-hidden page-enter">
-      <div className="h-full flex flex-col gap-4 p-4">
-
-        {/* Stats Bar */}
-        <div className="flex items-stretch gap-3 shrink-0">
-          {[
-            { label: "Total Slides", value: images.length, color: "#32D5E8", sub: `${completedCount} completed` },
-            { label: "Completed Scans", value: completedCount, color: "#22c55e", sub: results.length > 0 ? `${Math.round(completedCount / Math.max(results.length, 1) * 100)}%` : undefined },
-            { label: "Total Objects Detected", value: totalDetections, color: "#f59e0b", sub: totalDetections > 0 ? `avg ${Math.round(totalDetections / Math.max(completedCount, 1))}` : undefined },
-            { label: "Total Analysis Duration", value: totalTime > 0 ? (totalTime / 1000).toFixed(1) : "0", color: "#8b5cf6", sub: "seconds", isTime: true },
-          ].map((stat) => (
-            <div key={stat.label} className="flex-1 glass-panel px-4 py-3 flex items-center gap-3">
-              <CircularProgress
-                value={typeof stat.value === "string" ? parseFloat(stat.value) || 0 : stat.value}
-                max={stat.isTime ? Math.max(totalTime / 1000, 30) : Math.max(images.length, 1)}
-                color={stat.color}
-                label=""
-                size={52}
-                strokeWidth={3.5}
-              />
-              <div>
-                <p className="text-[18px] font-bold leading-none" style={{ color: stat.color }}>
-                  {stat.value}{stat.isTime ? "s" : ""}
-                </p>
-                <p className="text-[9px] font-bold tracking-wider uppercase mt-1" style={{ color: "var(--text-4)" }}>
-                  {stat.label}
-                </p>
-                {stat.sub && <p className="text-[9px] mt-0.5" style={{ color: "var(--text-5)" }}>{stat.sub}</p>}
-              </div>
+      <div className="h-full flex flex-col gap-3 p-4">
+        {/* Top Truthful KPI Bar */}
+        <div className="grid grid-cols-4 gap-3 shrink-0">
+          {/* Card 1: Real Progress Ring */}
+          <div className="glass-panel px-4 py-2.5 flex items-center gap-3">
+            <CircularProgress
+              value={isRunning ? progress.current : completedCount}
+              max={Math.max(images.length, 1)}
+              color="#32D5E8"
+            />
+            <div>
+              <p className="text-[16px] font-bold leading-none font-mono" style={{ color: "#32D5E8" }}>
+                {isRunning ? progress.current : completedCount} / {images.length}
+              </p>
+              <p className="text-[9px] font-bold tracking-wider uppercase mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                Batch Progress
+              </p>
+              <p className="text-[10px] mt-0.5" style={{ color: "var(--color-text-muted)" }}>
+                {isRunning && progress.etaMs > 0 ? `ETA ${formatDurationMs(progress.etaMs)}` : `${errorCount} failed`}
+              </p>
             </div>
-          ))}
+          </div>
+
+          {/* Card 2: Total Slides */}
+          <div className="glass-panel px-4 py-2.5 flex flex-col justify-center">
+            <p className="text-[9px] font-bold tracking-wider uppercase" style={{ color: "var(--color-text-secondary)" }}>
+              Slides in Cohort
+            </p>
+            <p className="text-[20px] font-bold leading-tight font-mono mt-0.5" style={{ color: "var(--color-text-primary)" }}>
+              {images.length}
+            </p>
+            <p className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>
+              {images.filter((i) => (i.detectionCount || 0) > 0).length} positive slides
+            </p>
+          </div>
+
+          {/* Card 3: Total Objects */}
+          <div className="glass-panel px-4 py-2.5 flex flex-col justify-center">
+            <p className="text-[9px] font-bold tracking-wider uppercase" style={{ color: "var(--color-text-secondary)" }}>
+              Total Objects Detected
+            </p>
+            <p className="text-[20px] font-bold leading-tight font-mono mt-0.5" style={{ color: "#F5B942" }}>
+              {totalDetections.toLocaleString()}
+            </p>
+            <p className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>
+              Avg {completedCount > 0 ? (totalDetections / completedCount).toFixed(1) : "0.0"}/slide • {cohortClassCount} class(es)
+            </p>
+          </div>
+
+          {/* Card 4: Throughput & Time */}
+          <div className="glass-panel px-4 py-2.5 flex flex-col justify-center">
+            <p className="text-[9px] font-bold tracking-wider uppercase" style={{ color: "var(--color-text-secondary)" }}>
+              Total Processing Time
+            </p>
+            <p className="text-[20px] font-bold leading-tight font-mono mt-0.5" style={{ color: "#A78BFA" }}>
+              {(totalTimeMs / 1000).toFixed(1)}s
+            </p>
+            <p className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>
+              {completedCount > 0 ? `${(totalTimeMs / completedCount).toFixed(0)} ms / slide` : "Waiting to run"}
+            </p>
+          </div>
         </div>
 
-        {/* Main Content */}
-        <div className="flex-1 flex gap-4 min-h-0">
-
-          {/* Left Panel */}
-          <div className="w-[260px] shrink-0 flex flex-col gap-3">
-
-            {/* Model */}
+        {/* 3-Column Master-Detail Body */}
+        <div className="flex-1 flex gap-3 min-h-0">
+          {/* Left Rail: Model, Thresholds, Tiling & Queue Input */}
+          <div className="w-[270px] shrink-0 flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5">
+            {/* Model & Execution Card */}
             <div className="glass-panel p-3 space-y-2.5">
-              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase">Model</span>
-              <select className="glass-input text-[11px]" value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}>
-                {models.length === 0 && <option value="">No models found</option>}
-                {models.map(m => <option key={m} value={m}>{m.replace(/_/g, " ").replace(/-/g, " ").replace(/\.[^/.]+$/, "")}</option>)}
-              </select>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span style={{ color: "var(--text-4)" }} className="text-[9px] font-bold tracking-widest uppercase">Confidence</span>
-                    <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{confidence}%</span>
-                  </div>
-                  <input type="range" min={10} max={99} value={confidence}
-                    onChange={(e) => setConfidence(Number(e.target.value))} />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span style={{ color: "var(--text-4)" }} className="text-[9px] font-bold tracking-widest uppercase">NMS</span>
-                    <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{nms}%</span>
-                  </div>
-                  <input type="range" min={10} max={90} value={nms}
-                    onChange={(e) => setNms(Number(e.target.value))} />
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold tracking-widest uppercase" style={{ color: "var(--color-text-secondary)" }}>
+                  Detection Model
+                </span>
+                <div className="flex items-center gap-1">
+                  <button onClick={browseModelsDir} className="btn-glass p-1" title="Browse models folder">
+                    <FolderOpen size={11} />
+                  </button>
+                  <button onClick={() => loadModels()} className="btn-glass p-1" title="Refresh models">
+                    <RefreshCw size={11} />
+                  </button>
                 </div>
               </div>
-            </div>
 
-            {/* Input Queue */}
-            <div className="glass-panel p-3 flex-1 flex flex-col min-h-0">
-              <div className="flex items-center justify-between mb-2">
-                <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase">
-                  Input Queue
-                </span>
-                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full"
-                  style={{ color: "#32D5E8", background: "rgba(50, 213, 232, 0.1)" }}>
-                  {images.length}
-                </span>
-              </div>
-
-              <div className="flex-1 overflow-y-auto space-y-1 min-h-0 mb-2">
-                {images.length === 0 && (
-                  <div className="flex flex-col items-center justify-center py-6" style={{ color: "var(--text-5)" }}>
-                    <FolderOpen size={24} className="mb-2 opacity-30" />
-                    <p className="text-[11px]">No images loaded</p>
-                  </div>
-                )}
-                {images.map((img, i) => (
-                  <div key={img.path} onClick={() => setSelectedIndex(i)}
-                    className="flex items-center gap-2 p-1.5 rounded-lg cursor-pointer transition-all"
-                    style={{
-                      background: selectedIndex === i ? "rgba(50, 213, 232, 0.08)" : "transparent",
-                      border: `1px solid ${selectedIndex === i ? "rgba(50, 213, 232, 0.25)" : "transparent"}`,
-                    }}>
-                    <span className="text-[10px] font-bold w-4 text-right shrink-0" style={{ color: "var(--text-5)" }}>
-                      {i + 1}
-                    </span>
-                    {img.preview ? (
-                      <img src={img.preview} alt="" className="w-8 h-8 rounded-md object-cover shrink-0"
-                        style={{ border: "1px solid var(--border-2)" }} />
-                    ) : (
-                      <div className="w-8 h-8 rounded-md flex items-center justify-center shrink-0"
-                        style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}>
-                        <ImageIcon size={12} style={{ color: "var(--text-5)" }} />
-                      </div>
-                    )}
-                    <span className="text-[10px] truncate flex-1" style={{ color: "var(--text-2)" }}>
-                      {img.name}
-                    </span>
-                    {statusIcon(img.status)}
-                  </div>
+              <select
+                className="glass-input text-[11px] w-full"
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                disabled={isRunning}
+              >
+                {models.length === 0 && <option value="">No ONNX models found</option>}
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m.replace(/_/g, " ").replace(/\.onnx$/i, "")}
+                  </option>
                 ))}
+              </select>
+
+              <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--color-text-secondary)" }}>
+                <span className="flex items-center gap-1.5">
+                  <Cpu size={12} className="text-[#32D5E8]" /> Provider
+                </span>
+                <div className="flex rounded-md overflow-hidden" style={{ border: "1px solid var(--color-border-default)" }}>
+                  {(["cpu", "gpu"] as const).map((p) => (
+                    <button
+                      key={p}
+                      onClick={() => setProvider(p)}
+                      className="px-2.5 py-0.5 text-[10px] font-bold uppercase border-0 cursor-pointer"
+                      style={{
+                        background: provider === p ? "#32D5E8" : "transparent",
+                        color: provider === p ? "#080D18" : "var(--color-text-secondary)",
+                      }}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              {/* Controls */}
-              <div className="flex items-center gap-1">
-                <button onClick={addImages}
-                  className="btn-glass flex-1 flex items-center justify-center gap-1 text-[10px] font-semibold py-1.5">
-                  <Plus size={11} /> Add Images
-                </button>
-                <button onClick={() => selectedIndex !== null && moveUp(selectedIndex)}
-                  disabled={selectedIndex === null || selectedIndex === 0}
-                  className="btn-glass p-1.5" title="Move up">
-                  <ChevronUp size={11} />
-                </button>
-                <button onClick={() => selectedIndex !== null && moveDown(selectedIndex)}
-                  disabled={selectedIndex === null || selectedIndex === images.length - 1}
-                  className="btn-glass p-1.5" title="Move down">
-                  <ChevronDown size={11} />
-                </button>
-                <button onClick={removeSelected} disabled={selectedIndex === null}
-                  className="btn-glass p-1.5" title="Remove">
-                  <Trash2 size={11} />
-                </button>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[9px] font-bold uppercase" style={{ color: "var(--color-text-muted)" }}>Conf</span>
+                    <span className="text-[11px] font-bold font-mono text-[#32D5E8]">{confidence}%</span>
+                  </div>
+                  <input type="range" min={10} max={95} value={confidence} onChange={(e) => setConfidence(+e.target.value)} className="w-full" />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[9px] font-bold uppercase" style={{ color: "var(--color-text-muted)" }}>NMS</span>
+                    <span className="text-[11px] font-bold font-mono text-[#32D5E8]">{nms}%</span>
+                  </div>
+                  <input type="range" min={10} max={90} value={nms} onChange={(e) => setNms(+e.target.value)} className="w-full" />
+                </div>
+              </div>
+
+              {/* Tiling Toggle */}
+              <div className="pt-1 space-y-1.5" style={{ borderTop: "1px solid var(--color-border-subtle)" }}>
+                <label className="flex items-center justify-between text-[11px] cursor-pointer" style={{ color: "var(--color-text-primary)" }}>
+                  <span className="flex items-center gap-1.5">
+                    <Grid size={12} className="text-[#32D5E8]" /> Tiled High-Res Scan
+                  </span>
+                  <input type="checkbox" checked={tiled} onChange={(e) => setTiled(e.target.checked)} />
+                </label>
+                {tiled && (
+                  <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--color-text-secondary)" }}>
+                    <span>Tile Window</span>
+                    <select
+                      value={tileSize}
+                      onChange={(e) => setTileSize(+e.target.value)}
+                      className="glass-input text-[10px] py-0.5 px-1.5"
+                    >
+                      <option value={512}>512×512</option>
+                      <option value={640}>640×640</option>
+                      <option value={1024}>1024×1024</option>
+                    </select>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Start Button */}
-            <button onClick={startBatchDetection}
-              disabled={isRunning || images.length === 0 || !selectedModel}
-              className="btn-accent w-full flex items-center justify-center gap-2.5 text-[12px] font-bold py-3 rounded-xl"
-              style={{ letterSpacing: "0.05em" }}>
-              {isRunning ? (
-                <><Loader2 size={15} className="animate-spin" /> PROCESSING...</>
-              ) : (
-                <><Play size={15} fill="currentColor" /> Start Batch Analysis</>
-              )}
-            </button>
-            {!isRunning && (
-              <p className="text-center text-[9px]" style={{ color: "var(--text-5)" }}>Run AI Pipeline</p>
-            )}
-
-            {/* Batch Progress */}
-            {(isRunning || progress.status) && (
-              <div className="glass-panel p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span style={{ color: "var(--text-4)" }} className="text-[9px] font-bold tracking-widest uppercase">Batch Progress</span>
-                  {progress.total > 0 && (
-                    <span className="text-[11px] font-bold text-[#32D5E8]">{progressPct}%</span>
-                  )}
+            {/* Dropzone & Queue Actions */}
+            <div
+              className="glass-panel p-3 space-y-2 transition-all"
+              style={{
+                borderColor: isDragOver ? "#32D5E8" : undefined,
+                background: isDragOver ? "rgba(50, 213, 232, 0.08)" : undefined,
+              }}
+            >
+              <div className="text-[10px] font-bold tracking-widest uppercase" style={{ color: "var(--color-text-secondary)" }}>
+                Load Slide Cohort
+              </div>
+              <div
+                onClick={addImages}
+                className="rounded-lg p-3 text-center cursor-pointer transition-colors"
+                style={{
+                  border: "1px dashed var(--color-border-default)",
+                  background: "var(--color-surface-2)",
+                }}
+              >
+                <UploadCloud size={20} className="mx-auto mb-1 text-[#32D5E8] opacity-80" />
+                <div className="text-[11px] font-semibold" style={{ color: "var(--color-text-primary)" }}>
+                  Drop slides or folders here
                 </div>
-                {progress.total > 0 && (
-                  <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--bg-2)" }}>
-                    <div className="h-full rounded-full transition-all duration-500 bg-[#32D5E8]"
-                      style={{ width: `${progressPct}%` }} />
-                  </div>
+                <div className="text-[9px]" style={{ color: "var(--color-text-muted)" }}>
+                  PNG, JPG, TIFF, BMP, WebP
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button onClick={addImages} className="btn-glass py-1.5 text-[10px] font-semibold flex items-center justify-center gap-1">
+                  <Plus size={11} /> Add Files
+                </button>
+                <button onClick={addFolder} className="btn-glass py-1.5 text-[10px] font-semibold flex items-center justify-center gap-1">
+                  <FolderOpen size={11} /> Add Folder
+                </button>
+              </div>
+              {images.length > 0 && (
+                <button
+                  onClick={clearQueue}
+                  disabled={isRunning}
+                  className="btn-glass w-full py-1 text-[10px] text-[#F16B75] flex items-center justify-center gap-1 disabled:opacity-40"
+                >
+                  <Trash2 size={11} /> Clear Cohort ({images.length})
+                </button>
+              )}
+            </div>
+
+            {/* Run / Stop Button */}
+            <div className="flex gap-2">
+              <button
+                onClick={startBatchDetection}
+                disabled={isRunning || images.length === 0 || !selectedModel}
+                className="btn-accent flex-1 flex items-center justify-center gap-2 text-[12px] font-bold py-3 rounded-xl disabled:opacity-45"
+              >
+                {isRunning ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" /> Running {progressPct}%
+                  </>
+                ) : (
+                  <>
+                    <Play size={15} fill="currentColor" /> Start Batch Scan
+                  </>
                 )}
-                <p className="text-[10px]" style={{ color: "var(--text-3)" }}>
-                  {progress.current} of {progress.total} slides
+              </button>
+              {isRunning && (
+                <button
+                  onClick={stopBatchDetection}
+                  className="px-3 rounded-xl bg-[#F16B75] text-white font-bold text-[11px] border-0 cursor-pointer flex items-center gap-1"
+                  title="Stop after current slide"
+                >
+                  <StopIcon size={13} /> Stop
+                </button>
+              )}
+            </div>
+
+            {/* Live Progress Detail Card */}
+            {(isRunning || progress.status) && (
+              <div className="glass-panel p-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold uppercase tracking-wider" style={{ color: "var(--color-text-secondary)" }}>
+                    Execution Status
+                  </span>
+                  <span className="font-mono font-bold text-[#32D5E8]">{progressPct}%</span>
+                </div>
+                <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--color-surface-3)" }}>
+                  <div className="h-full rounded-full bg-[#32D5E8] transition-all duration-300" style={{ width: `${progressPct}%` }} />
+                </div>
+                <p className="text-[10px] truncate" style={{ color: "var(--color-text-muted)" }} title={progress.status}>
+                  {progress.status}
                 </p>
-                {progress.status && !isRunning && (
-                  <p className="text-[10px]" style={{ color: "var(--text-4)" }}>
-                    {progress.status}
-                  </p>
-                )}
               </div>
             )}
           </div>
 
-          {/* Right Panel - Data Table */}
-          <div className="flex-1 glass-panel p-3 flex flex-col min-h-0">
-            {/* Table Header */}
-            <div className="flex items-center justify-between mb-3">
-              <h2 style={{ color: "var(--text-1)" }} className="text-[13px] font-bold tracking-wider uppercase">Data Table</h2>
-              <div className="flex items-center gap-2">
-                <button onClick={exportCsv} disabled={results.length === 0}
-                  className="btn-glass flex items-center gap-1.5 text-[10px] font-semibold px-3 py-1.5">
-                  <Download size={11} /> EXPORT CSV DATA
+          {/* Center Main Workspace: Unified Queue + Results (Table or Contact Sheet Grid) */}
+          <div className="flex-1 glass-panel p-3 flex flex-col min-w-0 min-h-0">
+            {/* Toolbar */}
+            <div className="flex items-center justify-between gap-2 pb-2.5 flex-wrap" style={{ borderBottom: "1px solid var(--color-border-subtle)" }}>
+              <div className="flex items-center gap-2 flex-wrap">
+                {/* Search */}
+                <div className="relative">
+                  <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: "var(--color-text-muted)" }} />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter slides..."
+                    className="glass-input pl-7 pr-2.5 py-1 text-[11px] w-40"
+                  />
+                </div>
+
+                {/* Filter Pills */}
+                <div className="flex rounded-lg p-0.5 gap-0.5" style={{ background: "var(--color-surface-2)" }}>
+                  {(
+                    [
+                      { id: "all", label: `All (${images.length})` },
+                      { id: "detected", label: "Detected" },
+                      { id: "empty", label: "Empty" },
+                      { id: "error", label: "Failed" },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      onClick={() => setFilterMode(f.id)}
+                      className="px-2 py-1 rounded-md text-[10px] font-semibold border-0 cursor-pointer"
+                      style={{
+                        background: filterMode === f.id ? "rgba(50, 213, 232, 0.16)" : "transparent",
+                        color: filterMode === f.id ? "#32D5E8" : "var(--color-text-secondary)",
+                      }}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Sort */}
+                <select
+                  value={sortKey}
+                  onChange={(e) => setSortKey(e.target.value as SortKey)}
+                  className="glass-input py-1 px-2 text-[10px]"
+                  title="Sort slides"
+                >
+                  <option value="queue">Order: Queue</option>
+                  <option value="detections">Order: Most Objects</option>
+                  <option value="time">Order: Scan Time</option>
+                  <option value="name">Order: Name</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {/* View Toggle */}
+                <div className="flex rounded-lg p-0.5" style={{ background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)" }}>
+                  <button
+                    onClick={() => setViewMode("table")}
+                    className="p-1.5 rounded border-0 cursor-pointer"
+                    style={{
+                      background: viewMode === "table" ? "#32D5E8" : "transparent",
+                      color: viewMode === "table" ? "#080D18" : "var(--color-text-secondary)",
+                    }}
+                    title="Table View"
+                  >
+                    <TableIcon size={12} />
+                  </button>
+                  <button
+                    onClick={() => setViewMode("grid")}
+                    className="p-1.5 rounded border-0 cursor-pointer"
+                    style={{
+                      background: viewMode === "grid" ? "#32D5E8" : "transparent",
+                      color: viewMode === "grid" ? "#080D18" : "var(--color-text-secondary)",
+                    }}
+                    title="Visual Contact Sheet Grid"
+                  >
+                    <LayoutGrid size={12} />
+                  </button>
+                </div>
+
+                <button
+                  onClick={() => exportCsv("detailed")}
+                  disabled={resultsList.length === 0}
+                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 disabled:opacity-40"
+                >
+                  <Download size={11} /> CSV
                 </button>
                 <button
                   onClick={() => setShowDashboardModal(true)}
-                  disabled={results.length === 0}
-                  className="btn-glass flex items-center gap-1.5 text-[10px] font-semibold px-3 py-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                  disabled={resultsList.length === 0}
+                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 text-[#32D5E8] disabled:opacity-40"
                 >
-                  <LayoutGrid size={11} /> VIEW RESULTS DASHBOARD
+                  <LayoutGrid size={11} /> Cohort Dashboard
                 </button>
               </div>
             </div>
 
-            {/* Table */}
-            {images.length > 0 ? (
-              <div className="flex-1 overflow-y-auto min-h-0">
-                <table className="w-full">
+            {/* Content Area */}
+            {images.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center">
+                <div className="text-center max-w-sm">
+                  <Layers size={42} className="mx-auto mb-3 opacity-20" style={{ color: "var(--color-text-muted)" }} />
+                  <p className="text-[13px] font-semibold mb-1" style={{ color: "var(--color-text-primary)" }}>
+                    Multi-Slide Cohort Workspace Ready
+                  </p>
+                  <p className="text-[11px]" style={{ color: "var(--color-text-muted)" }}>
+                    Add slides or a folder on the left to scan with ONNX, inspect each slide visually with bounding boxes, and compare class counts across your cohort.
+                  </p>
+                </div>
+              </div>
+            ) : viewMode === "table" ? (
+              <div className="flex-1 overflow-y-auto min-h-0 mt-2">
+                <table className="w-full border-collapse">
                   <thead>
-                    <tr style={{ borderBottom: "1px solid var(--border-2)" }}>
-                      <th className="text-left px-3 py-2 text-[9px] font-bold tracking-widest uppercase" style={{ color: "var(--text-5)", width: 40 }}>ID</th>
-                      <th className="text-left px-3 py-2 text-[9px] font-bold tracking-widest uppercase" style={{ color: "var(--text-5)" }}>Slide/Sample (Preview)</th>
-                      <th className="text-center px-3 py-2 text-[9px] font-bold tracking-widest uppercase" style={{ color: "var(--text-5)" }}>Detected Objects</th>
-                      <th className="text-center px-3 py-2 text-[9px] font-bold tracking-widest uppercase" style={{ color: "var(--text-5)" }}>Scan Time (ms)</th>
-                      <th className="text-left px-3 py-2 text-[9px] font-bold tracking-widest uppercase" style={{ color: "var(--text-5)" }}>Model Used</th>
-                      <th className="text-center px-3 py-2 text-[9px] font-bold tracking-widest uppercase" style={{ color: "var(--text-5)" }}>Status</th>
+                    <tr style={{ borderBottom: "1px solid var(--color-border-default)" }}>
+                      <th className="text-left px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)", width: 34 }}>#</th>
+                      <th className="text-left px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Slide</th>
+                      <th className="text-left px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Detections & Classes</th>
+                      <th className="text-center px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Time</th>
+                      <th className="text-center px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Status</th>
+                      <th className="text-right px-2 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)", width: 84 }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {images.map((img, i) => {
-                      const result = results[i];
-                      const isSelected = selectedIndex === i;
+                    {displayedImages.map((img) => {
+                      const res = resultsMap[img.path];
+                      const isSel = selectedPath === img.path;
+                      const queueIdx = images.findIndex((x) => x.path === img.path);
+                      const clsSummary = res ? summarizeClasses(res.detections) : [];
                       return (
-                        <tr key={img.path}
-                          onClick={() => setSelectedIndex(i)}
-                          className="cursor-pointer transition-all"
+                        <tr
+                          key={img.path}
+                          onClick={() => setSelectedPath(img.path)}
+                          className="cursor-pointer transition-colors"
                           style={{
-                            borderBottom: "1px solid var(--border-2)",
-                            background: isSelected ? "rgba(50, 213, 232, 0.05)" : "transparent",
-                          }}>
-                          <td className="px-3 py-2 text-[11px] font-bold" style={{ color: "var(--text-4)" }}>{i + 1}</td>
-                          <td className="px-3 py-2">
+                            borderBottom: "1px solid var(--color-border-subtle)",
+                            background: isSel ? "rgba(50, 213, 232, 0.08)" : "transparent",
+                          }}
+                        >
+                          <td className="px-2.5 py-2 text-[11px] font-mono" style={{ color: "var(--color-text-muted)" }}>
+                            {queueIdx + 1}
+                          </td>
+                          <td className="px-2.5 py-2">
                             <div className="flex items-center gap-2.5">
                               {img.preview ? (
-                                <img src={img.preview} alt="" className="w-10 h-10 rounded-lg object-cover shrink-0"
-                                  style={{ border: "1px solid var(--border-2)" }} />
+                                <img
+                                  src={img.preview}
+                                  alt=""
+                                  className="w-10 h-10 rounded-md object-cover shrink-0"
+                                  style={{ border: "1px solid var(--color-border-default)" }}
+                                />
                               ) : (
-                                <div className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
-                                  style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}>
-                                  <ImageIcon size={14} style={{ color: "var(--text-5)" }} />
+                                <div
+                                  className="w-10 h-10 rounded-md flex items-center justify-center shrink-0"
+                                  style={{ background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)" }}
+                                >
+                                  <ImageIcon size={14} style={{ color: "var(--color-text-muted)" }} />
                                 </div>
                               )}
-                              <span className="text-[11px] font-medium truncate" style={{ color: "var(--text-2)" }}>
-                                {img.name}
-                              </span>
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-semibold truncate max-w-[190px]" style={{ color: "var(--color-text-primary)" }}>
+                                  {img.name}
+                                </div>
+                                <div className="text-[9px] font-mono" style={{ color: "var(--color-text-muted)" }}>
+                                  {img.width ? `${img.width}×${img.height}` : "…"}
+                                </div>
+                              </div>
                             </div>
                           </td>
-                          <td className="px-3 py-2 text-center">
-                            {result ? (
-                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full"
-                                style={{ color: result.detection_count > 0 ? "#32D5E8" : "var(--text-5)", background: result.detection_count > 0 ? "rgba(50, 213, 232, 0.1)" : "var(--bg-2)" }}>
-                                {result.detection_count}
-                              </span>
-                            ) : (
-                              <span style={{ color: "var(--text-5)" }}>—</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 text-center">
-                            {result ? (
-                              <div className="flex items-center justify-center gap-1">
-                                <Clock size={10} style={{ color: "var(--text-5)" }} />
-                                <span className="text-[11px] font-medium" style={{ color: "var(--text-3)" }}>
-                                  {result.processing_time_ms.toFixed(0)}
+                          <td className="px-2.5 py-2">
+                            {res ? (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className="text-[11px] font-bold font-mono px-2 py-0.5 rounded-full"
+                                  style={{
+                                    color: res.detection_count > 0 ? "#32D5E8" : "var(--color-text-muted)",
+                                    background: res.detection_count > 0 ? "rgba(50, 213, 232, 0.14)" : "var(--color-surface-2)",
+                                  }}
+                                >
+                                  {res.detection_count}
                                 </span>
+                                {clsSummary.slice(0, 3).map((cs) => (
+                                  <span
+                                    key={cs.class_name}
+                                    className="text-[9px] px-1.5 py-0.5 rounded font-medium"
+                                    style={{ background: `${cs.color}20`, color: cs.color }}
+                                  >
+                                    {cs.class_name}: {cs.count}
+                                  </span>
+                                ))}
                               </div>
                             ) : (
-                              <span style={{ color: "var(--text-5)" }}>—</span>
+                              <span className="text-[11px]" style={{ color: "var(--color-text-muted)" }}>—</span>
                             )}
                           </td>
-                          <td className="px-3 py-2">
-                            <span className="text-[10px] truncate block max-w-[140px]" style={{ color: "var(--text-4)" }}>
-                              {selectedModel ? selectedModel.replace(/_/g, " ").replace(/\.[^/.]+$/, "") : "—"}
-                            </span>
+                          <td className="px-2.5 py-2 text-center font-mono text-[11px]" style={{ color: "var(--color-text-secondary)" }}>
+                            {res ? (
+                              <span className="inline-flex items-center gap-1">
+                                <Clock size={10} style={{ color: "var(--color-text-muted)" }} />
+                                {res.processing_time_ms.toFixed(0)}ms
+                              </span>
+                            ) : (
+                              "—"
+                            )}
                           </td>
-                          <td className="px-3 py-2 text-center">
-                            {statusBadge(img.status)}
+                          <td className="px-2.5 py-2 text-center">{statusBadge(img)}</td>
+                          <td className="px-2 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center gap-0.5">
+                              <button
+                                onClick={() => moveSlide(img.path, -1)}
+                                disabled={queueIdx === 0 || isRunning}
+                                className="btn-glass p-1 disabled:opacity-30"
+                                title="Move up"
+                              >
+                                <ChevronUp size={11} />
+                              </button>
+                              <button
+                                onClick={() => moveSlide(img.path, 1)}
+                                disabled={queueIdx === images.length - 1 || isRunning}
+                                className="btn-glass p-1 disabled:opacity-30"
+                                title="Move down"
+                              >
+                                <ChevronDown size={11} />
+                              </button>
+                              <button
+                                onClick={() => removeSlide(img.path)}
+                                disabled={isRunning}
+                                className="btn-glass p-1 text-[#F16B75] disabled:opacity-30"
+                                title="Remove slide"
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -528,97 +1103,98 @@ export default function MultiSlide() {
                 </table>
               </div>
             ) : (
-              <div className="flex-1 flex items-center justify-center">
-                <div className="text-center">
-                  <Layers size={40} style={{ color: "var(--text-5)" }} className="mx-auto mb-3 opacity-20" />
-                  <p style={{ color: "var(--text-3)" }} className="text-[13px] font-semibold mb-1">No slides loaded</p>
-                  <p style={{ color: "var(--text-5)" }} className="text-[11px]">Add images to start batch analysis</p>
-                </div>
+              /* Visual Contact Sheet Grid */
+              <div className="flex-1 overflow-y-auto min-h-0 mt-2.5 grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-2.5 content-start pr-1">
+                {displayedImages.map((img) => {
+                  const res = resultsMap[img.path];
+                  const isSel = selectedPath === img.path;
+                  const clsSummary = res ? summarizeClasses(res.detections) : [];
+                  return (
+                    <div
+                      key={img.path}
+                      onClick={() => setSelectedPath(img.path)}
+                      className="rounded-lg overflow-hidden cursor-pointer transition-all flex flex-col"
+                      style={{
+                        background: isSel ? "rgba(50, 213, 232, 0.1)" : "var(--color-surface-2)",
+                        border: isSel ? "1.5px solid #32D5E8" : "1px solid var(--color-border-subtle)",
+                      }}
+                    >
+                      <div className="relative h-28 bg-[#060911] flex items-center justify-center overflow-hidden">
+                        {img.preview ? (
+                          <img src={img.preview} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                          <ImageIcon size={24} style={{ color: "var(--color-text-muted)" }} />
+                        )}
+                        {res && (
+                          <span
+                            className="absolute top-1.5 right-1.5 text-[10px] font-bold font-mono px-2 py-0.5 rounded-full"
+                            style={{ background: "rgba(8, 13, 24, 0.85)", color: res.detection_count > 0 ? "#32D5E8" : "#8998AE", border: "1px solid rgba(255,255,255,0.12)" }}
+                          >
+                            {res.detection_count} obj
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-semibold truncate" style={{ color: "var(--color-text-primary)" }}>
+                            {img.name}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[9px] font-mono" style={{ color: "var(--color-text-muted)" }}>
+                            {img.width ? `${img.width}×${img.height}` : "…"}
+                          </span>
+                          {statusBadge(img)}
+                        </div>
+                        {clsSummary.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {clsSummary.slice(0, 2).map((cs) => (
+                              <span
+                                key={cs.class_name}
+                                className="text-[9px] px-1.5 py-0.5 rounded"
+                                style={{ background: `${cs.color}20`, color: cs.color }}
+                              >
+                                {cs.class_name}: {cs.count}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
+
+          {/* Right Slide Inspector (Opens when any slide is selected) */}
+          {selectedSlide && (
+            <SlideInspector
+              slide={selectedSlide}
+              result={resultsMap[selectedSlide.path]}
+              onClose={() => setSelectedPath(null)}
+              onUpdateResultBoxes={handleUpdateResultBoxes}
+              onOpenInDetection={() => navigate("/detection")}
+              onNotify={(msg, isErr) => (isErr ? notif.error(msg) : notif.success(msg))}
+            />
+          )}
         </div>
       </div>
 
-      {/* Results Dashboard Modal */}
       {showDashboardModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-6">
-          <div className="glass-panel w-full max-w-3xl max-h-[80vh] flex flex-col p-5 border border-white/[0.07] bg-[#151F30] rounded-xl shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-white/[0.07]">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-[#32D5E8]/10 border border-[#32D5E8]/20 flex items-center justify-center text-[#32D5E8]">
-                  <LayoutGrid size={18} />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-[#E8EEF8]">Batch Analysis Results Dashboard</h3>
-                  <p className="text-[11px] text-[#8998AE]">Statistical summary across {results.length} processed slides</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowDashboardModal(false)}
-                className="btn-glass px-2.5 py-1 text-xs text-[#8998AE] hover:text-[#E8EEF8]"
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3 my-4">
-              <div className="glass-card p-3 rounded-lg border border-white/[0.07] bg-[#101827]">
-                <div className="text-[10px] text-[#8998AE] uppercase tracking-wider font-semibold">Total Cells Detected</div>
-                <div className="text-xl font-bold font-mono text-[#32D5E8] mt-1">{totalDetections.toLocaleString()}</div>
-                <div className="text-[10px] text-[#607085] mt-0.5">Avg {(totalDetections / Math.max(results.length, 1)).toFixed(1)} per slide</div>
-              </div>
-              <div className="glass-card p-3 rounded-lg border border-white/[0.07] bg-[#101827]">
-                <div className="text-[10px] text-[#8998AE] uppercase tracking-wider font-semibold">Average Scan Time</div>
-                <div className="text-xl font-bold font-mono text-[#20C997] mt-1">{(totalTime / Math.max(results.length, 1)).toFixed(0)} ms</div>
-                <div className="text-[10px] text-[#607085] mt-0.5">Total: {(totalTime / 1000).toFixed(2)}s</div>
-              </div>
-              <div className="glass-card p-3 rounded-lg border border-white/[0.07] bg-[#101827]">
-                <div className="text-[10px] text-[#8998AE] uppercase tracking-wider font-semibold">Success Rate</div>
-                <div className="text-xl font-bold font-mono text-[#579DFF] mt-1">
-                  {results.length > 0 ? `${Math.round((completedCount / results.length) * 100)}%` : "0%"}
-                </div>
-                <div className="text-[10px] text-[#607085] mt-0.5">{completedCount} of {results.length} slides OK</div>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto border border-white/[0.07] rounded-lg">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-white/[0.02] border-b border-white/[0.07] text-[10px] text-[#8998AE] uppercase tracking-wider">
-                  <tr>
-                    <th className="p-2.5">Slide Name</th>
-                    <th className="p-2.5 text-center">Detections</th>
-                    <th className="p-2.5 text-center">Time (ms)</th>
-                    <th className="p-2.5 text-center">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.05] font-mono text-[11px]">
-                  {results.map((r, idx) => (
-                    <tr key={idx} className="hover:bg-white/[0.02]">
-                      <td className="p-2.5 text-[#E8EEF8] truncate max-w-[200px]">{r.file_name}</td>
-                      <td className="p-2.5 text-center font-bold text-[#32D5E8]">{r.detection_count}</td>
-                      <td className="p-2.5 text-center text-[#8998AE]">{r.processing_time_ms.toFixed(0)}</td>
-                      <td className="p-2.5 text-center">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] ${r.status === "completed" ? "bg-[#20C997]/15 text-[#20C997] border border-[#20C997]/30" : "bg-[#F16B75]/15 text-[#F16B75] border border-[#F16B75]/30"}`}>
-                          {r.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-white/[0.07]">
-              <button
-                onClick={exportCsv}
-                className="btn-glass px-4 py-2 text-xs font-semibold text-[#32D5E8] flex items-center gap-1.5"
-              >
-                <Download size={13} /> Export Batch CSV
-              </button>
-            </div>
-          </div>
-        </div>
+        <BatchDashboardModal
+          results={resultsList}
+          onClose={() => setShowDashboardModal(false)}
+          onSelectSlideIndex={(idx) => {
+            if (idx >= 0 && idx < resultsList.length) {
+              setSelectedPath(resultsList[idx].file_path);
+            } else if (selectedSlideIdx >= 0) {
+              setSelectedPath(images[selectedSlideIdx].path);
+            }
+          }}
+          onExportCsv={(mode) => exportCsv(mode)}
+          onExportJson={exportJson}
+        />
       )}
     </div>
   );

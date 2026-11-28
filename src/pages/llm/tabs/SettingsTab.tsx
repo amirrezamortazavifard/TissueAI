@@ -7,13 +7,18 @@ import {
   FolderOpen,
   Star,
   Trash2,
+  RefreshCw,
 } from "lucide-react";
 import PreferredOwners from "../PreferredOwners";
+import type { ModelInfo } from "../types";
+import { formatSize } from "../format";
 
 interface SettingsTabProps {
   modelDirs: string[];
   downloadDir: string;
   preferredOwners: string[];
+  installed?: ModelInfo[];
+  onRescanModels?: () => void;
   onAddModelDir: (dir: string) => void;
   onRemoveModelDir: (dir: string) => void;
   onSetDownloadDir: (dir: string) => void;
@@ -24,6 +29,8 @@ export default function SettingsTab({
   modelDirs,
   downloadDir,
   preferredOwners,
+  installed = [],
+  onRescanModels,
   onAddModelDir,
   onRemoveModelDir,
   onSetDownloadDir,
@@ -148,12 +155,20 @@ export default function SettingsTab({
               </span>
             </div>
           </div>
-          <button
-            className="btn-glass"
-            onClick={addModelDir}
-          >
-            <FolderPlus size={13} /> Add Directory
-          </button>
+          <div className="flex items-center gap-2">
+            {onRescanModels && (
+              <button className="btn-glass" onClick={onRescanModels}>
+                <RefreshCw size={13} /> Rescan ({installed.length} •{" "}
+                {formatSize(installed.reduce((sum, m) => sum + m.size_bytes, 0))})
+              </button>
+            )}
+            <button
+              className="btn-glass"
+              onClick={addModelDir}
+            >
+              <FolderPlus size={13} /> Add Directory
+            </button>
+          </div>
         </div>
 
         <div className="space-y-2">

@@ -114,8 +114,12 @@ export interface HistoryEntry {
 
 export interface LayerHistoryEntry {
   layers: LayerSnapshot[];
+  layerMeta: Layer[];
   activeLayerId: string;
+  width: number;
+  height: number;
   label: string;
+  timestamp: string;
 }
 
 export interface LayerSnapshot {

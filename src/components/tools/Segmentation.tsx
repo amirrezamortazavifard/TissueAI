@@ -1,319 +1,1685 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
-  Ruler, SlidersHorizontal, Brain, PenTool,
-  Upload, Play, Download, Trash2,
-  Save, Crosshair, Eye, EyeOff,
-  Square, AlertCircle, CheckCircle2,
-  Image, Scissors, Magnet
+  Ruler,
+  SlidersHorizontal,
+  Brain,
+  PenTool,
+  Upload,
+  Play,
+  Download,
+  Trash2,
+  Save,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Square,
+  CheckCircle2,
+  Image as ImageIcon,
+  Scissors,
+  Magnet,
+  Pipette,
+  Undo2,
+  Redo2,
+  Split,
+  FolderOpen,
+  Layers,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
+import SegmentationViewport, { SegmentationViewportHandle } from "./segmentation/SegmentationViewport";
+import SegmentationResultsPanel from "./segmentation/SegmentationResultsPanel";
+import {
+  ActiveSegTab,
+  CalibrationGridSettings,
+  GridData,
+  HsvRanges,
+  ManualMeasurement,
+  ManualPolygonData,
+  OverlayMode,
+  Point2D,
+  ScaleCalibrationInfo,
+  SegAnalysisResponse,
+  SegExportFormat,
+  SegImageInfo,
+  SegSampleInfo,
+  SegmentationProjectSummary,
+  SmartSeed,
+  ThresholdResultItem,
+} from "./segmentation/types";
 
-// ===================== TYPES =====================
+const SUPPORTED_EXTENSIONS = ["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "svs", "ndpi"];
 
-interface ScaleCalibrationInfo {
-  pixels_per_unit: number;
-  unit_name: string;
+function HistogramChart({
+  histogram,
+  thresholdMarker,
+}: {
+  histogram: number[];
+  thresholdMarker: number | null;
+}) {
+  if (!histogram || histogram.length === 0) return null;
+  const maxVal = Math.max(1, ...histogram);
+  const w = 220;
+  const h = 48;
+  const barW = w / 256;
+
+  return (
+    <div
+      className="p-2 rounded-lg"
+      style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border-1)" }}
+    >
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-[8.5px] uppercase tracking-wider" style={{ color: "var(--text-4)" }}>
+          Intensity Histogram
+        </span>
+        {thresholdMarker !== null && (
+          <span className="text-[9px] font-bold text-[#F5B942] tabular-nums">
+            T = {thresholdMarker}
+          </span>
+        )}
+      </div>
+      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-12 block">
+        {histogram.map((count, i) => {
+          const barH = (count / maxVal) * (h - 2);
+          return (
+            <rect
+              key={i}
+              x={i * barW}
+              y={h - barH}
+              width={Math.max(0.8, barW)}
+              height={barH}
+              fill={
+                thresholdMarker !== null && i <= thresholdMarker
+                  ? "rgba(91, 168, 245, 0.78)"
+                  : "rgba(137, 152, 174, 0.35)"
+              }
+            />
+          );
+        })}
+        {thresholdMarker !== null && (
+          <line
+            x1={(thresholdMarker / 255) * w}
+            y1={0}
+            x2={(thresholdMarker / 255) * w}
+            y2={h}
+            stroke="#F5B942"
+            strokeWidth={1.4}
+            strokeDasharray="2,2"
+          />
+        )}
+      </svg>
+    </div>
+  );
 }
-
-interface HsvRanges {
-  h_min: number; h_max: number;
-  s_min: number; s_max: number;
-  v_min: number; v_max: number;
-}
-
-interface ThresholdResultItem {
-  display_index: number;
-  label: number;
-  area: number;
-  perimeter: number;
-  circularity: number;
-  centroid_x: number;
-  centroid_y: number;
-  bounding_x: number;
-  bounding_y: number;
-  bounding_width: number;
-  bounding_height: number;
-  calculated_area_with_unit: string;
-}
-
-interface ThresholdAnalysisResult {
-  results: ThresholdResultItem[];
-  binary_mask: boolean[][];
-  labeled_mask: number[][];
-  width: number;
-  height: number;
-}
-
-interface ManualPolygonData {
-  name: string;
-  points: { x: number; y: number }[];
-  calculated_area_with_unit: string;
-}
-
-interface CalibrationGridSettings {
-  is_enabled: boolean;
-  rows: number;
-  columns: number;
-  marker_color: string;
-  marker_type: string;
-}
-
-type ActiveTab = "scale" | "threshold" | "smart" | "manual";
-
-// ===================== MAIN COMPONENT =====================
 
 export default function Segmentation() {
   const notif = useNotification();
-  const [activeTab, setActiveTab] = useState<ActiveTab>("scale");
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
-  const [imagePreview, setImagePreview] = useState<string | null>(null);
-  const [imageData, setImageData] = useState<{ data: number[]; width: number; height: number } | null>(null);
-  const [calibration, setCalibration] = useState<ScaleCalibrationInfo>({ pixels_per_unit: 1, unit_name: "px" });
+  const viewportRef = useRef<SegmentationViewportHandle>(null);
+
+  const [activeTab, setActiveTab] = useState<ActiveSegTab>("threshold");
+  const [imageInfo, setImageInfo] = useState<SegImageInfo | null>(null);
+  const [isLoadingImage, setIsLoadingImage] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Calibration & Grid
+  const [calibration, setCalibration] = useState<ScaleCalibrationInfo>({
+    pixels_per_unit: 1,
+    unit_name: "px",
+  });
+  const [isDrawingScaleLine, setIsDrawingScaleLine] = useState(false);
+  const [scaleLine, setScaleLine] = useState<{ start: Point2D; end: Point2D } | null>(null);
+  const [gridSettings, setGridSettings] = useState<CalibrationGridSettings>({
+    is_enabled: false,
+    rows: 10,
+    columns: 10,
+    marker_color: "Yellow",
+    marker_type: "+",
+  });
+  const [gridData, setGridData] = useState<GridData | null>(null);
+
+  // Threshold & Morphology state
+  const [thresholdSubTab, setThresholdSubTab] = useState<"auto" | "manual" | "morphology">("auto");
+  const [autoMethod, setAutoMethod] = useState<"Otsu" | "Mean" | "Li">("Otsu");
+  const [invertMask, setInvertMask] = useState(false);
+  const [minObjectSize, setMinObjectSize] = useState(40);
+  const [isGrayscaleMode, setIsGrayscaleMode] = useState(false);
+  const [grayscaleMin, setGrayscaleMin] = useState(0);
+  const [grayscaleMax, setGrayscaleMax] = useState(140);
+  const [hsvRanges, setHsvRanges] = useState<HsvRanges>({
+    h_min: 0,
+    h_max: 179,
+    s_min: 0,
+    s_max: 255,
+    v_min: 0,
+    v_max: 255,
+  });
+  const [livePreview, setLivePreview] = useState(false);
+  const [eyedropperActive, setEyedropperActive] = useState(false);
+  const [lastSample, setLastSample] = useState<SegSampleInfo | null>(null);
+  const [watershedSeedDist, setWatershedSeedDist] = useState(4);
+
+  // Smart AI state
+  const [smartMode, setSmartMode] = useState<"point" | "box">("point");
+  const [smartTolerance, setSmartTolerance] = useState(26);
+  const [smartSmooth, setSmartSmooth] = useState(true);
+  const [smartSeeds, setSmartSeeds] = useState<SmartSeed[]>([]);
+
+  // Manual state
+  const [manualTool, setManualTool] = useState<"none" | "polygon" | "ruler">("none");
+  const [magneticSnap, setMagneticSnap] = useState(false);
+  const [snapRadius, setSnapRadius] = useState(10);
+  const [draftPolygonPoints, setDraftPolygonPoints] = useState<Point2D[]>([]);
+  const [manualPolygons, setManualPolygons] = useState<ManualPolygonData[]>([]);
+  const [selectedPolygonId, setSelectedPolygonId] = useState<string | null>(null);
+  const [manualMeasurements, setManualMeasurements] = useState<ManualMeasurement[]>([]);
+
+  // Shared Analysis / Overlay / Export state
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [analysis, setAnalysis] = useState<SegAnalysisResponse | null>(null);
+  const [overlayDataUrl, setOverlayDataUrl] = useState<string | null>(null);
+  const [overlayMode, setOverlayMode] = useState<OverlayMode>("fill_outline");
+  const [maskOpacity, setMaskOpacity] = useState(0.75);
+  const [isPeekingOriginal, setIsPeekingOriginal] = useState(false);
+  const [highlightLabel, setHighlightLabel] = useState<number | null>(null);
+  const [exportFormat, setExportFormat] = useState<SegExportFormat>("csv");
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSendingRois, setIsSendingRois] = useState(false);
+
+  // Projects integration
+  const [projectsReady, setProjectsReady] = useState(false);
+  const [savedProjects, setSavedProjects] = useState<SegmentationProjectSummary[]>([]);
+  const [showProjectsModal, setShowProjectsModal] = useState(false);
 
   useEffect(() => {
     invoke<ScaleCalibrationInfo>("get_current_calibration")
       .then(setCalibration)
-      .catch(() => {});
+      .catch(() => { });
+
+    invoke<string>("get_segmentation_data_path")
+      .then((p) => invoke("init_segmentation_projects", { dataPath: p }))
+      .then(() => {
+        setProjectsReady(true);
+        return invoke<SegmentationProjectSummary[]>("list_segmentation_projects");
+      })
+      .then(setSavedProjects)
+      .catch(() => { });
   }, []);
 
-  const fileToBytes = async (path: string): Promise<{ data: number[]; width: number; height: number }> => {
-    const bytes = await invoke<number[]>("read_file_bytes", { path });
-    const blob = new Blob([new Uint8Array(bytes)]);
-    const url = URL.createObjectURL(blob);
-    const img = document.createElement("img");
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error("Failed to load image"));
-      img.src = url;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-    const ctx = canvas.getContext("2d")!;
-    ctx.drawImage(img, 0, 0);
-    const rgba = ctx.getImageData(0, 0, img.naturalWidth, img.naturalHeight).data;
-    URL.revokeObjectURL(url);
-    return { data: Array.from(rgba), width: img.naturalWidth, height: img.naturalHeight };
-  };
+  // Recompute grid lines whenever grid settings or image dimensions change
+  useEffect(() => {
+    if (!imageInfo || !gridSettings.is_enabled) {
+      setGridData(null);
+      return;
+    }
+    invoke<GridData>("get_calibration_grid_data", {
+      settings: gridSettings,
+      imageWidth: imageInfo.width,
+      imageHeight: imageInfo.height,
+    })
+      .then(setGridData)
+      .catch(() => { });
+  }, [imageInfo, gridSettings]);
+
+  const applyResponse = useCallback((res: SegAnalysisResponse) => {
+    setAnalysis(res);
+    setOverlayDataUrl(res.overlay_data_url);
+    setHighlightLabel(null);
+  }, []);
+
+  const loadImageByPath = useCallback(
+    async (path: string) => {
+      setError(null);
+      setIsLoadingImage(true);
+      try {
+        const info = await invoke<SegImageInfo>("seg_load_image", {
+          imagePath: path,
+          maxPreviewDim: 4096,
+        });
+        setImageInfo(info);
+        setAnalysis(null);
+        setOverlayDataUrl(null);
+        setHighlightLabel(null);
+        setSmartSeeds([]);
+        setScaleLine(null);
+        setDraftPolygonPoints([]);
+        setManualPolygons([]);
+        setManualMeasurements([]);
+        setLastSample(null);
+
+        if (info.is_calibrated && info.mpp_x > 0) {
+          setCalibration({
+            pixels_per_unit: 1 / info.mpp_x,
+            unit_name: "um",
+          });
+        } else {
+          const curCal = await invoke<ScaleCalibrationInfo>("get_current_calibration").catch(
+            () => ({ pixels_per_unit: 1, unit_name: "px" })
+          );
+          setCalibration(curCal);
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(`Failed to load image: ${msg}`);
+        notif.error(`Failed to load image: ${msg}`);
+      } finally {
+        setIsLoadingImage(false);
+      }
+    },
+    [notif]
+  );
+
+  // Tauri Drag & Drop
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+    getCurrentWebviewWindow()
+      .onDragDropEvent((event) => {
+        if (!mounted) return;
+        if (event.payload.type === "over") setIsDragOver(true);
+        else if (event.payload.type === "leave") setIsDragOver(false);
+        else if (event.payload.type === "drop") {
+          setIsDragOver(false);
+          const first = event.payload.paths?.[0];
+          if (first) {
+            const ext = first.split(".").pop()?.toLowerCase() || "";
+            if (SUPPORTED_EXTENSIONS.includes(ext)) loadImageByPath(first);
+            else notif.error(`Unsupported file ".${ext}"`);
+          }
+        }
+      })
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => { });
+
+    return () => {
+      mounted = false;
+      if (unlisten) unlisten();
+    };
+  }, [loadImageByPath, notif]);
 
   const handleSelectImage = async () => {
     try {
       setError(null);
       const selected = await open({
         multiple: false,
-        filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "bmp", "gif"] }],
+        filters: [{ name: "Pathology & Standard Images", extensions: SUPPORTED_EXTENSIONS }],
       });
       if (selected && typeof selected === "string") {
-        setSelectedImage(selected);
-        setImageData(null);
-        const bytes = await invoke<number[]>("read_file_bytes", { path: selected });
-        const b64 = btoa(bytes.map(b => String.fromCharCode(b)).join(""));
-        setImagePreview(`data:image/png;base64,${b64}`);
-        try {
-          const d = await fileToBytes(selected);
-          setImageData(d);
-        } catch (e) {
-          console.warn("Could not extract pixel data:", e);
-        }
+        await loadImageByPath(selected);
       }
     } catch (e) {
       setError(`Failed to open file: ${e}`);
     }
   };
 
-  const tabs: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
+  // Re-render overlay PNG when highlight or overlay mode changes
+  useEffect(() => {
+    if (!analysis || overlayMode === "hidden") return;
+    invoke<string>("seg_render_overlay", {
+      highlightLabel,
+      overlayMode,
+    })
+      .then(setOverlayDataUrl)
+      .catch(() => { });
+  }, [highlightLabel, overlayMode]);
+
+  // Live preview for Manual Threshold sliders
+  useEffect(() => {
+    if (!imageInfo || !livePreview || activeTab !== "threshold" || thresholdSubTab !== "manual") {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await invoke<SegAnalysisResponse>("seg_apply_manual_threshold", {
+          hsvRanges,
+          isGrayscaleMode,
+          grayscaleMin,
+          grayscaleMax,
+          invert: invertMask,
+          minObjectSize,
+          overlayMode,
+          pushHistory: false,
+        });
+        if (!cancelled) applyResponse(res);
+      } catch { }
+    }, 90);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    imageInfo,
+    livePreview,
+    activeTab,
+    thresholdSubTab,
+    hsvRanges,
+    isGrayscaleMode,
+    grayscaleMin,
+    grayscaleMax,
+    invertMask,
+    minObjectSize,
+    overlayMode,
+    applyResponse,
+  ]);
+
+  // ===================== ACTION HANDLERS =====================
+
+  const handleAutoThreshold = async () => {
+    if (!imageInfo) {
+      setError("Load an image first");
+      return;
+    }
+    setIsProcessing(true);
+    setError(null);
+    try {
+      const res = await invoke<SegAnalysisResponse>("seg_apply_auto_threshold", {
+        method: autoMethod,
+        invert: invertMask,
+        minObjectSize,
+        overlayMode,
+      });
+      applyResponse(res);
+      notif.success(`Auto (${autoMethod}): ${res.results.length} objects found`);
+    } catch (e) {
+      setError(`Auto threshold failed: ${e}`);
+      notif.error(`Auto threshold failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleManualThreshold = async () => {
+    if (!imageInfo) {
+      setError("Load an image first");
+      return;
+    }
+    setIsProcessing(true);
+    setError(null);
+    try {
+      const res = await invoke<SegAnalysisResponse>("seg_apply_manual_threshold", {
+        hsvRanges,
+        isGrayscaleMode,
+        grayscaleMin,
+        grayscaleMax,
+        invert: invertMask,
+        minObjectSize,
+        overlayMode,
+        pushHistory: true,
+      });
+      applyResponse(res);
+      notif.success(`Threshold complete: ${res.results.length} objects`);
+    } catch (e) {
+      setError(`Threshold failed: ${e}`);
+      notif.error(`Threshold failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleMorphology = async (operation: string) => {
+    if (!imageInfo) return;
+    setIsProcessing(true);
+    setError(null);
+    try {
+      const res = await invoke<SegAnalysisResponse>("seg_apply_morphology", {
+        operation,
+        minObjectSize,
+        seedDistance: watershedSeedDist,
+        overlayMode,
+      });
+      applyResponse(res);
+      notif.success(`${operation}: ${res.results.length} objects`);
+    } catch (e) {
+      setError(`Operation failed: ${e}`);
+      notif.error(`Operation failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    try {
+      const res = await invoke<SegAnalysisResponse>("seg_undo_mask", {
+        minObjectSize,
+        overlayMode,
+      });
+      applyResponse(res);
+    } catch (e) {
+      notif.error(`Undo failed: ${e}`);
+    }
+  };
+
+  const handleRedo = async () => {
+    try {
+      const res = await invoke<SegAnalysisResponse>("seg_redo_mask", {
+        minObjectSize,
+        overlayMode,
+      });
+      applyResponse(res);
+    } catch (e) {
+      notif.error(`Redo failed: ${e}`);
+    }
+  };
+
+  const handleEyedropperSample = async (x: number, y: number) => {
+    try {
+      const sample = await invoke<SegSampleInfo>("seg_sample_hsv_at", { x, y, radius: 2 });
+      setLastSample(sample);
+      setHsvRanges(sample.suggested_hsv);
+      setIsGrayscaleMode(false);
+      setEyedropperActive(false);
+      notif.success(`Sampled HSV (${sample.h}, ${sample.s}, ${sample.v}) at (${x}, ${y})`);
+    } catch (e) {
+      notif.error(`Eyedropper failed: ${e}`);
+    }
+  };
+
+  const handlePickObjectAt = async (x: number, y: number) => {
+    if (!analysis) return;
+    try {
+      const lbl = await invoke<number | null>("seg_pick_object_at", { x, y });
+      setHighlightLabel(lbl);
+    } catch { }
+  };
+
+  const handleRemoveObject = async (label: number) => {
+    try {
+      const res = await invoke<SegAnalysisResponse>("seg_remove_object", {
+        label,
+        minObjectSize,
+        overlayMode,
+      });
+      applyResponse(res);
+    } catch (e) {
+      notif.error(`Remove object failed: ${e}`);
+    }
+  };
+
+  // Smart AI Handlers
+  const runSmartSeeds = useCallback(
+    async (seeds: SmartSeed[]) => {
+      if (!imageInfo || seeds.length === 0) return;
+      setIsProcessing(true);
+      try {
+        const res = await invoke<SegAnalysisResponse>("seg_smart_segment", {
+          mode: "point",
+          seeds,
+          boxRect: null,
+          tolerance: smartTolerance,
+          smooth: smartSmooth,
+          minObjectSize,
+          overlayMode,
+        });
+        applyResponse(res);
+      } catch (e) {
+        setError(`Smart segmentation failed: ${e}`);
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [imageInfo, smartTolerance, smartSmooth, minObjectSize, overlayMode, applyResponse]
+  );
+
+  const handleAddSmartSeed = (seed: SmartSeed) => {
+    const next = [...smartSeeds, seed];
+    setSmartSeeds(next);
+    runSmartSeeds(next);
+  };
+
+  const handleSmartBoxComplete = async (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => {
+    if (!imageInfo) return;
+    setIsProcessing(true);
+    try {
+      const res = await invoke<SegAnalysisResponse>("seg_smart_segment", {
+        mode: "box",
+        seeds: [],
+        boxRect: rect,
+        tolerance: smartTolerance,
+        smooth: smartSmooth,
+        minObjectSize,
+        overlayMode,
+      });
+      applyResponse(res);
+      notif.success(`Box segmented: ${res.results.length} object(s)`);
+    } catch (e) {
+      setError(`Box segmentation failed: ${e}`);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleClearMask = async () => {
+    await invoke("seg_clear_mask").catch(() => { });
+    setSmartSeeds([]);
+    setAnalysis(null);
+    setOverlayDataUrl(null);
+    setHighlightLabel(null);
+  };
+
+  // Manual Polygon & Ruler Handlers
+  const handleAddPolygonVertex = async (pt: Point2D) => {
+    let finalPt = pt;
+    if (magneticSnap && imageInfo) {
+      try {
+        finalPt = await invoke<Point2D>("seg_find_edge_near_cached", {
+          centerX: pt.x,
+          centerY: pt.y,
+          radius: snapRadius,
+        });
+      } catch { }
+    }
+    setDraftPolygonPoints((prev) => [...prev, finalPt]);
+  };
+
+  const handleClosePolygon = async () => {
+    if (draftPolygonPoints.length < 3) return;
+    try {
+      const areaStr = await invoke<string>("calculate_polygon_area", {
+        points: draftPolygonPoints,
+      });
+      const poly: ManualPolygonData = {
+        id: `${Date.now()}`,
+        name: `Region ${manualPolygons.length + 1}`,
+        points: draftPolygonPoints,
+        calculated_area_with_unit: areaStr,
+      };
+      setManualPolygons((prev) => [...prev, poly]);
+      setSelectedPolygonId(poly.id);
+      setDraftPolygonPoints([]);
+      notif.success(`Added ${poly.name} (${areaStr})`);
+    } catch (e) {
+      notif.error(`Failed to compute polygon area: ${e}`);
+    }
+  };
+
+  const handleRulerComplete = async (start: Point2D, end: Point2D) => {
+    try {
+      const distText = await invoke<string>("calculate_measurement_distance", {
+        startX: start.x,
+        startY: start.y,
+        endX: end.x,
+        endY: end.y,
+      });
+      setManualMeasurements((prev) => [
+        ...prev,
+        { id: `${Date.now()}`, start, end, distanceText: distText },
+      ]);
+      notif.success(`Distance: ${distText}`);
+    } catch (e) {
+      notif.error(`Measurement failed: ${e}`);
+    }
+  };
+
+  // Export & ROI Handlers
+  const handleExport = async () => {
+    if (!imageInfo || !analysis) return;
+    const extMap: Record<SegExportFormat, string> = {
+      csv: "csv",
+      json: "json",
+      geojson: "geojson",
+      overlay_png: "png",
+      binary_mask_png: "png",
+      labeled_mask_png: "png",
+    };
+    const ext = extMap[exportFormat];
+    const baseName =
+      imageInfo.file_path.split("\\").pop()?.split("/").pop()?.replace(/\.[^/.]+$/, "") ||
+      "segmentation";
+
+    try {
+      const targetPath = await save({
+        defaultPath: `${baseName}_${exportFormat}.${ext}`,
+        filters: [{ name: exportFormat.toUpperCase(), extensions: [ext] }],
+      });
+      if (!targetPath) return;
+
+      setIsExporting(true);
+      await invoke("seg_export_results", {
+        format: exportFormat,
+        savePath: targetPath,
+        imageName: baseName,
+        overlayMode,
+      });
+      notif.success(`Exported ${exportFormat.toUpperCase()} successfully`);
+    } catch (e) {
+      notif.error(`Export failed: ${e}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleSendToRois = async (modeOverride?: string) => {
+    setIsSendingRois(true);
+    try {
+      const mode = modeOverride || activeTab;
+      const count = await invoke<number>("seg_send_to_rois", {
+        mode,
+        manualPolygons:
+          mode === "manual"
+            ? manualPolygons.map((p) => ({
+              name: p.name,
+              points: p.points,
+              area_text: p.calculated_area_with_unit,
+            }))
+            : null,
+        slideId: null,
+      });
+      notif.success(`Sent ${count} ROI(s) to ROI Manager`);
+    } catch (e) {
+      notif.error(`Failed to send to ROI Manager: ${e}`);
+    } finally {
+      setIsSendingRois(false);
+    }
+  };
+
+  const handleSaveProject = async () => {
+    if (!imageInfo || !projectsReady) return;
+    try {
+      const proj: any = await invoke("create_segmentation_project", {
+        imagePath: imageInfo.file_path,
+      });
+      if (analysis) {
+        proj.threshold_results = {
+          results: analysis.results,
+          binary_mask: [],
+          labeled_mask: [],
+          width: analysis.width,
+          height: analysis.height,
+        };
+      }
+      if (manualPolygons.length > 0) {
+        proj.manual_polygons = manualPolygons.map((p) => ({
+          name: p.name,
+          points: p.points,
+          calculated_area_with_unit: p.calculated_area_with_unit,
+        }));
+      }
+      proj.display_data = {
+        mode: activeTab,
+        object_count: analysis?.results.length ?? manualPolygons.length,
+        summary: `${analysis?.results.length ?? manualPolygons.length} objects`,
+        processing_duration_ms: Math.round(analysis?.processing_time_ms ?? 0),
+      };
+      await invoke("save_segmentation_project", { project: proj });
+      const list = await invoke<SegmentationProjectSummary[]>("list_segmentation_projects");
+      setSavedProjects(list);
+      notif.success(`Project "${proj.name}" saved`);
+    } catch (e) {
+      notif.error(`Project save failed: ${e}`);
+    }
+  };
+
+  const tabs: { id: ActiveSegTab; label: string; icon: React.ReactNode }[] = [
     { id: "scale", label: "Scale", icon: <Ruler size={16} /> },
     { id: "threshold", label: "Threshold", icon: <SlidersHorizontal size={16} /> },
     { id: "smart", label: "Smart AI", icon: <Brain size={16} /> },
     { id: "manual", label: "Manual", icon: <PenTool size={16} /> },
   ];
 
+  const fileName = imageInfo
+    ? imageInfo.file_path.split("\\").pop()?.split("/").pop()
+    : null;
+
   return (
     <div className="flex h-full gap-3 p-3">
-      {/* Tab Navigation - Vertical Icon Bar */}
+      {/* Vertical Mode Navigation */}
       <div className="w-[52px] shrink-0 glass-panel flex flex-col items-center py-3 gap-1">
         {tabs.map((tab) => (
           <button
             key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => {
+              setActiveTab(tab.id);
+              setEyedropperActive(false);
+              setIsDrawingScaleLine(false);
+              if (tab.id !== "manual") setManualTool("none");
+            }}
             title={tab.label}
-            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all duration-200 ${
-              activeTab === tab.id
-                ? "bg-[rgba(91,168,245,0.15)] text-[#5BA8F5] shadow-[0_0_16px_rgba(91,168,245,0.2)]"
-                : "text-[var(--text-4)] hover:text-[var(--text-2)] hover:bg-white/[0.05]"
-            }`}
+            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all duration-200 ${activeTab === tab.id
+              ? "bg-[rgba(91,168,245,0.16)] text-[#5BA8F5] shadow-[0_0_16px_rgba(91,168,245,0.2)]"
+              : "text-[var(--text-4)] hover:text-[var(--text-2)] hover:bg-white/[0.05]"
+              }`}
           >
             {tab.icon}
           </button>
         ))}
+
+        <div className="mt-auto flex flex-col gap-1">
+          <button
+            onClick={handleSaveProject}
+            disabled={!imageInfo || !projectsReady}
+            title="Save Segmentation Project"
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-[var(--text-4)] hover:text-[#5BA8F5] hover:bg-white/[0.05] disabled:opacity-35"
+          >
+            <Save size={15} />
+          </button>
+          <button
+            onClick={() => setShowProjectsModal((v) => !v)}
+            disabled={!projectsReady}
+            title={`Saved Projects (${savedProjects.length})`}
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-[var(--text-4)] hover:text-[#5BA8F5] hover:bg-white/[0.05] disabled:opacity-35"
+          >
+            <FolderOpen size={15} />
+          </button>
+        </div>
       </div>
 
-      {/* Main Content */}
-      <div className="flex-1 flex gap-3 min-w-0">
-        {/* Left Sidebar */}
-        <div className="w-[260px] shrink-0 glass-panel p-3 flex flex-col gap-3 overflow-y-auto">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 style={{ color: "var(--text-1)" }} className="text-[14px] font-semibold">Segmentation</h2>
-              <p style={{ color: "var(--text-4)" }} className="text-[11px] mt-0.5">{tabs.find(t => t.id === activeTab)?.label} Mode</p>
-            </div>
-          </div>
-
-          <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-          {/* Image Selection */}
+      {/* Left Sidebar Controls */}
+      <div className="w-[272px] shrink-0 glass-panel p-3.5 flex flex-col gap-3 overflow-y-auto">
+        <div className="flex items-center justify-between">
           <div>
-            <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-              Image
-            </span>
-            <div className="glass-card p-2.5">
-              <div className="flex items-center gap-2">
-                <div style={{ background: "var(--bg-2)" }} className="w-7 h-7 rounded-lg flex items-center justify-center">
-                  <Image size={13} style={{ color: "var(--text-4)" }} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p style={{ color: "var(--text-1)" }} className="text-[11px] font-medium truncate">
-                    {selectedImage ? selectedImage.split("\\").pop()?.split("/").pop() : "No image"}
-                  </p>
-                  <p style={{ color: "var(--text-4)" }} className="text-[9px] truncate">
-                    {imageData ? `${imageData.width}x${imageData.height}` : "Select image"}
-                  </p>
-                </div>
-              </div>
-            </div>
+            <h2 style={{ color: "var(--text-1)" }} className="text-[13px] font-bold tracking-wider uppercase">
+              Segmentation
+            </h2>
+            <p style={{ color: "var(--text-4)" }} className="text-[10.5px] mt-0.5">
+              {tabs.find((t) => t.id === activeTab)?.label} Mode
+            </p>
           </div>
-
-          <button onClick={handleSelectImage} className="btn-glass flex items-center justify-center gap-2 text-[11px]">
-            <Upload size={13} />
-            Select Image
-          </button>
-
-          <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-          {/* Tab-specific controls */}
-          {activeTab === "scale" && (
-            <ScaleControls calibration={calibration} setCalibration={setCalibration} setError={setError} notif={notif} />
-          )}
-          {activeTab === "threshold" && (
-            <ThresholdControls imageData={imageData} calibration={calibration} setError={setError} notif={notif} />
-          )}
-          {activeTab === "smart" && (
-            <SmartControls imageData={imageData} calibration={calibration} setError={setError} notif={notif} />
-          )}
-          {activeTab === "manual" && (
-            <ManualControls calibration={calibration} setError={setError} notif={notif} />
+          {analysis && (
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handleUndo}
+                disabled={!analysis.can_undo}
+                className="p-1.5 rounded-lg hover:bg-white/10 disabled:opacity-30"
+                style={{ color: "var(--text-2)" }}
+                title="Undo Mask Step"
+              >
+                <Undo2 size={13} />
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={!analysis.can_redo}
+                className="p-1.5 rounded-lg hover:bg-white/10 disabled:opacity-30"
+                style={{ color: "var(--text-2)" }}
+                title="Redo Mask Step"
+              >
+                <Redo2 size={13} />
+              </button>
+            </div>
           )}
         </div>
 
-        {/* Viewport */}
-        <div className="flex-1 glass-panel p-3 flex flex-col min-w-0">
-          {error && (
-            <div className="mb-2 p-2.5 rounded-xl flex items-center gap-2 text-[11px]" style={{ background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)", color: "rgba(239,68,68,0.9)" }}>
-              <AlertCircle size={13} />
-              {error}
-              <button onClick={() => setError(null)} className="ml-auto opacity-60 hover:opacity-100">x</button>
-            </div>
-          )}
-
-          <div className="flex-1 relative rounded-xl overflow-hidden flex items-center justify-center min-h-0" style={{ background: "rgba(0,0,0,0.3)" }}>
-            {imagePreview ? (
-              <img src={imagePreview} alt="Selected" className="max-w-full max-h-full object-contain animate-fade-in" />
+        {/* Image Card */}
+        <div className="glass-card p-2.5">
+          <div className="flex items-center gap-2.5">
+            {imageInfo ? (
+              <img
+                src={imageInfo.preview_data_url}
+                alt=""
+                className="w-11 h-11 rounded-lg object-cover shrink-0"
+                style={{ border: "1px solid var(--border-2)" }}
+              />
             ) : (
-              <div className="text-center" style={{ color: "var(--text-4)" }}>
-                <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-3" style={{ background: "var(--bg-1)" }}>
-                  <Scissors size={24} className="opacity-30" />
-                </div>
-                <p className="text-[12px] font-medium">Select an image to begin</p>
-                <p style={{ color: "var(--text-5)" }} className="text-[10px] mt-1">Choose a tab and load an image</p>
+              <div
+                style={{ background: "var(--bg-2)" }}
+                className="w-11 h-11 rounded-lg flex items-center justify-center shrink-0"
+              >
+                <ImageIcon size={15} style={{ color: "var(--text-4)" }} />
               </div>
             )}
+            <div className="flex-1 min-w-0">
+              <p style={{ color: "var(--text-1)" }} className="text-[11px] font-semibold truncate">
+                {isLoadingImage ? "Loading..." : fileName || "No image"}
+              </p>
+              <p style={{ color: "var(--text-4)" }} className="text-[9px] truncate tabular-nums">
+                {imageInfo
+                  ? `${imageInfo.width}×${imageInfo.height} • ${imageInfo.format}`
+                  : "Drop or select image"}
+              </p>
+              <button
+                onClick={handleSelectImage}
+                className="mt-1 text-[9px] font-semibold px-2 py-0.5 rounded flex items-center gap-1"
+                style={{
+                  color: "#5BA8F5",
+                  background: "rgba(91,168,245,0.12)",
+                  border: "1px solid rgba(91,168,245,0.28)",
+                }}
+              >
+                <Upload size={9} /> {imageInfo ? "Change" : "Select Image"}
+              </button>
+            </div>
           </div>
         </div>
+
+        {showProjectsModal && savedProjects.length > 0 && (
+          <div
+            className="p-2 rounded-xl space-y-1 max-h-36 overflow-y-auto"
+            style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}
+          >
+            <span className="text-[9px] uppercase font-bold block" style={{ color: "var(--text-4)" }}>
+              Saved Projects
+            </span>
+            {savedProjects.map((p) => (
+              <button
+                key={p.id}
+                onClick={async () => {
+                  await loadImageByPath(p.source_image_path);
+                  setShowProjectsModal(false);
+                }}
+                className="w-full text-left p-1.5 rounded-lg hover:bg-white/10 text-[10px]"
+              >
+                <div className="font-semibold truncate" style={{ color: "var(--text-1)" }}>
+                  {p.name}
+                </div>
+                <div className="text-[9px]" style={{ color: "var(--text-4)" }}>
+                  {p.display_data.mode} • {p.display_data.summary}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
+
+        {/* ===================== SCALE CONTROLS ===================== */}
+        {activeTab === "scale" && (
+          <ScaleTabPanel
+            imageInfo={imageInfo}
+            calibration={calibration}
+            isDrawingScaleLine={isDrawingScaleLine}
+            scaleLine={scaleLine}
+            gridSettings={gridSettings}
+            onToggleDrawScaleLine={() => setIsDrawingScaleLine((v) => !v)}
+            onUpdateGridSettings={(next) => {
+              setGridSettings(next);
+              invoke("update_grid_settings", { settings: next }).catch(() => { });
+            }}
+            onSaveScale={async (knownValue, unit) => {
+              const p1 = scaleLine?.start || { x: 0, y: 0 };
+              const p2 = scaleLine?.end || { x: 100, y: 0 };
+              const cal = await invoke<ScaleCalibrationInfo>("calculate_scale_calibration", {
+                startX: p1.x,
+                startY: p1.y,
+                endX: p2.x,
+                endY: p2.y,
+                knownValue,
+                unit,
+              });
+              setCalibration(cal);
+              setIsDrawingScaleLine(false);
+              notif.success(`Calibrated: ${cal.pixels_per_unit.toFixed(2)} px/${cal.unit_name}`);
+            }}
+          />
+        )}
+
+        {/* ===================== THRESHOLD CONTROLS ===================== */}
+        {activeTab === "threshold" && (
+          <>
+            {imageInfo && (
+              <HistogramChart
+                histogram={imageInfo.histogram}
+                thresholdMarker={
+                  thresholdSubTab === "auto"
+                    ? (analysis?.computed_threshold ?? null)
+                    : isGrayscaleMode
+                      ? grayscaleMax
+                      : null
+                }
+              />
+            )}
+
+            <div className="flex gap-1 p-0.5 rounded-xl" style={{ background: "var(--bg-1)" }}>
+              {(["auto", "manual", "morphology"] as const).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => {
+                    setThresholdSubTab(t);
+                    setEyedropperActive(false);
+                  }}
+                  className={`flex-1 py-1.5 rounded-lg text-[10px] font-semibold transition-all capitalize ${thresholdSubTab === t
+                    ? "bg-[rgba(91,168,245,0.16)] text-[#5BA8F5]"
+                    : "text-[var(--text-4)] hover:text-[var(--text-2)]"
+                    }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+
+            {thresholdSubTab === "auto" && (
+              <div className="space-y-2.5">
+                <select
+                  value={autoMethod}
+                  onChange={(e) => setAutoMethod(e.target.value as "Otsu" | "Mean" | "Li")}
+                  className="glass-input text-[11px] w-full"
+                >
+                  <option value="Otsu">Otsu (Bimodal)</option>
+                  <option value="Mean">Mean</option>
+                  <option value="Li">Li (Cross-Entropy)</option>
+                </select>
+
+                <label className="flex items-center justify-between glass-card px-2.5 py-2 cursor-pointer">
+                  <span className="text-[10.5px]" style={{ color: "var(--text-2)" }}>
+                    Invert (Bright on Dark)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={invertMask}
+                    onChange={(e) => setInvertMask(e.target.checked)}
+                    className="accent-[#5BA8F5]"
+                  />
+                </label>
+
+                <div>
+                  <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">
+                    Min Object Size (px)
+                  </label>
+                  <input
+                    type="number"
+                    value={minObjectSize}
+                    min={1}
+                    onChange={(e) => setMinObjectSize(Math.max(1, parseInt(e.target.value) || 1))}
+                    className="glass-input text-[11px] w-full"
+                  />
+                </div>
+
+                <button
+                  onClick={handleAutoThreshold}
+                  disabled={!imageInfo || isProcessing}
+                  className="btn-accent flex items-center justify-center gap-2 text-[11px] py-2.5 w-full"
+                >
+                  {isProcessing ? (
+                    <>
+                      <div className="spinner" /> Processing...
+                    </>
+                  ) : (
+                    <>
+                      <Play size={13} fill="currentColor" /> Apply Auto Threshold
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {thresholdSubTab === "manual" && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isGrayscaleMode}
+                      onChange={(e) => setIsGrayscaleMode(e.target.checked)}
+                      className="accent-[#5BA8F5]"
+                    />
+                    <span style={{ color: "var(--text-2)" }} className="text-[10.5px]">
+                      Grayscale
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={livePreview}
+                      onChange={(e) => setLivePreview(e.target.checked)}
+                      className="accent-[#20C997]"
+                    />
+                    <span style={{ color: "var(--text-2)" }} className="text-[10.5px]">
+                      Live
+                    </span>
+                  </label>
+                  <button
+                    onClick={() => setEyedropperActive((v) => !v)}
+                    disabled={!imageInfo}
+                    className="px-2 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-all"
+                    style={{
+                      background: eyedropperActive ? "#5BA8F5" : "var(--bg-2)",
+                      color: eyedropperActive ? "#080D18" : "var(--text-2)",
+                    }}
+                    title="Click on tissue to sample HSV color"
+                  >
+                    <Pipette size={11} /> Pick
+                  </button>
+                </div>
+
+                {lastSample && (
+                  <div className="flex items-center gap-2 text-[9.5px] px-2 py-1 rounded-lg" style={{ background: "var(--bg-2)" }}>
+                    <span
+                      className="w-3.5 h-3.5 rounded border border-white/20 shrink-0"
+                      style={{ background: `rgb(${lastSample.r},${lastSample.g},${lastSample.b})` }}
+                    />
+                    <span style={{ color: "var(--text-3)" }}>
+                      HSV: {lastSample.h}, {lastSample.s}, {lastSample.v}
+                    </span>
+                  </div>
+                )}
+
+                {!isGrayscaleMode ? (
+                  (["h", "s", "v"] as const).map((ch) => {
+                    const max = ch === "h" ? 179 : 255;
+                    const minVal = hsvRanges[`${ch}_min` as keyof HsvRanges];
+                    const maxVal = hsvRanges[`${ch}_max` as keyof HsvRanges];
+                    return (
+                      <div key={ch} className="space-y-1">
+                        <div className="flex justify-between">
+                          <span style={{ color: "var(--text-4)" }} className="text-[9px] uppercase">
+                            {ch === "h" ? "Hue" : ch === "s" ? "Saturation" : "Value"}
+                          </span>
+                          <span style={{ color: "#5BA8F5" }} className="text-[10px] tabular-nums">
+                            {minVal} – {maxVal}
+                          </span>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="range"
+                            min={0}
+                            max={max}
+                            value={minVal}
+                            onChange={(e) =>
+                              setHsvRanges({ ...hsvRanges, [`${ch}_min`]: Number(e.target.value) })
+                            }
+                            className="flex-1"
+                          />
+                          <input
+                            type="range"
+                            min={0}
+                            max={max}
+                            value={maxVal}
+                            onChange={(e) =>
+                              setHsvRanges({ ...hsvRanges, [`${ch}_max`]: Number(e.target.value) })
+                            }
+                            className="flex-1"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex justify-between">
+                      <span style={{ color: "var(--text-4)" }} className="text-[9px] uppercase">
+                        Grayscale Range
+                      </span>
+                      <span style={{ color: "#5BA8F5" }} className="text-[10px] tabular-nums">
+                        {grayscaleMin} – {grayscaleMax}
+                      </span>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="range"
+                        min={0}
+                        max={255}
+                        value={grayscaleMin}
+                        onChange={(e) => setGrayscaleMin(Number(e.target.value))}
+                        className="flex-1"
+                      />
+                      <input
+                        type="range"
+                        min={0}
+                        max={255}
+                        value={grayscaleMax}
+                        onChange={(e) => setGrayscaleMax(Number(e.target.value))}
+                        className="flex-1"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <div className="flex-1">
+                    <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">
+                      Min Size (px)
+                    </label>
+                    <input
+                      type="number"
+                      value={minObjectSize}
+                      min={1}
+                      onChange={(e) => setMinObjectSize(Math.max(1, parseInt(e.target.value) || 1))}
+                      className="glass-input text-[10.5px] w-full"
+                    />
+                  </div>
+                  <label className="flex items-center gap-1.5 pt-4 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={invertMask}
+                      onChange={(e) => setInvertMask(e.target.checked)}
+                      className="accent-[#5BA8F5]"
+                    />
+                    <span className="text-[10px]" style={{ color: "var(--text-2)" }}>
+                      Invert
+                    </span>
+                  </label>
+                </div>
+
+                <button
+                  onClick={handleManualThreshold}
+                  disabled={!imageInfo || isProcessing}
+                  className="btn-accent flex items-center justify-center gap-2 text-[11px] py-2.5 w-full"
+                >
+                  <Play size={13} fill="currentColor" /> Apply & Analyze
+                </button>
+              </div>
+            )}
+
+            {thresholdSubTab === "morphology" && (
+              <div className="space-y-2">
+                <p style={{ color: "var(--text-4)" }} className="text-[10px]">
+                  Refine active binary mask
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {[
+                    { op: "Erode", label: "Erode" },
+                    { op: "Dilate", label: "Dilate" },
+                    { op: "Open", label: "Open" },
+                    { op: "Close", label: "Close" },
+                    { op: "FillHoles", label: "Fill Holes" },
+                    { op: "ClearBorder", label: "Clear Border" },
+                  ].map(({ op, label }) => (
+                    <button
+                      key={op}
+                      onClick={() => handleMorphology(op)}
+                      disabled={!analysis || isProcessing}
+                      className="btn-glass flex items-center justify-center gap-1.5 text-[10.5px] py-1.5"
+                    >
+                      <Scissors size={11} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="h-[1px] my-1" style={{ background: "var(--border-2)" }} />
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9.5px] uppercase" style={{ color: "var(--text-4)" }}>
+                      Watershed Seed Dist
+                    </span>
+                    <span className="text-[10px] font-bold text-[#5BA8F5]">{watershedSeedDist} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={25}
+                    value={watershedSeedDist}
+                    onChange={(e) => setWatershedSeedDist(Number(e.target.value))}
+                  />
+                  <button
+                    onClick={() => handleMorphology("WatershedSplit")}
+                    disabled={!analysis || isProcessing}
+                    className="btn-accent flex items-center justify-center gap-2 text-[11px] py-2 w-full"
+                  >
+                    <Split size={13} /> Watershed Split Clumps
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ===================== SMART AI CONTROLS ===================== */}
+        {activeTab === "smart" && (
+          <div className="space-y-3">
+            <div>
+              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-1.5 block">
+                Interaction Mode
+              </span>
+              <div className="flex gap-1 p-0.5 rounded-xl" style={{ background: "var(--bg-1)" }}>
+                {[
+                  { mode: "point" as const, label: "Point Seeds", icon: <Crosshair size={12} /> },
+                  { mode: "box" as const, label: "Box Region", icon: <Square size={12} /> },
+                ].map(({ mode, label, icon }) => (
+                  <button
+                    key={mode}
+                    onClick={() => setSmartMode(mode)}
+                    className={`flex-1 py-1.5 rounded-lg text-[10px] font-semibold flex items-center justify-center gap-1 transition-all ${smartMode === mode
+                      ? "bg-[rgba(91,168,245,0.16)] text-[#5BA8F5]"
+                      : "text-[var(--text-4)] hover:text-[var(--text-2)]"
+                      }`}
+                  >
+                    {icon} {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[9.5px] mt-1.5" style={{ color: "var(--text-4)" }}>
+                {smartMode === "point"
+                  ? "Left-click: add (+) seed • Right-click or Shift+click: exclude (−) seed"
+                  : "Drag a box around target structure to segment foreground"}
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <span style={{ color: "var(--text-4)" }} className="text-[9.5px] uppercase">
+                  Color Tolerance
+                </span>
+                <span style={{ color: "#5BA8F5" }} className="text-[10.5px] font-bold">
+                  {smartTolerance}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={85}
+                value={smartTolerance}
+                onChange={(e) => setSmartTolerance(Number(e.target.value))}
+              />
+            </div>
+
+            <label className="flex items-center justify-between glass-card px-2.5 py-2 cursor-pointer">
+              <span className="text-[10.5px]" style={{ color: "var(--text-2)" }}>
+                Smooth Edges (Median)
+              </span>
+              <input
+                type="checkbox"
+                checked={smartSmooth}
+                onChange={(e) => setSmartSmooth(e.target.checked)}
+                className="accent-[#5BA8F5]"
+              />
+            </label>
+
+            {smartSeeds.length > 0 && (
+              <div className="flex gap-1.5">
+                <button
+                  onClick={() => {
+                    const next = smartSeeds.slice(0, -1);
+                    setSmartSeeds(next);
+                    if (next.length > 0) runSmartSeeds(next);
+                    else handleClearMask();
+                  }}
+                  className="btn-glass flex-1 text-[10px] py-1.5"
+                >
+                  Undo Seed ({smartSeeds.length})
+                </button>
+                <button
+                  onClick={() => runSmartSeeds(smartSeeds)}
+                  className="btn-accent flex-1 text-[10px] py-1.5"
+                >
+                  Re-run
+                </button>
+              </div>
+            )}
+
+            <button
+              onClick={handleClearMask}
+              disabled={!analysis && smartSeeds.length === 0}
+              className="btn-glass flex items-center justify-center gap-2 text-[11px] py-2 w-full"
+            >
+              <Trash2 size={12} /> Clear Smart Mask
+            </button>
+          </div>
+        )}
+
+        {/* ===================== MANUAL CONTROLS ===================== */}
+        {activeTab === "manual" && (
+          <div className="space-y-3">
+            <div>
+              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-1.5 block">
+                Drawing & Measurement
+              </span>
+              <div className="space-y-2">
+                <button
+                  onClick={() => {
+                    if (manualTool === "polygon" && draftPolygonPoints.length >= 3) {
+                      handleClosePolygon();
+                    }
+                    setManualTool((t) => (t === "polygon" ? "none" : "polygon"));
+                  }}
+                  disabled={!imageInfo}
+                  className={`${manualTool === "polygon" ? "btn-accent" : "btn-glass"
+                    } flex items-center justify-center gap-2 text-[11px] py-2 w-full`}
+                >
+                  <PenTool size={13} />
+                  {manualTool === "polygon"
+                    ? draftPolygonPoints.length >= 3
+                      ? `Finish Polygon (${draftPolygonPoints.length} pts)`
+                      : "Click Canvas (Dbl-click finish)"
+                    : "New Polygon"}
+                </button>
+
+                <button
+                  onClick={() => setManualTool((t) => (t === "ruler" ? "none" : "ruler"))}
+                  disabled={!imageInfo}
+                  className={`${manualTool === "ruler" ? "btn-accent" : "btn-glass"
+                    } flex items-center justify-center gap-2 text-[11px] py-2 w-full`}
+                >
+                  <Ruler size={13} />
+                  {manualTool === "ruler" ? "Drag on Canvas to Measure" : "Measure Distance"}
+                </button>
+
+                <div className="flex items-center gap-2 glass-card p-2">
+                  <Magnet
+                    size={13}
+                    style={{ color: magneticSnap ? "#5BA8F5" : "var(--text-4)" }}
+                  />
+                  <label style={{ color: "var(--text-2)" }} className="text-[10.5px] flex-1">
+                    Magnetic Edge Snap (Sobel)
+                  </label>
+                  <input
+                    type="checkbox"
+                    checked={magneticSnap}
+                    onChange={(e) => setMagneticSnap(e.target.checked)}
+                    className="accent-[#5BA8F5]"
+                  />
+                </div>
+
+                {magneticSnap && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span style={{ color: "var(--text-4)" }} className="text-[9px] uppercase">
+                        Snap Radius
+                      </span>
+                      <span style={{ color: "#5BA8F5" }} className="text-[10px]">
+                        {snapRadius} px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={3}
+                      max={25}
+                      value={snapRadius}
+                      onChange={(e) => setSnapRadius(Number(e.target.value))}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
+
+            <div>
+              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-1.5 block">
+                Manual Regions ({manualPolygons.length})
+              </span>
+              <div className="overflow-auto max-h-36 rounded-xl space-y-1">
+                {manualPolygons.map((p, i) => (
+                  <div
+                    key={p.id}
+                    className="glass-card p-2 flex items-center gap-2 cursor-pointer"
+                    style={{
+                      border:
+                        selectedPolygonId === p.id
+                          ? "1px solid rgba(91,168,245,0.5)"
+                          : undefined,
+                    }}
+                    onClick={() => setSelectedPolygonId(p.id)}
+                  >
+                    <span style={{ color: "var(--text-4)" }} className="text-[10px] w-4">
+                      {i + 1}
+                    </span>
+                    <span style={{ color: "var(--text-1)" }} className="text-[10.5px] flex-1 truncate">
+                      {p.name}
+                    </span>
+                    <span style={{ color: "#5BA8F5" }} className="text-[9.5px] font-semibold">
+                      {p.calculated_area_with_unit}
+                    </span>
+                  </div>
+                ))}
+                {manualPolygons.length === 0 && (
+                  <p style={{ color: "var(--text-5)" }} className="text-[10px] text-center py-2">
+                    No polygons drawn
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <button
+                onClick={() => {
+                  if (!selectedPolygonId) return;
+                  setManualPolygons((prev) => prev.filter((p) => p.id !== selectedPolygonId));
+                  setSelectedPolygonId(null);
+                }}
+                disabled={!selectedPolygonId}
+                className="btn-glass flex items-center justify-center gap-2 text-[10.5px] py-1.5 w-full"
+              >
+                <Trash2 size={12} /> Delete Selected
+              </button>
+              <button
+                onClick={() => handleSendToRois("manual")}
+                disabled={manualPolygons.length === 0 || isSendingRois}
+                className="btn-glass flex items-center justify-center gap-2 text-[10.5px] py-1.5 w-full"
+              >
+                <Layers size={12} /> Send Polygons to ROIs
+              </button>
+              <button
+                onClick={async () => {
+                  if (manualPolygons.length === 0) return;
+                  try {
+                    const target = await save({
+                      defaultPath: "manual_polygons.csv",
+                      filters: [{ name: "CSV", extensions: ["csv"] }],
+                    });
+                    if (!target) return;
+                    await invoke("seg_export_manual_csv", {
+                      polygons: manualPolygons.map((p) => ({
+                        name: p.name,
+                        points: p.points,
+                        area_text: p.calculated_area_with_unit,
+                      })),
+                      savePath: target,
+                    });
+                    notif.success("Manual polygons CSV saved");
+                  } catch (e) {
+                    notif.error(`Export failed: ${e}`);
+                  }
+                }}
+                disabled={manualPolygons.length === 0}
+                className="btn-glass flex items-center justify-center gap-2 text-[10.5px] py-1.5 w-full"
+              >
+                <Download size={12} /> Export Manual CSV
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Center Viewport + Status Bar */}
+      <div className="flex-1 flex flex-col gap-3 min-w-0">
+        <SegmentationViewport
+          ref={viewportRef}
+          imageInfo={imageInfo}
+          activeTab={activeTab}
+          overlayDataUrl={overlayDataUrl}
+          overlayMode={overlayMode}
+          maskOpacity={maskOpacity}
+          isPeekingOriginal={isPeekingOriginal}
+          isProcessing={isProcessing}
+          isDragOver={isDragOver}
+          error={error}
+          calibration={calibration}
+          isDrawingScaleLine={isDrawingScaleLine}
+          scaleLine={scaleLine}
+          gridData={gridData}
+          gridEnabled={gridSettings.is_enabled}
+          eyedropperActive={eyedropperActive}
+          smartInteractionMode={smartMode}
+          smartSeeds={smartSeeds}
+          manualTool={manualTool}
+          draftPolygonPoints={draftPolygonPoints}
+          manualPolygons={manualPolygons}
+          selectedPolygonId={selectedPolygonId}
+          manualMeasurements={manualMeasurements}
+          onChangeOverlayMode={setOverlayMode}
+          onChangeMaskOpacity={setMaskOpacity}
+          onTogglePeekOriginal={setIsPeekingOriginal}
+          onPickImage={handleSelectImage}
+          onDropFiles={(files) => {
+            setIsDragOver(false);
+            const f = files[0] as File & { path?: string };
+            if (f?.path) loadImageByPath(f.path);
+          }}
+          onDismissError={() => setError(null)}
+          onScaleLineComplete={(start, end) => setScaleLine({ start, end })}
+          onEyedropperSample={handleEyedropperSample}
+          onPickObjectAt={handlePickObjectAt}
+          onAddSmartSeed={handleAddSmartSeed}
+          onSmartBoxComplete={handleSmartBoxComplete}
+          onAddPolygonVertex={handleAddPolygonVertex}
+          onUndoPolygonVertex={() => setDraftPolygonPoints((prev) => prev.slice(0, -1))}
+          onClosePolygon={handleClosePolygon}
+          onSelectPolygon={setSelectedPolygonId}
+          onRulerComplete={handleRulerComplete}
+        />
+
+        {analysis && (
+          <div className="glass-panel px-4 py-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] animate-slide-up">
+            <span style={{ color: "var(--text-3)" }}>
+              Time:{" "}
+              <span className="font-semibold tabular-nums" style={{ color: "var(--text-1)" }}>
+                {analysis.processing_time_ms.toFixed(1)}ms
+              </span>
+            </span>
+            <span style={{ color: "var(--text-5)" }}>|</span>
+            <span style={{ color: "var(--text-3)" }}>
+              Objects:{" "}
+              <span className="font-semibold text-[#5BA8F5] tabular-nums">
+                {analysis.results.length}
+              </span>
+            </span>
+            <span style={{ color: "var(--text-5)" }}>|</span>
+            <span style={{ color: "var(--text-3)" }}>
+              Coverage:{" "}
+              <span className="font-semibold text-[#20C997] tabular-nums">
+                {analysis.area_fraction_pct.toFixed(2)}%
+              </span>
+            </span>
+            <span style={{ color: "var(--text-5)" }}>|</span>
+            <span style={{ color: "var(--text-3)" }}>
+              Scale:{" "}
+              <span className="font-semibold tabular-nums" style={{ color: "var(--text-1)" }}>
+                {calibration.pixels_per_unit.toFixed(2)} px/{calibration.unit_name}
+              </span>
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Right Results Panel */}
+      {analysis && (
+        <SegmentationResultsPanel
+          analysis={analysis}
+          highlightLabel={highlightLabel}
+          exportFormat={exportFormat}
+          isExporting={isExporting}
+          isSendingRois={isSendingRois}
+          onChangeExportFormat={setExportFormat}
+          onSelectObject={(item: ThresholdResultItem) =>
+            setHighlightLabel((prev) => (prev === item.label ? null : item.label))
+          }
+          onZoomToObject={(item: ThresholdResultItem) => {
+            setHighlightLabel(item.label);
+            viewportRef.current?.zoomToRect(
+              item.bounding_x,
+              item.bounding_y,
+              item.bounding_width,
+              item.bounding_height
+            );
+          }}
+          onRemoveObject={handleRemoveObject}
+          onExport={handleExport}
+          onSendToRois={() => handleSendToRois()}
+        />
+      )}
     </div>
   );
 }
 
-// ===================== SCALE TAB CONTROLS =====================
+// ===================== SCALE TAB SUBPANEL =====================
 
-function ScaleControls({
+function ScaleTabPanel({
+  imageInfo,
   calibration,
-  setCalibration,
-  setError,
-  notif,
+  isDrawingScaleLine,
+  scaleLine,
+  gridSettings,
+  onToggleDrawScaleLine,
+  onUpdateGridSettings,
+  onSaveScale,
 }: {
+  imageInfo: SegImageInfo | null;
   calibration: ScaleCalibrationInfo;
-  setCalibration: (c: ScaleCalibrationInfo) => void;
-  setError: (e: string | null) => void;
-  notif: ReturnType<typeof useNotification>;
+  isDrawingScaleLine: boolean;
+  scaleLine: { start: Point2D; end: Point2D } | null;
+  gridSettings: CalibrationGridSettings;
+  onToggleDrawScaleLine: () => void;
+  onUpdateGridSettings: (s: CalibrationGridSettings) => void;
+  onSaveScale: (knownValue: number, unit: string) => Promise<void>;
 }) {
   const [knownValue, setKnownValue] = useState("100");
   const [unit, setUnit] = useState("um");
-  const [gridSettings, setGridSettings] = useState<CalibrationGridSettings>({
-    is_enabled: false, rows: 10, columns: 10, marker_color: "Yellow", marker_type: "+",
-  });
 
-  const handleSaveScale = async () => {
-    const val = parseFloat(knownValue);
-    if (isNaN(val) || val <= 0) {
-      setError("Enter a valid known value");
-      return;
-    }
-    try {
-      const result = await invoke<ScaleCalibrationInfo>("calculate_scale_calibration", {
-        startX: 0, startY: 0,
-        endX: 100, endY: 0,
-        knownValue: val, unit,
-      });
-      setCalibration(result);
-      setError(null);
-      notif.success("Scale calibration saved");
-    } catch (e) {
-      setError(`Scale calibration failed: ${e}`);
-      notif.error(`Scale calibration failed: ${e}`);
-    }
-  };
+  const lineLengthPx = scaleLine
+    ? Math.hypot(scaleLine.end.x - scaleLine.start.x, scaleLine.end.y - scaleLine.start.y)
+    : null;
 
   return (
     <>
       <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
+        <span
+          style={{ color: "var(--text-4)" }}
+          className="text-[10px] font-semibold tracking-widest uppercase mb-2 block"
+        >
           Calibration Grid
         </span>
         <div className="space-y-2">
           <div className="flex gap-2">
             <div className="flex-1">
-              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">Rows</label>
-              <input type="number" value={gridSettings.rows} min={1} max={100}
-                onChange={(e) => setGridSettings({ ...gridSettings, rows: parseInt(e.target.value) || 10 })}
-                className="glass-input text-[11px] w-full" />
+              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">
+                Rows
+              </label>
+              <input
+                type="number"
+                value={gridSettings.rows}
+                min={1}
+                max={100}
+                onChange={(e) =>
+                  onUpdateGridSettings({ ...gridSettings, rows: parseInt(e.target.value) || 10 })
+                }
+                className="glass-input text-[11px] w-full"
+              />
             </div>
             <div className="flex-1">
-              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">Columns</label>
-              <input type="number" value={gridSettings.columns} min={1} max={100}
-                onChange={(e) => setGridSettings({ ...gridSettings, columns: parseInt(e.target.value) || 10 })}
-                className="glass-input text-[11px] w-full" />
+              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">
+                Columns
+              </label>
+              <input
+                type="number"
+                value={gridSettings.columns}
+                min={1}
+                max={100}
+                onChange={(e) =>
+                  onUpdateGridSettings({ ...gridSettings, columns: parseInt(e.target.value) || 10 })
+                }
+                className="glass-input text-[11px] w-full"
+              />
             </div>
           </div>
+
           <div className="flex gap-2">
             <div className="flex-1">
-              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">Marker</label>
-              <select value={gridSettings.marker_type}
-                onChange={(e) => setGridSettings({ ...gridSettings, marker_type: e.target.value })}
-                className="glass-input text-[11px] w-full">
+              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">
+                Marker
+              </label>
+              <select
+                value={gridSettings.marker_type}
+                onChange={(e) =>
+                  onUpdateGridSettings({ ...gridSettings, marker_type: e.target.value })
+                }
+                className="glass-input text-[11px] w-full"
+              >
                 <option value="+">+</option>
                 <option value="x">x</option>
                 <option value="dot">dot</option>
               </select>
             </div>
             <div className="flex-1">
-              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">Color</label>
-              <select value={gridSettings.marker_color}
-                onChange={(e) => setGridSettings({ ...gridSettings, marker_color: e.target.value })}
-                className="glass-input text-[11px] w-full">
+              <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">
+                Color
+              </label>
+              <select
+                value={gridSettings.marker_color}
+                onChange={(e) =>
+                  onUpdateGridSettings({ ...gridSettings, marker_color: e.target.value })
+                }
+                className="glass-input text-[11px] w-full"
+              >
                 <option value="Yellow">Yellow</option>
                 <option value="Cyan">Cyan</option>
                 <option value="Red">Red</option>
@@ -321,8 +1687,14 @@ function ScaleControls({
               </select>
             </div>
           </div>
-          <button onClick={() => setGridSettings({ ...gridSettings, is_enabled: !gridSettings.is_enabled })}
-            className={`btn-glass flex items-center justify-center gap-2 text-[11px] w-full ${gridSettings.is_enabled ? "text-[#5BA8F5]" : ""}`}>
+
+          <button
+            onClick={() =>
+              onUpdateGridSettings({ ...gridSettings, is_enabled: !gridSettings.is_enabled })
+            }
+            className={`btn-glass flex items-center justify-center gap-2 text-[11px] w-full ${gridSettings.is_enabled ? "text-[#5BA8F5]" : ""
+              }`}
+          >
             {gridSettings.is_enabled ? <EyeOff size={13} /> : <Eye size={13} />}
             {gridSettings.is_enabled ? "Hide Grid" : "Show Grid"}
           </button>
@@ -332,505 +1704,74 @@ function ScaleControls({
       <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
 
       <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-          Measure Tool
+        <span
+          style={{ color: "var(--text-4)" }}
+          className="text-[10px] font-semibold tracking-widest uppercase mb-2 block"
+        >
+          Interactive Scale Bar
         </span>
         <div className="space-y-2">
-          <input type="number" value={knownValue} placeholder="Known length"
-            onChange={(e) => setKnownValue(e.target.value)}
-            className="glass-input text-[11px] w-full" />
-          <select value={unit} onChange={(e) => setUnit(e.target.value)} className="glass-input text-[11px] w-full">
-            <option value="um">um (micrometers)</option>
-            <option value="mm">mm (millimeters)</option>
-            <option value="cm">cm (centimeters)</option>
-            <option value="px">px (pixels)</option>
-          </select>
-          <button onClick={handleSaveScale} className="btn-accent flex items-center justify-center gap-2 text-[11px] w-full">
+          <button
+            onClick={onToggleDrawScaleLine}
+            disabled={!imageInfo}
+            className={`${isDrawingScaleLine ? "btn-accent" : "btn-glass"
+              } flex items-center justify-center gap-2 text-[11px] py-2 w-full`}
+          >
+            <Ruler size={13} />
+            {isDrawingScaleLine ? "Drag Line on Image..." : "Draw Reference Line"}
+          </button>
+
+          {lineLengthPx !== null && (
+            <p className="text-[10px] font-semibold text-[#F5B942] tabular-nums">
+              Measured span: {lineLengthPx.toFixed(1)} px
+            </p>
+          )}
+
+          <div className="flex gap-1.5">
+            <input
+              type="number"
+              value={knownValue}
+              placeholder="Known length"
+              onChange={(e) => setKnownValue(e.target.value)}
+              className="glass-input text-[11px] flex-1"
+            />
+            <select
+              value={unit}
+              onChange={(e) => setUnit(e.target.value)}
+              className="glass-input text-[11px] w-20"
+            >
+              <option value="um">µm</option>
+              <option value="mm">mm</option>
+              <option value="cm">cm</option>
+              <option value="px">px</option>
+            </select>
+          </div>
+
+          <button
+            onClick={() => {
+              const v = parseFloat(knownValue);
+              if (!isNaN(v) && v > 0) onSaveScale(v, unit);
+            }}
+            className="btn-accent flex items-center justify-center gap-2 text-[11px] py-2 w-full"
+          >
             <Save size={13} />
             Save Scale
           </button>
         </div>
       </div>
 
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div className="glass-card p-2.5">
+      <div className="glass-card p-2.5 mt-auto">
         <div className="flex items-center gap-2">
-          <CheckCircle2 size={13} className="text-[#22c55e]" />
+          <CheckCircle2 size={13} className="text-[#20C997]" />
           <div>
-            <p style={{ color: "var(--text-1)" }} className="text-[11px] font-medium">Current Scale</p>
-            <p style={{ color: "var(--text-4)" }} className="text-[10px]">
+            <p style={{ color: "var(--text-1)" }} className="text-[11px] font-medium">
+              Active Calibration
+            </p>
+            <p style={{ color: "var(--text-4)" }} className="text-[10px] tabular-nums">
               {calibration.pixels_per_unit.toFixed(2)} px/{calibration.unit_name}
             </p>
           </div>
         </div>
-      </div>
-    </>
-  );
-}
-
-// ===================== THRESHOLD TAB CONTROLS =====================
-
-function ThresholdControls({
-  imageData,
-  calibration,
-  setError,
-  notif,
-}: {
-  imageData: { data: number[]; width: number; height: number } | null;
-  calibration: ScaleCalibrationInfo;
-  setError: (e: string | null) => void;
-  notif: ReturnType<typeof useNotification>;
-}) {
-  const [subTab, setSubTab] = useState<"auto" | "manual" | "morphology" | "save">("auto");
-  const [autoMethod, setAutoMethod] = useState("Otsu");
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [results, setResults] = useState<ThresholdResultItem[]>([]);
-  const [hsvRanges, setHzvRanges] = useState<HsvRanges>({
-    h_min: 0, h_max: 180, s_min: 0, s_max: 255, v_min: 0, v_max: 255,
-  });
-  const [isGrayscale, setIsGrayscale] = useState(false);
-  const [grayscaleMin, setGrayscaleMin] = useState(0);
-  const [grayscaleMax, setGrayscaleMax] = useState(255);
-  const [minObjectSize, setMinObjectSize] = useState(50);
-  const [highlightLabel, setHighlightLabel] = useState<number | null>(null);
-  const [_overlayImage, setOverlayImage] = useState<string | null>(null);
-
-  const handleAutoThreshold = async () => {
-    if (!imageData) { setError("Select an image first"); return; }
-    setIsProcessing(true);
-    try {
-      const result = await invoke<ThresholdAnalysisResult>("apply_auto_threshold", {
-        imageData: imageData.data, width: imageData.width, height: imageData.height,
-        method: autoMethod, minObjectSize,
-      });
-      setResults(result.results);
-      await generateOverlay(result.labeled_mask, imageData.width, imageData.height, null);
-      setError(null);
-      notif.success(`Auto threshold (${autoMethod}): ${result.results.length} objects found`);
-    } catch (e) { setError(`Auto threshold failed: ${e}`); notif.error(`Auto threshold failed: ${e}`); }
-    finally { setIsProcessing(false); }
-  };
-
-  const handleManualThreshold = async () => {
-    if (!imageData) { setError("Select an image first"); return; }
-    setIsProcessing(true);
-    try {
-      const result = await invoke<ThresholdAnalysisResult>("apply_threshold", {
-        imageData: imageData.data, width: imageData.width, height: imageData.height,
-        hsvRanges, isGrayscaleMode: isGrayscale,
-        grayscaleMin: isGrayscale ? grayscaleMin : undefined,
-        grayscaleMax: isGrayscale ? grayscaleMax : undefined,
-        minObjectSize,
-      });
-      setResults(result.results);
-      await generateOverlay(result.labeled_mask, imageData.width, imageData.height, null);
-      setError(null);
-      notif.success(`Threshold analysis: ${result.results.length} objects found`);
-    } catch (e) { setError(`Threshold failed: ${e}`); notif.error(`Threshold failed: ${e}`); }
-    finally { setIsProcessing(false); }
-  };
-
-  const handleMorphology = async (operation: string) => {
-    if (!imageData) { setError("Apply threshold first"); return; }
-    setIsProcessing(true);
-    try {
-      const result = await invoke<ThresholdAnalysisResult>("apply_morphology", {
-        operation, width: imageData.width, height: imageData.height,
-      });
-      setResults(result.results);
-      await generateOverlay(result.labeled_mask, imageData.width, imageData.height, null);
-      setError(null);
-      notif.success(`Morphology ${operation.toLowerCase()}: ${result.results.length} objects`);
-    } catch (e) { setError(`Morphology failed: ${e}`); notif.error(`Morphology failed: ${e}`); }
-    finally { setIsProcessing(false); }
-  };
-
-  const generateOverlay = async (_labeledMask: number[][], w: number, h: number, highlight: number | null) => {
-    try {
-      const overlay = await invoke<number[]>("create_threshold_overlay", {
-        highlightLabel: highlight, width: w, height: h,
-      });
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d")!;
-      const imgData = ctx.createImageData(w, h);
-      for (let i = 0; i < overlay.length; i++) imgData.data[i] = overlay[i];
-      ctx.putImageData(imgData, 0, 0);
-      setOverlayImage(canvas.toDataURL());
-    } catch (e) {
-      console.warn("Overlay generation failed:", e);
-    }
-  };
-
-  const handleHighlight = async (label: number | null) => {
-    setHighlightLabel(label);
-    if (imageData && label !== null) {
-      await generateOverlay([], imageData.width, imageData.height, label);
-    }
-  };
-
-  const handleExportCsv = async () => {
-    if (results.length === 0) return;
-    try {
-      const path = await save({ defaultPath: "threshold_results.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
-      if (path) {
-        await invoke("export_threshold_csv", { results, path, imageName: "segmentation", unit: calibration.unit_name });
-      }
-    } catch (e) { setError(`Export failed: ${e}`); }
-  };
-
-  return (
-    <>
-      <div className="flex gap-1 p-0.5 rounded-xl" style={{ background: "var(--bg-1)" }}>
-        {(["auto", "manual", "morphology", "save"] as const).map((t) => (
-          <button key={t} onClick={() => setSubTab(t)}
-            className={`flex-1 py-1.5 rounded-lg text-[10px] font-medium transition-all capitalize ${
-              subTab === t ? "bg-[rgba(91,168,245,0.15)] text-[#5BA8F5]" : "text-[var(--text-4)] hover:text-[var(--text-2)]"
-            }`}>
-            {t}
-          </button>
-        ))}
-      </div>
-
-      {subTab === "auto" && (
-        <div className="space-y-2">
-          <select value={autoMethod} onChange={(e) => setAutoMethod(e.target.value)} className="glass-input text-[11px] w-full">
-            <option value="Otsu">Otsu</option>
-            <option value="Mean">Mean</option>
-            <option value="Li">Li</option>
-          </select>
-          <div>
-            <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">Min Object Size</label>
-            <input type="number" value={minObjectSize} min={1}
-              onChange={(e) => setMinObjectSize(parseInt(e.target.value) || 50)}
-              className="glass-input text-[11px] w-full" />
-          </div>
-          <button onClick={handleAutoThreshold} disabled={!imageData || isProcessing}
-            className="btn-accent flex items-center justify-center gap-2 text-[11px] w-full">
-            {isProcessing ? <><div className="spinner" /> Processing...</> : <><Play size={13} /> Apply Auto</>}
-          </button>
-        </div>
-      )}
-
-      {subTab === "manual" && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-2">
-            <input type="checkbox" checked={isGrayscale} onChange={(e) => setIsGrayscale(e.target.checked)} className="accent-[#5BA8F5]" />
-            <label style={{ color: "var(--text-2)" }} className="text-[11px]">Grayscale Mode</label>
-          </div>
-          {!isGrayscale ? (
-            <>
-              {(["h", "s", "v"] as const).map((ch) => (
-                <div key={ch} className="space-y-1">
-                  <div className="flex justify-between">
-                    <span style={{ color: "var(--text-4)" }} className="text-[9px] uppercase">{ch === "h" ? "Hue" : ch === "s" ? "Saturation" : "Brightness"}</span>
-                    <span style={{ color: "#5BA8F5" }} className="text-[10px]">{hsvRanges[`${ch}_min` as keyof HsvRanges]}-{hsvRanges[`${ch}_max` as keyof HsvRanges]}</span>
-                  </div>
-                  <div className="flex gap-1">
-                    <input type="range" min={0} max={ch === "h" ? 180 : 255} value={hsvRanges[`${ch}_min` as keyof HsvRanges]}
-                      onChange={(e) => setHzvRanges({ ...hsvRanges, [`${ch}_min`]: Number(e.target.value) })} className="flex-1" />
-                    <input type="range" min={0} max={ch === "h" ? 180 : 255} value={hsvRanges[`${ch}_max` as keyof HsvRanges]}
-                      onChange={(e) => setHzvRanges({ ...hsvRanges, [`${ch}_max`]: Number(e.target.value) })} className="flex-1" />
-                  </div>
-                </div>
-              ))}
-            </>
-          ) : (
-            <div className="space-y-2">
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span style={{ color: "var(--text-4)" }} className="text-[9px] uppercase">Grayscale Range</span>
-                  <span style={{ color: "#5BA8F5" }} className="text-[10px]">{grayscaleMin}-{grayscaleMax}</span>
-                </div>
-                <div className="flex gap-1">
-                  <input type="range" min={0} max={255} value={grayscaleMin}
-                    onChange={(e) => setGrayscaleMin(Number(e.target.value))} className="flex-1" />
-                  <input type="range" min={0} max={255} value={grayscaleMax}
-                    onChange={(e) => setGrayscaleMax(Number(e.target.value))} className="flex-1" />
-                </div>
-              </div>
-            </div>
-          )}
-          <div>
-            <label style={{ color: "var(--text-4)" }} className="text-[9px] uppercase mb-1 block">Min Object Size</label>
-            <input type="number" value={minObjectSize} min={1}
-              onChange={(e) => setMinObjectSize(parseInt(e.target.value) || 50)}
-              className="glass-input text-[11px] w-full" />
-          </div>
-          <button onClick={handleManualThreshold} disabled={!imageData || isProcessing}
-            className="btn-accent flex items-center justify-center gap-2 text-[11px] w-full">
-            {isProcessing ? <><div className="spinner" /> Processing...</> : <><Play size={13} /> Apply & Analyze</>}
-          </button>
-        </div>
-      )}
-
-      {subTab === "morphology" && (
-        <div className="space-y-2">
-          <p style={{ color: "var(--text-4)" }} className="text-[10px]">Refine the binary mask</p>
-          {[
-            { op: "Erode", label: "Erode" },
-            { op: "Dilate", label: "Dilate" },
-            { op: "Open", label: "Open" },
-            { op: "Close", label: "Close" },
-          ].map(({ op, label }) => (
-            <button key={op} onClick={() => handleMorphology(op)} disabled={isProcessing}
-              className="btn-glass flex items-center justify-center gap-2 text-[11px] w-full">
-              <Scissors size={12} />
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {subTab === "save" && (
-        <div className="space-y-2">
-          <p style={{ color: "var(--text-4)" }} className="text-[10px]">Export segmentation results</p>
-          <button onClick={handleExportCsv} disabled={results.length === 0}
-            className="btn-glass flex items-center justify-center gap-2 text-[11px] w-full">
-            <Download size={13} />
-            Export CSV ({results.length} objects)
-          </button>
-        </div>
-      )}
-
-      {results.length > 0 && (
-        <>
-          <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-          <div>
-            <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-              Results ({results.length})
-            </span>
-            <div className="overflow-auto max-h-40 rounded-xl">
-              <table className="w-full text-[10px]">
-                <thead>
-                  <tr style={{ borderBottom: "1px solid var(--border-2)" }}>
-                    <th className="px-2 py-1.5 text-left" style={{ color: "var(--text-4)" }}>#</th>
-                    <th className="px-2 py-1.5 text-left" style={{ color: "var(--text-4)" }}>Area</th>
-                    <th className="px-2 py-1.5 text-left" style={{ color: "var(--text-4)" }}>Circ.</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {results.slice(0, 20).map((r) => (
-                    <tr key={r.display_index}
-                      className="cursor-pointer transition-colors"
-                      style={{
-                        borderBottom: "1px solid var(--border-2)",
-                        background: highlightLabel === r.label ? "rgba(91,168,245,0.1)" : undefined,
-                      }}
-                      onClick={() => handleHighlight(r.label)}>
-                      <td className="px-2 py-1" style={{ color: "var(--text-4)" }}>{r.display_index}</td>
-                      <td className="px-2 py-1 font-medium" style={{ color: "var(--text-1)" }}>{r.calculated_area_with_unit}</td>
-                      <td className="px-2 py-1" style={{ color: "var(--text-3)" }}>{r.circularity.toFixed(3)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      )}
-    </>
-  );
-}
-
-// ===================== SMART TAB CONTROLS =====================
-
-function SmartControls({
-  imageData: _imageData,
-  calibration: _calibration,
-  setError,
-  notif,
-}: {
-  imageData: { data: number[]; width: number; height: number } | null;
-  calibration: ScaleCalibrationInfo;
-  setError: (e: string | null) => void;
-  notif: ReturnType<typeof useNotification>;
-}) {
-  const [modelType, setModelType] = useState("Base");
-  const [isModelLoaded, setIsModelLoaded] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
-  const [maskOpacity, setMaskOpacity] = useState(0.5);
-  const [interactionMode, setInteractionMode] = useState<"point" | "box">("point");
-
-  const handleLoadModel = async () => {
-    setIsLoading(true);
-    try {
-      // Placeholder - will need actual SAM model loading
-      await new Promise(r => setTimeout(r, 1000));
-      setIsModelLoaded(true);
-      setError(null);
-      notif.success(`${modelType} SAM model loaded successfully`);
-    } catch (e) { setError(`Model load failed: ${e}`); notif.error(`Model load failed: ${e}`); }
-    finally { setIsLoading(false); }
-  };
-
-  return (
-    <>
-      <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-          AI Model
-        </span>
-        <select value={modelType} onChange={(e) => setModelType(e.target.value)} className="glass-input text-[11px] w-full">
-          <option value="Mobile">Mobile SAM (Fast)</option>
-          <option value="Base">Base SAM (Balanced)</option>
-          <option value="Large">Large SAM (Best)</option>
-        </select>
-      </div>
-
-      <div className="glass-card p-2.5">
-        <div className="flex items-center gap-2">
-          <div className={`w-2 h-2 rounded-full ${isModelLoaded ? "bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.5)]" : "bg-[var(--text-5)]"}`} />
-          <span style={{ color: "var(--text-2)" }} className="text-[11px]">
-            {isModelLoaded ? "Model Ready" : "Not Loaded"}
-          </span>
-        </div>
-      </div>
-
-      <button onClick={handleLoadModel} disabled={isLoading}
-        className="btn-glass flex items-center justify-center gap-2 text-[11px] w-full">
-        {isLoading ? <><div className="spinner" /> Loading...</> : <><Play size={13} /> Check & Load</>}
-      </button>
-
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-          Interaction
-        </span>
-        <div className="flex gap-1 p-0.5 rounded-xl" style={{ background: "var(--bg-1)" }}>
-          {[
-            { mode: "point" as const, label: "Point", icon: <Crosshair size={12} /> },
-            { mode: "box" as const, label: "Box", icon: <Square size={12} /> },
-          ].map(({ mode, label, icon }) => (
-            <button key={mode} onClick={() => setInteractionMode(mode)}
-              className={`flex-1 py-1.5 rounded-lg text-[10px] font-medium flex items-center justify-center gap-1 transition-all ${
-                interactionMode === mode ? "bg-[rgba(91,168,245,0.15)] text-[#5BA8F5]" : "text-[var(--text-4)] hover:text-[var(--text-2)]"
-              }`}>
-              {icon} {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div>
-        <div className="flex items-center justify-between mb-1">
-          <span style={{ color: "var(--text-4)" }} className="text-[9px] uppercase">Mask Opacity</span>
-          <span style={{ color: "#5BA8F5" }} className="text-[10px]">{(maskOpacity * 100).toFixed(0)}%</span>
-        </div>
-        <input type="range" min={10} max={100} value={maskOpacity * 100}
-          onChange={(e) => setMaskOpacity(Number(e.target.value) / 100)} />
-      </div>
-
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div className="space-y-2">
-        <button disabled={!isModelLoaded} className="btn-glass flex items-center justify-center gap-2 text-[11px] w-full">
-          <Trash2 size={12} /> Clear Mask
-        </button>
-        <button className="btn-glass flex items-center justify-center gap-2 text-[11px] w-full">
-          <Download size={13} /> Export CSV
-        </button>
-      </div>
-    </>
-  );
-}
-
-// ===================== MANUAL TAB CONTROLS =====================
-
-function ManualControls({
-  calibration: _calibration,
-  setError: _setError,
-  notif: _notif,
-}: {
-  calibration: ScaleCalibrationInfo;
-  setError: (e: string | null) => void;
-  notif: ReturnType<typeof useNotification>;
-}) {
-  const [polygons] = useState<ManualPolygonData[]>([]);
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [magneticSnap, setMagneticSnap] = useState(false);
-  const [sensitivity, setSensitivity] = useState(10);
-  const [rulerMode, setRulerMode] = useState(false);
-  const [selectedPolygon, setSelectedPolygon] = useState<number | null>(null);
-
-  return (
-    <>
-      <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-          Drawing Tools
-        </span>
-        <div className="space-y-2">
-          <button onClick={() => { setIsDrawing(!isDrawing); setRulerMode(false); }}
-            className={`${isDrawing ? "btn-accent" : "btn-glass"} flex items-center justify-center gap-2 text-[11px] w-full`}>
-            <PenTool size={13} />
-            {isDrawing ? "Stop Drawing" : "New Polygon"}
-          </button>
-
-          <div className="flex items-center gap-2 glass-card p-2">
-            <Magnet size={13} style={{ color: magneticSnap ? "#5BA8F5" : "var(--text-4)" }} />
-            <label style={{ color: "var(--text-2)" }} className="text-[11px] flex-1">Magnetic Snap</label>
-            <input type="checkbox" checked={magneticSnap} onChange={(e) => setMagneticSnap(e.target.checked)} className="accent-[#5BA8F5]" />
-          </div>
-
-          {magneticSnap && (
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <span style={{ color: "var(--text-4)" }} className="text-[9px] uppercase">Sensitivity</span>
-                <span style={{ color: "#5BA8F5" }} className="text-[10px]">{sensitivity}</span>
-              </div>
-              <input type="range" min={3} max={25} value={sensitivity}
-                onChange={(e) => setSensitivity(Number(e.target.value))} />
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-          Measurement
-        </span>
-        <button onClick={() => { setRulerMode(!rulerMode); setIsDrawing(false); }}
-          className={`${rulerMode ? "btn-accent" : "btn-glass"} flex items-center justify-center gap-2 text-[11px] w-full`}>
-          <Ruler size={13} />
-          {rulerMode ? "Stop Measuring" : "Measure Distance"}
-        </button>
-      </div>
-
-      <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-      <div>
-        <span style={{ color: "var(--text-4)" }} className="text-[10px] font-semibold tracking-widest uppercase mb-2 block">
-          Manual Areas ({polygons.length})
-        </span>
-        <div className="overflow-auto max-h-32 rounded-xl space-y-1">
-          {polygons.map((p, i) => (
-            <div key={i}
-              className="glass-card p-2 flex items-center gap-2 cursor-pointer transition-all"
-              style={{ border: selectedPolygon === i ? "1px solid rgba(91,168,245,0.3)" : undefined }}
-              onClick={() => setSelectedPolygon(i)}>
-              <span style={{ color: "var(--text-4)" }} className="text-[10px] w-4">{i + 1}</span>
-              <span style={{ color: "var(--text-1)" }} className="text-[11px] flex-1 truncate">{p.name || `Area ${i + 1}`}</span>
-              <span style={{ color: "var(--text-3)" }} className="text-[9px]">{p.calculated_area_with_unit}</span>
-            </div>
-          ))}
-          {polygons.length === 0 && (
-            <p style={{ color: "var(--text-5)" }} className="text-[10px] text-center py-2">No polygons drawn</p>
-          )}
-        </div>
-      </div>
-
-      <div className="mt-auto space-y-2">
-        <button disabled={selectedPolygon === null}
-          className="btn-glass flex items-center justify-center gap-2 text-[11px] w-full">
-          <Trash2 size={12} /> Delete Selected
-        </button>
-        <button className="btn-glass flex items-center justify-center gap-2 text-[11px] w-full">
-          <Download size={13} /> Export CSV
-        </button>
       </div>
     </>
   );

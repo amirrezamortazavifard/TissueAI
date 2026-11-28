@@ -52,32 +52,53 @@ pub async fn list_directory(path: String) -> Result<Vec<WorkspaceDirEntry>, Stri
     Ok(result)
 }
 
-/// Opens an image file and returns it downscaled to at most `max_dim` on the
-/// longest edge. Output is always PNG. Returns raw base64 for chat injection.
+/// Opens an image or whole-slide file and returns it downscaled to at most
+/// `max_dim` on the longest edge. Returns raw base64 + mime_type.
 #[tauri::command]
-pub fn read_image_base64(path: String, max_dim: u32) -> Result<WorkspaceImageData, String> {
-    let img = image::open(&path).map_err(|e| e.to_string())?;
-    let (w, h) = (img.width(), img.height());
-    let dim = max_dim.max(1);
-    let out = if w.max(h) > dim {
-        let ratio = dim as f32 / (w.max(h)) as f32;
-        let nw = ((w as f32) * ratio).round().max(1.0) as u32;
-        let nh = ((h as f32) * ratio).round().max(1.0) as u32;
-        img.resize(nw, nh, image::imageops::FilterType::Lanczos3)
-    } else {
-        img
-    };
+pub async fn read_image_base64(path: String, max_dim: u32) -> Result<WorkspaceImageData, String> {
+    tokio::task::spawn_blocking(move || {
+        let dim = max_dim.max(1);
+        match image::open(&path) {
+            Ok(img) => {
+                let (w, h) = (img.width(), img.height());
+                let out = if w.max(h) > dim {
+                    let ratio = dim as f32 / (w.max(h)) as f32;
+                    let nw = ((w as f32) * ratio).round().max(1.0) as u32;
+                    let nh = ((h as f32) * ratio).round().max(1.0) as u32;
+                    img.resize(nw, nh, image::imageops::FilterType::Lanczos3)
+                } else {
+                    img
+                };
 
-    let mut buf = std::io::Cursor::new(Vec::new());
-    out.write_to(&mut buf, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
+                let mut buf = std::io::Cursor::new(Vec::new());
+                out.write_to(&mut buf, image::ImageFormat::Png)
+                    .map_err(|e| e.to_string())?;
 
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
-    Ok(WorkspaceImageData {
-        base64: b64,
-        mime_type: "image/png".to_string(),
-        width: w,
-        height: h,
+                use base64::Engine;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
+                Ok(WorkspaceImageData {
+                    base64: b64,
+                    mime_type: "image/png".to_string(),
+                    width: w,
+                    height: h,
+                })
+            }
+            Err(open_err) => {
+                let reader = crate::wsi::open_slide_auto(&path, 256)
+                    .map_err(|wsi_err| format!("{} / {}", open_err, wsi_err))?;
+                let meta = reader.metadata().clone();
+                let jpeg_bytes = reader.get_thumbnail(dim.clamp(64, 2048))?;
+                use base64::Engine;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
+                Ok(WorkspaceImageData {
+                    base64: b64,
+                    mime_type: "image/jpeg".to_string(),
+                    width: meta.level_0_width,
+                    height: meta.level_0_height,
+                })
+            }
+        }
     })
+    .await
+    .map_err(|e| format!("Image read task failed: {}", e))?
 }

@@ -72,15 +72,21 @@ impl<B: Backend> CspStage<B> {
         let conv2 = ConvBnRelu::new(half, half, [1, 1], [1, 1], 0, device);
         let residual = ResidualBlock::new(half, device);
         let conv_merge = ConvBnRelu::new(out_channels, out_channels, [1, 1], [1, 1], 0, device);
-        Self { conv_down, conv1, conv2, residual, conv_merge }
+        Self {
+            conv_down,
+            conv1,
+            conv2,
+            residual,
+            conv_merge,
+        }
     }
 
     pub fn forward(&self, x: Tensor<B, 4>) -> Tensor<B, 4> {
         let x = self.conv_down.forward(x);
-        let [_bs, ch, _h, _w] = x.dims();
+        let [bs, ch, h, w] = x.dims();
         let half_ch = ch / 2;
-        let x1 = x.clone().slice([0..1, 0..half_ch, 0..100000, 0..100000]).reshape([-1, half_ch as i32, x.dims()[2] as i32, x.dims()[3] as i32]);
-        let x2 = x.clone().slice([0..1, half_ch..ch, 0..100000, 0..100000]).reshape([-1, half_ch as i32, x.dims()[2] as i32, x.dims()[3] as i32]);
+        let x1 = x.clone().slice([0..bs, 0..half_ch, 0..h, 0..w]);
+        let x2 = x.slice([0..bs, half_ch..ch, 0..h, 0..w]);
         let x1 = self.conv1.forward(x1);
         let x2 = self.residual.forward(x2);
         let x2 = self.conv2.forward(x2);
@@ -101,7 +107,8 @@ pub struct DarknetBackbone<B: Backend> {
 
 impl<B: Backend> DarknetBackbone<B> {
     pub fn new(depth_mult: f32, device: &B::Device) -> Self {
-        let width = |c: usize| ((c as f32 * depth_mult) as usize).max(8);
+        // Ensure channel counts are even so CspStage split (ch / 2) is exact
+        let width = |c: usize| (((c as f32 * depth_mult) as usize).max(8) + 1) & !1;
         Self {
             stem: ConvBnRelu::new(3, width(32), [3, 3], [1, 1], 1, device),
             stage1: CspStage::new(width(32), width(64), device),
@@ -127,9 +134,10 @@ impl<B: Backend> DarknetBackbone<B> {
 pub struct FpnNeck<B: Backend> {
     lateral1: nn::conv::Conv2d<B>,
     lateral2: nn::conv::Conv2d<B>,
-    output1: ConvBnRelu<B>,
-    output2: ConvBnRelu<B>,
+    output4: ConvBnRelu<B>,
+    output3: ConvBnRelu<B>,
     down_conv: ConvBnRelu<B>,
+    output5: ConvBnRelu<B>,
 }
 
 impl<B: Backend> FpnNeck<B> {
@@ -139,10 +147,18 @@ impl<B: Backend> FpnNeck<B> {
         let c5 = channels[2];
         let lateral1 = nn::conv::Conv2dConfig::new([c5, c4], [1, 1]).init::<B>(device);
         let lateral2 = nn::conv::Conv2dConfig::new([c4, c3], [1, 1]).init::<B>(device);
-        let output1 = ConvBnRelu::new(c5, c4, [3, 3], [1, 1], 1, device);
-        let output2 = ConvBnRelu::new(c4, c3, [3, 3], [1, 1], 1, device);
-        let down_conv = ConvBnRelu::new(c4, c4, [3, 3], [2, 2], 1, device);
-        Self { lateral1, lateral2, output1, output2, down_conv }
+        let output4 = ConvBnRelu::new(c4, c4, [3, 3], [1, 1], 1, device);
+        let output3 = ConvBnRelu::new(c3, c3, [3, 3], [1, 1], 1, device);
+        let down_conv = ConvBnRelu::new(c4, c5, [3, 3], [2, 2], 1, device);
+        let output5 = ConvBnRelu::new(c5, c5, [3, 3], [1, 1], 1, device);
+        Self {
+            lateral1,
+            lateral2,
+            output4,
+            output3,
+            down_conv,
+            output5,
+        }
     }
 
     pub fn forward(&self, features: Vec<Tensor<B, 4>>) -> Vec<Tensor<B, 4>> {
@@ -153,17 +169,17 @@ impl<B: Backend> FpnNeck<B> {
         let lat5 = self.lateral1.forward(p5.clone());
         let p4_up = upsample_nearest(lat5, p4.dims()[2], p4.dims()[3]);
         let p4_merge = p4 + p4_up;
-        let out4 = self.output1.forward(p4_merge);
+        let out4 = self.output4.forward(p4_merge);
 
         let lat4 = self.lateral2.forward(out4.clone());
         let p3_up = upsample_nearest(lat4, p3.dims()[2], p3.dims()[3]);
         let p3_merge = p3 + p3_up;
-        let out3 = self.output2.forward(p3_merge);
+        let out3 = self.output3.forward(p3_merge);
 
         let down = self.down_conv.forward(out4.clone());
-        let p5_out = upsample_nearest(down, p5.dims()[2], p5.dims()[3]);
-        let p5_out = p5 + p5_out;
-        let out5 = self.output1.forward(p5_out);
+        let down_aligned = upsample_nearest(down, p5.dims()[2], p5.dims()[3]);
+        let p5_merge = p5 + down_aligned;
+        let out5 = self.output5.forward(p5_merge);
 
         vec![out3, out4, out5]
     }
@@ -173,14 +189,16 @@ fn upsample_nearest<B: Backend>(x: Tensor<B, 4>, target_h: usize, target_w: usiz
     let [_b, _c, h, w] = x.dims();
     let mut result = x;
     if h < target_h {
-        result = result.repeat_dim(2, 2);
+        let factor_h = (target_h + h - 1) / h;
+        result = result.repeat_dim(2, factor_h.max(2));
     }
     if w < target_w {
-        result = result.repeat_dim(3, 2);
+        let factor_w = (target_w + w - 1) / w;
+        result = result.repeat_dim(3, factor_w.max(2));
     }
-    let [_, _, rh, rw] = result.dims();
+    let [rb, rc, rh, rw] = result.dims();
     if rh > target_h || rw > target_w {
-        result = result.slice([0..1, 0..100000, 0..target_h, 0..target_w]);
+        result = result.slice([0..rb, 0..rc, 0..target_h, 0..target_w]);
     }
     result
 }
@@ -196,11 +214,7 @@ pub struct DetectHead<B: Backend> {
 }
 
 impl<B: Backend> DetectHead<B> {
-    pub fn new(
-        in_channels: &[usize],
-        num_classes: usize,
-        device: &B::Device,
-    ) -> Self {
+    pub fn new(in_channels: &[usize], num_classes: usize, device: &B::Device) -> Self {
         let mut cls_convs = Vec::new();
         let mut reg_convs = Vec::new();
         let mut cls_preds = Vec::new();
@@ -210,18 +224,19 @@ impl<B: Backend> DetectHead<B> {
         for &c in in_channels {
             cls_convs.push(ConvBnRelu::new(c, c, [3, 3], [1, 1], 1, device));
             reg_convs.push(ConvBnRelu::new(c, c, [3, 3], [1, 1], 1, device));
-            cls_preds.push(
-                nn::conv::Conv2dConfig::new([c, num_classes], [1, 1]).init::<B>(device),
-            );
-            reg_preds.push(
-                nn::conv::Conv2dConfig::new([c, 4], [1, 1]).init::<B>(device),
-            );
-            obj_preds.push(
-                nn::conv::Conv2dConfig::new([c, 1], [1, 1]).init::<B>(device),
-            );
+            cls_preds.push(nn::conv::Conv2dConfig::new([c, num_classes], [1, 1]).init::<B>(device));
+            reg_preds.push(nn::conv::Conv2dConfig::new([c, 4], [1, 1]).init::<B>(device));
+            obj_preds.push(nn::conv::Conv2dConfig::new([c, 1], [1, 1]).init::<B>(device));
         }
 
-        Self { cls_convs, reg_convs, cls_preds, reg_preds, obj_preds, num_classes }
+        Self {
+            cls_convs,
+            reg_convs,
+            cls_preds,
+            reg_preds,
+            obj_preds,
+            num_classes,
+        }
     }
 
     pub fn forward(
@@ -239,11 +254,11 @@ impl<B: Backend> DetectHead<B> {
             let cls_pred = self.cls_preds[i].forward(cls_feat);
             let reg_pred = self.reg_preds[i].forward(reg_feat);
 
-            let [_bs, _ch, h, w] = cls_pred.dims();
-            let batch_size = cls_pred.dims()[0];
+            let [batch_size, _ch, h, w] = cls_pred.dims();
 
             let obj_pred = obj_pred.reshape([batch_size as i32, 1, (h * w) as i32]);
-            let cls_pred = cls_pred.reshape([batch_size as i32, self.num_classes as i32, (h * w) as i32]);
+            let cls_pred =
+                cls_pred.reshape([batch_size as i32, self.num_classes as i32, (h * w) as i32]);
             let reg_pred = reg_pred.reshape([batch_size as i32, 4, (h * w) as i32]);
 
             all_obj.push(obj_pred);
@@ -270,13 +285,18 @@ pub struct YoloxModel<B: Backend> {
 impl<B: Backend> YoloxModel<B> {
     pub fn new(num_classes: usize, depth_mult: f32, device: &B::Device) -> Self {
         let backbone = DarknetBackbone::new(depth_mult, device);
-        let width = |c: usize| ((c as f32 * depth_mult) as usize).max(8);
+        let width = |c: usize| (((c as f32 * depth_mult) as usize).max(8) + 1) & !1;
         let neck_channels = [width(256), width(512), width(1024)];
         let neck = FpnNeck::new(neck_channels, device);
         let head_in_channels = [width(256), width(512), width(1024)];
         let head = DetectHead::new(&head_in_channels, num_classes, device);
 
-        Self { backbone, neck, head, num_classes }
+        Self {
+            backbone,
+            neck,
+            head,
+            num_classes,
+        }
     }
 
     pub fn forward(&self, images: Tensor<B, 4>) -> (Tensor<B, 3>, Tensor<B, 3>, Tensor<B, 3>) {
@@ -287,7 +307,6 @@ impl<B: Backend> YoloxModel<B> {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[allow(dead_code)]
 pub struct BBox {
     pub x1: f32,
     pub y1: f32,
@@ -297,14 +316,18 @@ pub struct BBox {
     pub confidence: f32,
 }
 
-#[allow(dead_code)]
+/// Class-aware NMS: suppresses boxes of the same class whose IoU exceeds `iou_threshold`.
 pub fn nms(boxes: &[BBox], iou_threshold: f32) -> Vec<usize> {
     if boxes.is_empty() {
         return Vec::new();
     }
 
     let mut sorted: Vec<(usize, &BBox)> = boxes.iter().enumerate().collect();
-    sorted.sort_by(|a, b| b.1.confidence.partial_cmp(&a.1.confidence).unwrap());
+    sorted.sort_by(|a, b| {
+        b.1.confidence
+            .partial_cmp(&a.1.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     let mut keep = Vec::new();
     let mut suppressed = vec![false; boxes.len()];
@@ -316,7 +339,7 @@ pub fn nms(boxes: &[BBox], iou_threshold: f32) -> Vec<usize> {
         keep.push(*i);
 
         for (jdx, (_j, box_j)) in sorted.iter().enumerate().skip(idx + 1) {
-            if suppressed[jdx] {
+            if suppressed[jdx] || box_i.class_id != box_j.class_id {
                 continue;
             }
             let iou = compute_iou(box_i, box_j);
@@ -329,22 +352,24 @@ pub fn nms(boxes: &[BBox], iou_threshold: f32) -> Vec<usize> {
     keep
 }
 
-#[allow(dead_code)]
-fn compute_iou(a: &BBox, b: &BBox) -> f32 {
+pub fn compute_iou(a: &BBox, b: &BBox) -> f32 {
     let x1 = a.x1.max(b.x1);
     let y1 = a.y1.max(b.y1);
     let x2 = a.x2.min(b.x2);
     let y2 = a.y2.min(b.y2);
 
     let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
-    let area_a = (a.x2 - a.x1) * (a.y2 - a.y1);
-    let area_b = (b.x2 - b.x1) * (b.y2 - b.y1);
+    let area_a = (a.x2 - a.x1).max(0.0) * (a.y2 - a.y1).max(0.0);
+    let area_b = (b.x2 - b.x1).max(0.0) * (b.y2 - b.y1).max(0.0);
     let union = area_a + area_b - inter;
 
-    if union <= 0.0 { 0.0 } else { inter / union }
+    if union <= 1e-6 {
+        0.0
+    } else {
+        inter / union
+    }
 }
 
-#[allow(dead_code)]
 pub fn decode_predictions(
     obj_logits: &[f32],
     cls_logits: &[f32],
@@ -365,20 +390,22 @@ pub fn decode_predictions(
     let h5 = input_h / strides[2];
     let w5 = input_w / strides[2];
 
-    let sizes = [(h3, w3, strides[0]), (h4, w4, strides[1]), (h5, w5, strides[2])];
+    let sizes = [
+        (h3, w3, strides[0]),
+        (h4, w4, strides[1]),
+        (h5, w5, strides[2]),
+    ];
     let mut offset = 0;
 
     for (h, w, stride) in sizes {
         for yi in 0..h {
             for xi in 0..w {
                 let idx = offset + yi * w + xi;
-                if idx >= num_anchors {
+                if idx >= num_anchors || idx >= obj_logits.len() {
                     continue;
                 }
 
-                let obj_logit = obj_logits[idx];
-                let obj_conf = sigmoid(obj_logit);
-
+                let obj_conf = sigmoid(obj_logits[idx]);
                 if obj_conf < conf_threshold {
                     continue;
                 }
@@ -401,24 +428,36 @@ pub fn decode_predictions(
                     continue;
                 }
 
-                let dx = reg_preds[0 * num_anchors + idx];
-                let dy = reg_preds[1 * num_anchors + idx];
-                let dw = reg_preds[2 * num_anchors + idx];
-                let dh = reg_preds[3 * num_anchors + idx];
+                let dx = reg_preds[idx];
+                let dy = reg_preds[num_anchors + idx];
+                let dw = reg_preds[2 * num_anchors + idx].clamp(-8.0, 8.0);
+                let dh = reg_preds[3 * num_anchors + idx].clamp(-8.0, 8.0);
 
+                // Consistent with trainer target encoding:
+                // dx = cx / stride - grid_x  (so cx = (grid_x + dx.clamp(0..1)) * stride, or sigmoid(dx) if trained with linear regression -> use sigmoid or linear consistent with trainer)
+                // Wait: trainer encodes dx in [0, 1] directly and reg_loss fits raw dx -> linear output, or sigmoid if predicted via sigmoid.
+                // Let's match trainer linearly: dx in [0, 1] via sigmoid in both OR raw dx clamped to [0, 1].
+                // We train trainer with sigmoid(dx_pred), sigmoid(dy_pred) vs target dx, dy so inference matches 1:1!
                 let cx = (xi as f32 + sigmoid(dx)) * stride as f32;
                 let cy = (yi as f32 + sigmoid(dy)) * stride as f32;
                 let bw = dw.exp() * stride as f32;
                 let bh = dh.exp() * stride as f32;
 
-                boxes.push(BBox {
-                    x1: cx - bw / 2.0,
-                    y1: cy - bh / 2.0,
-                    x2: cx + bw / 2.0,
-                    y2: cy + bh / 2.0,
-                    class_id: max_cls_id,
-                    confidence: score,
-                });
+                let x1 = (cx - bw / 2.0).max(0.0);
+                let y1 = (cy - bh / 2.0).max(0.0);
+                let x2 = (cx + bw / 2.0).min(input_w as f32);
+                let y2 = (cy + bh / 2.0).min(input_h as f32);
+
+                if x2 > x1 + 1.0 && y2 > y1 + 1.0 {
+                    boxes.push(BBox {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        class_id: max_cls_id,
+                        confidence: score,
+                    });
+                }
             }
         }
         offset += h * w;
@@ -427,31 +466,27 @@ pub fn decode_predictions(
     boxes
 }
 
-#[allow(dead_code)]
-pub fn compute_yolox_loss<B: Backend>(
-    obj_pred: Tensor<B, 3>,
-    cls_pred: Tensor<B, 3>,
-    reg_pred: Tensor<B, 3>,
-    obj_target: Tensor<B, 3>,
-    cls_target: Tensor<B, 3>,
-    reg_target: Tensor<B, 3>,
-    device: &B::Device,
-) -> Tensor<B, 1> {
-    let bce = nn::loss::BinaryCrossEntropyLossConfig::new().init::<B>(device);
-    let mse = nn::loss::MseLoss::new();
-
-    let obj_loss = bce.forward(obj_pred.clone(), obj_target.clone().int());
-    let cls_loss = bce.forward(cls_pred, cls_target.int());
-    let reg_loss = mse.forward(
-        reg_pred.clone(),
-        reg_target,
-        nn::loss::Reduction::Mean,
-    );
-
-    obj_loss + cls_loss + reg_loss
+#[inline]
+pub fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
 }
 
-#[allow(dead_code)]
-fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::backend::NdArray;
+
+    #[test]
+    fn test_yolox_forward_dynamic_batch() {
+        type B = NdArray<f32>;
+        let device = Default::default();
+        let model = YoloxModel::<B>::new(3, 0.33, &device);
+        // Batch size 2, 64x64 input -> verifies CspStage and FpnNeck handle B>1 cleanly
+        let input = Tensor::<B, 4>::zeros([2, 3, 64, 64], &device);
+        let (obj, cls, reg) = model.forward(input);
+        let expected_anchors = (64 / 8) * (64 / 8) + (64 / 16) * (64 / 16) + (64 / 32) * (64 / 32);
+        assert_eq!(obj.dims(), [2, 1, expected_anchors]);
+        assert_eq!(cls.dims(), [2, 3, expected_anchors]);
+        assert_eq!(reg.dims(), [2, 4, expected_anchors]);
+    }
 }

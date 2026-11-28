@@ -19,6 +19,7 @@ pub mod registration;
 pub mod spatial_analysis;
 pub mod skeleton;
 pub mod workflow;
+pub mod settings;
 
 
 

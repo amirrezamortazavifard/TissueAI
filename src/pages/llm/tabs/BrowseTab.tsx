@@ -21,8 +21,9 @@ import type {
   HfFile,
   KnownOwner,
   DownloadProgress,
+  SystemInfo,
 } from "../types";
-import { formatSize } from "../format";
+import { formatSize, estimateModelFit, FIT_BADGE_META } from "../format";
 
 function QuantBadge({ quant }: { quant: string }) {
   return (
@@ -40,6 +41,7 @@ interface BrowseTabProps {
   favorites: string[];
   owners: KnownOwner[];
   preferredOwners: string[];
+  systemInfo?: SystemInfo | null;
   onStartDownload: (repoId: string, file: HfFile) => void;
   onResumeDownload: (filename: string) => void;
   onAbortDownload: (filename: string) => void;
@@ -52,6 +54,7 @@ export default function BrowseTab({
   favorites: _favorites,
   owners,
   preferredOwners: _preferredOwners,
+  systemInfo,
   onStartDownload,
   onResumeDownload,
   onAbortDownload,
@@ -289,8 +292,22 @@ export default function BrowseTab({
             <span className="text-xs font-mono truncate block" style={{ color: "var(--text-2)" }}>
               {f.filename}
             </span>
-            <div className="flex items-center gap-1.5 mt-0.5">
+            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
               {f.quant && <QuantBadge quant={f.quant} />}
+              {(() => {
+                const fit = estimateModelFit(f.size_bytes, systemInfo);
+                if (fit === "unknown") return null;
+                const meta = FIT_BADGE_META[fit];
+                return (
+                  <span
+                    className="text-[10px] font-medium px-1.5 py-0.5 rounded"
+                    style={{ background: meta.bg, color: meta.color }}
+                    title={meta.title}
+                  >
+                    {meta.label}
+                  </span>
+                );
+              })()}
               {f.is_split && (
                 <span className="text-[10px] font-medium px-1.5 py-0.5 rounded" style={{ background: "var(--bg-2)", color: "var(--text-4)" }}>
                   {f.split_parts.length} parts
@@ -427,6 +444,20 @@ export default function BrowseTab({
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-semibold" style={{ color: "var(--text-1)" }}>{m.name}</span>
                         <QuantBadge quant={m.quant} />
+                        {(() => {
+                          const fit = estimateModelFit(m.estimated_size_mb * 1024 * 1024, systemInfo);
+                          if (fit === "unknown") return null;
+                          const meta = FIT_BADGE_META[fit];
+                          return (
+                            <span
+                              className="text-[10px] font-medium px-1.5 py-0.5 rounded"
+                              style={{ background: meta.bg, color: meta.color }}
+                              title={meta.title}
+                            >
+                              {meta.label}
+                            </span>
+                          );
+                        })()}
                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded" style={{ background: "var(--bg-2)", color: "var(--text-4)" }}>{m.params_b}B params</span>
                         {m.context != null && (
                           <span className="text-[10px] font-medium px-1.5 py-0.5 rounded" style={{ background: "var(--bg-2)", color: "var(--text-4)" }}>ctx {(m.context / 1024).toFixed(0)}K</span>

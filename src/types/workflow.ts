@@ -22,5 +22,12 @@ export interface PathologyReportInput {
   mean_nuclear_area_um2: number;
   mean_circularity: number;
   positive_fraction: number;
+  area_std_um2?: number;
+  median_area_um2?: number;
+  object_density_per_mm2?: number;
+  skeleton_branches?: number;
+  skeleton_total_length_um?: number;
+  skeleton_junctions?: number;
+  mean_tortuosity?: number;
+  notes?: string;
 }
-

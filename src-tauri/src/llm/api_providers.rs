@@ -48,7 +48,9 @@ pub struct ApiProviderConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiChatMessage {
     pub role: String,
-    pub content: String,
+    /// Accepts either a plain string or an OpenAI-compatible multimodal content
+    /// part array (text + `image_url`).
+    pub content: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,5 +344,26 @@ pub async fn test_api_provider(
             let latency = start.elapsed().as_millis() as u64;
             ApiTestResult { success: false, model: None, latency_ms: latency, error: Some(e) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_chat_message_accepts_text_and_multimodal_arrays() {
+        let text_msg: ApiChatMessage = serde_json::from_str(
+            r#"{"role":"user","content":"Hello slide"}"#,
+        )
+        .unwrap();
+        assert_eq!(text_msg.content.as_str(), Some("Hello slide"));
+
+        let multi_msg: ApiChatMessage = serde_json::from_str(
+            r#"{"role":"user","content":[{"type":"text","text":"Check"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}"#,
+        )
+        .unwrap();
+        assert!(multi_msg.content.is_array());
+        assert_eq!(multi_msg.content.as_array().unwrap().len(), 2);
     }
 }

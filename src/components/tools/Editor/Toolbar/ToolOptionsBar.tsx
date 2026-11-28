@@ -1,3 +1,4 @@
+import { Maximize2, PanelRightOpen, PanelRightClose } from "lucide-react";
 import { Tool, BrushType, MeasureUnit, StainPreset } from "../Utils/types";
 
 interface ToolOptionsBarProps {
@@ -41,6 +42,10 @@ interface ToolOptionsBarProps {
   onStainPresetChange: (p: StainPreset) => void;
 
   systemFonts: string[];
+  imageLoaded?: boolean;
+  onZoomFit?: () => void;
+  showRightPanel?: boolean;
+  onToggleRightPanel?: () => void;
 }
 
 const BRUSH_TYPES: { value: BrushType; label: string }[] = [
@@ -284,6 +289,30 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
       {!showThickness && !showBrushType && !showBrushAdvanced && !showFillStroke && !showText && !showTolerance && !showRoundedRadius && !showMeasure && !showStain && (
         <span className="text-[#8998AE]/40 text-xs italic">No advanced options for this tool</span>
       )}
+
+      <div className="flex-1" />
+
+      <div className="flex items-center gap-1.5 flex-shrink-0">
+        {props.imageLoaded && props.onZoomFit && (
+          <button
+            onClick={props.onZoomFit}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-[#32D5E8]/15 border border-white/[0.08] hover:border-[#32D5E8]/40 text-[11px] font-medium text-[#E8EEF8] hover:text-[#32D5E8] transition-all cursor-pointer"
+            title="Center & Fit Image on Screen (Ctrl+0)"
+          >
+            <Maximize2 size={12} /> Fit View
+          </button>
+        )}
+        {props.onToggleRightPanel && (
+          <button
+            onClick={props.onToggleRightPanel}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[11px] font-medium text-[#8998AE] hover:text-[#E8EEF8] transition-all cursor-pointer"
+            title={props.showRightPanel ? "Hide Inspector Panel" : "Show Inspector Panel"}
+          >
+            {props.showRightPanel ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
+            <span>{props.showRightPanel ? "Hide Panel" : "Inspector"}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }

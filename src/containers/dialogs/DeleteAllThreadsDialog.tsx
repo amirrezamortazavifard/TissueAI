@@ -46,7 +46,7 @@ export function DeleteAllThreadsDialog({
       description: t('common:toast.deleteAllThreads.description'),
     })
     setTimeout(() => {
-      navigate('/llm/chat')
+      navigate('/agent-workspace')
     }, 0)
   }
 

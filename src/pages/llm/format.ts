@@ -65,3 +65,48 @@ export function mbToGb(mb: number): string {
   if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
   return `${mb} MB`;
 }
+
+export type HardwareFit = "gpu" | "partial" | "heavy" | "unknown";
+
+export const FIT_BADGE_META: Record<
+  Exclude<HardwareFit, "unknown">,
+  { label: string; bg: string; color: string; title: string }
+> = {
+  gpu: {
+    label: "Fits GPU",
+    bg: "rgba(34, 197, 94, 0.14)",
+    color: "#4ade80",
+    title: "Model fits inside GPU VRAM with KV cache headroom",
+  },
+  partial: {
+    label: "Partial Offload",
+    bg: "rgba(245, 158, 11, 0.14)",
+    color: "#fbbf24",
+    title: "Exceeds GPU VRAM — will partially offload layers to system RAM",
+  },
+  heavy: {
+    label: "Too Heavy",
+    bg: "rgba(239, 68, 68, 0.14)",
+    color: "#f87171",
+    title: "May exceed available GPU VRAM + system RAM",
+  },
+};
+
+/**
+ * Estimates whether a GGUF file of `sizeBytes` fits into GPU VRAM or System RAM.
+ * Reserves ~15% headroom for KV cache and runtime buffers.
+ */
+export function estimateModelFit(
+  sizeBytes: number,
+  system: { gpus: { vram_mb: number }[]; available_ram_mb: number } | null | undefined
+): HardwareFit {
+  if (!system || sizeBytes <= 0) return "unknown";
+  const modelMb = sizeBytes / (1024 * 1024);
+  const vramMb = system.gpus.reduce((sum, g) => sum + (g.vram_mb || 0), 0);
+  const usableRamMb = system.available_ram_mb || 0;
+  const neededMb = modelMb * 1.15;
+
+  if (vramMb > 0 && neededMb <= vramMb) return "gpu";
+  if (neededMb <= vramMb + usableRamMb) return "partial";
+  return "heavy";
+}

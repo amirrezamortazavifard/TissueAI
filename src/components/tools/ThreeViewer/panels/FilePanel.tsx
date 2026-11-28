@@ -1,28 +1,36 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { Save, Upload, Trash2, Download } from "lucide-react";
-import { useSceneStore, SceneObject } from "@/stores/sceneStore";
+import * as THREE from "three";
+import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
+import { Save, Upload, Trash2, Download, Camera, FileBox, AlertCircle } from "lucide-react";
+import { useSceneStore, SceneObject, BiologicalModelType } from "@/stores/sceneStore";
+import { createBiologicalModel } from "../BiologicalModels";
 
 export default function FilePanel() {
   const objects = useSceneStore((s) => s.objects);
   const loadScene = useSceneStore((s) => s.loadScene);
   const clearScene = useSceneStore((s) => s.clearScene);
   const addObject = useSceneStore((s) => s.addObject);
+  const requestFocusSelected = useSceneStore((s) => s.requestFocusSelected);
+
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [exportingGlb, setExportingGlb] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const handleSave = async () => {
     setSaving(true);
+    setNotice(null);
     try {
       const path = await save({
         filters: [{ name: "TissueAI 3D Scene", extensions: ["tissue3d"] }],
-        defaultPath: "scene.tissue3d",
+        defaultPath: "tissue-scene.tissue3d",
       });
       if (!path) return;
 
       const sceneData = {
-        version: 1,
+        version: 2,
         objects: objects.map((o) => ({
           name: o.name,
           modelType: o.modelType,
@@ -33,6 +41,8 @@ export default function FilePanel() {
           color: o.color,
           visible: o.visible,
           wireframe: o.wireframe,
+          opacity: o.opacity,
+          materialStyle: o.materialStyle,
         })),
       };
 
@@ -40,8 +50,9 @@ export default function FilePanel() {
         path,
         sceneJson: JSON.stringify(sceneData, null, 2),
       });
+      setNotice("Scene saved to .tissue3d.");
     } catch (err) {
-      console.error("Failed to save scene:", err);
+      setNotice(`Save failed: ${String(err)}`);
     } finally {
       setSaving(false);
     }
@@ -49,6 +60,7 @@ export default function FilePanel() {
 
   const handleLoad = async () => {
     setLoading(true);
+    setNotice(null);
     try {
       const selected = await open({
         multiple: false,
@@ -69,28 +81,33 @@ export default function FilePanel() {
             position: (o.position as [number, number, number]) || [0, 0, 0],
             rotation: (o.rotation as [number, number, number]) || [0, 0, 0],
             scale: (o.scale as [number, number, number]) || [1, 1, 1],
-            color: (o.color as string) || "#E57373",
+            color: (o.color as string) || "#32D5E8",
             visible: (o.visible as boolean) !== false,
             wireframe: (o.wireframe as boolean) || false,
+            opacity: typeof o.opacity === "number" ? o.opacity : 0.92,
+            materialStyle: (o.materialStyle as SceneObject["materialStyle"]) || "standard",
           })
         );
         loadScene(restoredObjects);
+        requestFocusSelected();
+        setNotice(`Loaded ${restoredObjects.length} object(s).`);
       }
     } catch (err) {
-      console.error("Failed to load scene:", err);
+      setNotice(`Load failed: ${String(err)}`);
     } finally {
       setLoading(false);
     }
   };
 
   const handleImportModel = async () => {
+    setNotice(null);
     try {
       const selected = await open({
         multiple: true,
         filters: [
           {
             name: "3D Models",
-            extensions: ["obj", "stl", "gltf", "glb", "fbx", "ply"],
+            extensions: ["glb", "gltf", "obj", "stl", "ply"],
           },
         ],
       });
@@ -98,25 +115,72 @@ export default function FilePanel() {
 
       const paths = Array.isArray(selected) ? selected : [selected];
       for (const path of paths) {
-        const name = path.split(/[/\\]/).pop()?.split(".")[0] || "Model";
+        const name = path.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, "") || "Model";
         addObject({
           name,
           modelType: "custom",
           modelPath: path,
-          position: [
-            (Math.random() - 0.5) * 30,
-            (Math.random() - 0.5) * 30,
-            (Math.random() - 0.5) * 30,
-          ],
+          position: [0, 0, 0],
           rotation: [0, 0, 0],
           scale: [1, 1, 1],
-          color: "#64B5F6",
+          color: "#32D5E8",
           visible: true,
           wireframe: false,
+          opacity: 0.95,
+          materialStyle: "standard",
         });
       }
+      requestFocusSelected();
+      setNotice(`Imported ${paths.length} external 3D asset(s).`);
     } catch (err) {
-      console.error("Failed to import model:", err);
+      setNotice(`Import failed: ${String(err)}`);
+    }
+  };
+
+  const handleExportGlb = async () => {
+    if (objects.length === 0) return;
+    setExportingGlb(true);
+    setNotice(null);
+    try {
+      const root = new THREE.Group();
+      for (const obj of objects) {
+        if (!obj.visible || obj.modelType === "custom") continue;
+        const asset = createBiologicalModel(obj.modelType as BiologicalModelType, obj.id);
+        const node = new THREE.Group();
+        node.name = obj.name;
+        node.position.set(...obj.position);
+        node.rotation.set(...obj.rotation);
+        node.scale.set(...obj.scale);
+        const mat = new THREE.MeshStandardMaterial({ color: obj.color });
+
+        if (asset instanceof THREE.Group) {
+          asset.children.forEach((ch) => {
+            const m = ch as THREE.Mesh;
+            const cloneMesh = new THREE.Mesh(m.geometry, mat);
+            cloneMesh.position.copy(m.position);
+            cloneMesh.rotation.copy(m.rotation);
+            node.add(cloneMesh);
+          });
+        } else {
+          node.add(new THREE.Mesh(asset, mat));
+        }
+        root.add(node);
+      }
+
+      const exporter = new GLTFExporter();
+      const buffer = await exporter.parseAsync(root, { binary: true });
+      const blob = new Blob([buffer as ArrayBuffer], { type: "model/gltf-binary" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "tissueai-cellular-scene.glb";
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice("Exported procedural scene to .glb");
+    } catch (err) {
+      setNotice(`GLB export failed: ${String(err)}`);
+    } finally {
+      setExportingGlb(false);
     }
   };
 
@@ -124,53 +188,83 @@ export default function FilePanel() {
     const canvas = document.querySelector("canvas");
     if (!canvas) return;
     const link = document.createElement("a");
-    link.download = "tissueai-3d-screenshot.png";
+    link.download = `tissueai-3d-${Date.now()}.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
+    setNotice("PNG screenshot saved.");
   };
 
   return (
     <div className="space-y-4">
-      <div className="section-label">File Management</div>
+      <div className="section-label">Scene & Asset I/O</div>
 
       <div className="space-y-2">
-        <button onClick={handleSave} disabled={saving} className="btn-primary w-full">
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving || objects.length === 0}
+          className="w-full py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-opacity hover:opacity-90 disabled:opacity-40"
+          style={{
+            background: "var(--primary)",
+            color: "var(--primary-foreground, #080D18)",
+          }}
+        >
           <Save size={14} />
-          {saving ? "Saving..." : "Save Scene"}
+          {saving ? "Saving..." : "Save Scene (.tissue3d)"}
         </button>
 
-        <button onClick={handleLoad} disabled={loading} className="btn-glass w-full">
+        <button type="button" onClick={handleLoad} disabled={loading} className="btn-glass w-full !text-xs">
           <Upload size={14} />
-          {loading ? "Loading..." : "Load Scene"}
+          {loading ? "Loading..." : "Load Scene (.tissue3d)"}
         </button>
 
-        <button onClick={handleImportModel} className="btn-glass w-full">
+        <button type="button" onClick={handleImportModel} className="btn-glass w-full !text-xs">
           <Download size={14} />
-          Import 3D Model
-        </button>
-
-        <button onClick={handleExportScreenshot} className="btn-glass w-full">
-          <Save size={14} />
-          Screenshot (PNG)
+          Import 3D Model (.glb / .obj / .stl)
         </button>
 
         <button
+          type="button"
+          onClick={handleExportGlb}
+          disabled={exportingGlb || objects.length === 0}
+          className="btn-glass w-full !text-xs disabled:opacity-40"
+        >
+          <FileBox size={14} />
+          {exportingGlb ? "Exporting GLB..." : "Export Scene (.glb)"}
+        </button>
+
+        <button type="button" onClick={handleExportScreenshot} className="btn-glass w-full !text-xs">
+          <Camera size={14} />
+          Capture Viewport (PNG)
+        </button>
+
+        <button
+          type="button"
           onClick={() => {
             if (objects.length === 0) return;
             clearScene();
+            setNotice("Scene cleared (Ctrl+Z to undo).");
           }}
-          className="btn-danger w-full"
+          disabled={objects.length === 0}
+          className="btn-danger w-full !text-xs disabled:opacity-40"
         >
           <Trash2 size={14} />
           Clear Scene
         </button>
       </div>
 
-      <div className="pt-3 border-t border-white/5">
-        <div className="section-label mb-2">Supported Formats</div>
-        <div className="text-xs text-white/30 space-y-1">
-          <p>OBJ, STL, glTF, GLB, FBX, PLY</p>
-          <p>Scene files: .tissue3d</p>
+      {notice && (
+        <div className="p-2.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-[11px] text-[#A5F3FC] flex items-start gap-1.5">
+          <AlertCircle size={12} className="shrink-0 mt-0.5" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      <div className="pt-3 border-t border-white/[0.06]">
+        <div className="section-label mb-1.5">Supported Asset Formats</div>
+        <div className="text-[11px] text-[#8998AE] space-y-1">
+          <p>Import: <span className="font-mono text-[#E8EEF8]">GLB, GLTF, OBJ, STL, PLY</span></p>
+          <p>Export: <span className="font-mono text-[#E8EEF8]">.tissue3d, .glb, PNG</span></p>
         </div>
       </div>
     </div>

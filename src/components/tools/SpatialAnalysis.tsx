@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, useRef, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Compass,
   GitFork,
@@ -9,19 +9,33 @@ import {
   AlertCircle,
   Layers,
   BarChart3,
+  Trash2,
+  Wand2,
+  Download,
+  Crosshair,
+  SlidersHorizontal,
+  Eye,
+  RotateCcw,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import {
-  ColocalizationResult,
-  DirectionalityResult,
+  ColocFullResponse,
+  DirectionalityFullResponse,
+  SpatialImageInfo,
 } from "../../types/spatial-analysis";
 import {
-  AffineTransform,
   LandmarkPair,
-  RegistrationMetrics,
+  RegistrationFullResponse,
 } from "../../types/registration";
 
 type ActiveTab = "colocalization" | "directionality" | "registration";
+type ColocMode = "dual" | "single";
+type ChannelKey = "luma" | "r" | "g" | "b";
+type RegModel = "affine" | "similarity" | "rigid";
+type RegCompareView = "side" | "blend" | "checkerboard" | "difference" | "anaglyph";
+
+const IMAGE_EXTS = ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"];
+const basename = (p: string | null) => (p ? p.split(/[/\\]/).pop() || p : "");
 
 export default function SpatialAnalysis() {
   const notif = useNotification();
@@ -29,255 +43,270 @@ export default function SpatialAnalysis() {
   const [error, setError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
 
-  // Tab 1: Colocalization State
+  // ================= TAB 1: COLOCALIZATION =================
+  const [colocMode, setColocMode] = useState<ColocMode>("dual");
   const [ch1Path, setCh1Path] = useState<string | null>(null);
   const [ch2Path, setCh2Path] = useState<string | null>(null);
-  const [ch1Preview, setCh1Preview] = useState<string | null>(null);
-  const [ch2Preview, setCh2Preview] = useState<string | null>(null);
-  const [colocResult, setColocResult] = useState<ColocalizationResult | null>(null);
-  const [pdmHeatmapUrl, setPdmHeatmapUrl] = useState<string | null>(null);
+  const [singleColocPath, setSingleColocPath] = useState<string | null>(null);
+  const [ch1Info, setCh1Info] = useState<SpatialImageInfo | null>(null);
+  const [ch2Info, setCh2Info] = useState<SpatialImageInfo | null>(null);
+  const [singleInfo, setSingleInfo] = useState<SpatialImageInfo | null>(null);
+  const [ch1Channel, setCh1Channel] = useState<ChannelKey>("r");
+  const [ch2Channel, setCh2Channel] = useState<ChannelKey>("g");
+  const [useAutoCostes, setUseAutoCostes] = useState(true);
+  const [manualT1, setManualT1] = useState(40);
+  const [manualT2, setManualT2] = useState(40);
+  const [colocResp, setColocResp] = useState<ColocFullResponse | null>(null);
+  const [colocView, setColocView] = useState<"panels" | "overlay" | "cyto">("panels");
 
-  // Tab 2: Directionality State
-  const [dirImagePath, setDirImagePath] = useState<string | null>(null);
-  const [dirImagePreview, setDirImagePreview] = useState<string | null>(null);
+  // ================= TAB 2: DIRECTIONALITY =================
+  const [dirPath, setDirPath] = useState<string | null>(null);
+  const [dirInfo, setDirInfo] = useState<SpatialImageInfo | null>(null);
   const [numBins, setNumBins] = useState(36);
-  const [dirResult, setDirResult] = useState<DirectionalityResult | null>(null);
+  const [overlayAlpha, setOverlayAlpha] = useState(0.55);
+  const [drawVectors, setDrawVectors] = useState(true);
+  const [showOverlayImg, setShowOverlayImg] = useState(true);
+  const [dirRoi, setDirRoi] = useState<[number, number, number, number] | null>(null);
+  const [dragRoiStart, setDragRoiStart] = useState<{ x: number; y: number } | null>(null);
+  const [dirResp, setDirResp] = useState<DirectionalityFullResponse | null>(null);
+  const dirImgRef = useRef<HTMLImageElement>(null);
 
-  // Tab 3: Registration State
+  // ================= TAB 3: REGISTRATION =================
   const [fixedPath, setFixedPath] = useState<string | null>(null);
   const [movingPath, setMovingPath] = useState<string | null>(null);
-  const [fixedPreview, setFixedPreview] = useState<string | null>(null);
-  const [movingPreview, setMovingPreview] = useState<string | null>(null);
-  const [alignedPreview, setAlignedPreview] = useState<string | null>(null);
-  const [regMetrics, setRegMetrics] = useState<RegistrationMetrics | null>(null);
-  const [estimatedAffine, setEstimatedAffine] = useState<AffineTransform | null>(null);
-  const [landmarks] = useState<LandmarkPair[]>([
-    { source: { x: 50, y: 50 }, target: { x: 55, y: 52 } },
-    { source: { x: 200, y: 50 }, target: { x: 205, y: 54 } },
-    { source: { x: 125, y: 180 }, target: { x: 130, y: 185 } },
-  ]);
+  const [fixedInfo, setFixedInfo] = useState<SpatialImageInfo | null>(null);
+  const [movingInfo, setMovingInfo] = useState<SpatialImageInfo | null>(null);
+  const [regModel, setRegModel] = useState<RegModel>("rigid");
+  const [autoAlign, setAutoAlign] = useState(false);
+  const [checkerSize, setCheckerSize] = useState(64);
+  const [blendOpacity, setBlendOpacity] = useState(0.5);
+  const [regView, setRegView] = useState<RegCompareView>("side");
+  const [pickingPhase, setPickingPhase] = useState<"fixed" | "moving">("fixed");
+  const [pendingTarget, setPendingTarget] = useState<{ x: number; y: number } | null>(null);
+  const [landmarks, setLandmarks] = useState<LandmarkPair[]>([]);
+  const [regResp, setRegResp] = useState<RegistrationFullResponse | null>(null);
+  const fixedImgRef = useRef<HTMLImageElement>(null);
+  const movingImgRef = useRef<HTMLImageElement>(null);
 
-  // Helper to load image bytes and create preview
-  const loadImageBytes = async (path: string): Promise<{ bytes: number[]; preview: string }> => {
-    const raw = await invoke<number[]>("read_file_bytes", { path });
-    const uint8 = new Uint8Array(raw);
-    const ext = path.split(".").pop()?.toLowerCase() || "png";
-    const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/png";
-    let preview: string;
-    try {
-      const blob = new Blob([uint8], { type: mime });
-      preview = URL.createObjectURL(blob);
-    } catch {
-      let binary = "";
-      const len = uint8.byteLength;
-      const chunkSize = 8192;
-      for (let i = 0; i < len; i += chunkSize) {
-        binary += String.fromCharCode.apply(
-          null,
-          uint8.subarray(i, Math.min(i + chunkSize, len)) as unknown as number[]
-        );
-      }
-      preview = `data:${mime};base64,${btoa(binary)}`;
-    }
-    return { bytes: raw, preview };
+  const loadPreviewViaRust = async (path: string): Promise<SpatialImageInfo> => {
+    return invoke<SpatialImageInfo>("spatial_load_image_preview", {
+      path,
+      maxDim: 1024,
+    });
   };
 
-  // Helper to extract true grayscale pixel intensities from an image preview URL
-  const loadChannelPixels = async (previewUrl: string): Promise<number[]> => {
-    const img = new Image();
-    img.src = previewUrl;
-    await new Promise<void>((res) => (img.onload = () => res()));
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth || 256;
-    canvas.height = img.naturalHeight || 256;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return [];
-    ctx.drawImage(img, 0, 0);
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    const gray: number[] = new Array(canvas.width * canvas.height);
-    for (let i = 0; i < gray.length; i++) {
-      gray[i] = Math.round(0.299 * imgData[i * 4] + 0.587 * imgData[i * 4 + 1] + 0.114 * imgData[i * 4 + 2]);
-    }
-    return gray;
+  const pickFile = async (): Promise<string | null> => {
+    const sel = await open({
+      multiple: false,
+      filters: [{ name: "Images", extensions: IMAGE_EXTS }],
+    });
+    return typeof sel === "string" ? sel : null;
   };
 
-  // Run Colocalization
+  // ---------------- TAB 1 HANDLERS ----------------
   const handleRunColocalization = async () => {
-    if (!ch1Path || !ch2Path || !ch1Preview || !ch2Preview) {
-      setError("Please load both Channel 1 and Channel 2 images.");
+    if (colocMode === "dual" && (!ch1Path || !ch2Path)) {
+      setError("Please select both Channel 1 and Channel 2 images.");
+      return;
+    }
+    if (colocMode === "single" && !singleColocPath) {
+      setError("Please select a multi-channel RGB image.");
       return;
     }
     try {
       setIsProcessing(true);
       setError(null);
-      const ch1Data = await loadChannelPixels(ch1Preview);
-      const ch2Data = await loadChannelPixels(ch2Preview);
-
-      // Run Colocalization Engine
-      const result = await invoke<ColocalizationResult>("spatial_colocalization_analyze", {
-        params: { ch1: ch1Data, ch2: ch2Data },
+      const resp = await invoke<ColocFullResponse>("spatial_coloc_analyze_files", {
+        ch1Path: colocMode === "dual" ? ch1Path : null,
+        ch2Path: colocMode === "dual" ? ch2Path : null,
+        singlePath: colocMode === "single" ? singleColocPath : null,
+        ch1Channel: colocMode === "dual" ? "luma" : ch1Channel,
+        ch2Channel: colocMode === "dual" ? "luma" : ch2Channel,
+        manualT1: useAutoCostes ? null : manualT1,
+        manualT2: useAutoCostes ? null : manualT2,
       });
-      setColocResult(result);
-
-      // Compute PDM Map
-      const pdm = await invoke<number[]>("spatial_colocalization_pdm", {
-        params: { ch1: ch1Data, ch2: ch2Data },
-      });
-
-      // Render PDM to small preview canvas
-      if (pdm.length > 0) {
-        const side = Math.floor(Math.sqrt(pdm.length));
-        const canvas = document.createElement("canvas");
-        canvas.width = side;
-        canvas.height = side;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          const imgData = ctx.createImageData(side, side);
-          for (let i = 0; i < pdm.length; i++) {
-            const v = pdm[i];
-            const idx = i * 4;
-            if (v > 0) {
-              imgData.data[idx] = Math.min(255, Math.floor(v * 2)); // Red for positive correlation
-              imgData.data[idx + 1] = 0;
-              imgData.data[idx + 2] = 0;
-            } else {
-              imgData.data[idx] = 0;
-              imgData.data[idx + 1] = 0;
-              imgData.data[idx + 2] = Math.min(255, Math.floor(-v * 2)); // Blue for segregation
-            }
-            imgData.data[idx + 3] = 255;
-          }
-          ctx.putImageData(imgData, 0, 0);
-          setPdmHeatmapUrl(canvas.toDataURL());
-        }
+      setColocResp(resp);
+      setManualT1(resp.result.costes_threshold_ch1);
+      setManualT2(resp.result.costes_threshold_ch2);
+      if (resp.resized_ch2) {
+        notif.info(`Channel 2 was resized to match ${resp.width}×${resp.height} px.`);
+      } else {
+        notif.success("Colocalization analysis completed.");
       }
-
-      notif.success("Colocalization analysis completed successfully.");
-    } catch (e: any) {
-      setError(`Colocalization analysis failed: ${e}`);
+    } catch (e) {
+      setError(`Colocalization analysis failed: ${String(e)}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  // Run Directionality
+  // ---------------- TAB 2 HANDLERS ----------------
+  const toImageCoords = (
+    e: MouseEvent<HTMLImageElement>,
+    naturalW: number,
+    naturalH: number
+  ): { x: number; y: number } => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    return {
+      x: Math.round(rx * naturalW),
+      y: Math.round(ry * naturalH),
+    };
+  };
+
   const handleRunDirectionality = async () => {
-    if (!dirImagePath || !dirImagePreview) {
+    if (!dirPath) {
       setError("Please select an image for directionality analysis.");
       return;
     }
     try {
       setIsProcessing(true);
       setError(null);
-      const gray = await loadChannelPixels(dirImagePreview);
-
-      // Load dimension from image
-      const img = new Image();
-      img.src = dirImagePreview || "";
-      await new Promise<void>((res) => (img.onload = () => res()));
-
-      const result = await invoke<DirectionalityResult>("spatial_directionality_analyze", {
-        params: {
-          image: gray,
-          width: img.naturalWidth || 256,
-          height: img.naturalHeight || 256,
-          num_bins: numBins,
-        },
+      const resp = await invoke<DirectionalityFullResponse>("spatial_directionality_analyze_file", {
+        path: dirPath,
+        numBins,
+        roi: dirRoi,
+        overlayAlpha,
+        drawVectors,
       });
-      setDirResult(result);
+      setDirResp(resp);
       notif.success("Directionality analysis completed.");
-    } catch (e: any) {
-      setError(`Directionality failed: ${e}`);
+    } catch (e) {
+      setError(`Directionality failed: ${String(e)}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  // Run Registration
-  const handleRunRegistration = async () => {
-    if (!fixedPath || !movingPath || !fixedPreview || !movingPreview) {
-      setError("Please select both Fixed and Moving images.");
+  // ---------------- TAB 3 HANDLERS ----------------
+  const handlePickFixedPoint = (e: MouseEvent<HTMLImageElement>) => {
+    if (!fixedInfo || autoAlign) return;
+    const pt = toImageCoords(e, fixedInfo.width, fixedInfo.height);
+    setPendingTarget(pt);
+    setPickingPhase("moving");
+    notif.info(`Fixed #${landmarks.length + 1} set at (${pt.x}, ${pt.y}). Now click matching point on Moving.`);
+  };
+
+  const handlePickMovingPoint = (e: MouseEvent<HTMLImageElement>) => {
+    if (!movingInfo || autoAlign) return;
+    const pt = toImageCoords(e, movingInfo.width, movingInfo.height);
+    if (!pendingTarget) {
+      notif.info("Click on Fixed Reference first to place target point.");
+      setPickingPhase("fixed");
       return;
+    }
+    setLandmarks((prev) => [...prev, { source: pt, target: pendingTarget }]);
+    setPendingTarget(null);
+    setPickingPhase("fixed");
+  };
+
+  const handleRunRegistration = async () => {
+    if (!fixedPath || !movingPath) {
+      setError("Please select both Fixed Reference and Moving images.");
+      return;
+    }
+    if (!autoAlign) {
+      const minPts = regModel === "affine" ? 3 : 2;
+      if (landmarks.length < minPts) {
+        setError(
+          `${regModel.toUpperCase()} landmark registration requires at least ${minPts} landmark pairs (currently ${landmarks.length}). Place points interactively or enable Auto-Align.`
+        );
+        return;
+      }
     }
     try {
       setIsProcessing(true);
       setError(null);
-
-      // 1. Estimate Affine Matrix from Landmarks
-      const affine = await invoke<AffineTransform>("reg_estimate_affine", { pairs: landmarks });
-      setEstimatedAffine(affine);
-
-      // 2. Resample moving image to fixed coordinate space
-      const fixedRaw = await loadChannelPixels(fixedPreview);
-      const movingRaw = await loadChannelPixels(movingPreview);
-
-      const imgFixed = new Image();
-      imgFixed.src = fixedPreview || "";
-      await new Promise<void>((res) => (imgFixed.onload = () => res()));
-
-      const imgMoving = new Image();
-      imgMoving.src = movingPreview || "";
-      await new Promise<void>((res) => (imgMoving.onload = () => res()));
-
-      const fw = imgFixed.naturalWidth || 256;
-      const fh = imgFixed.naturalHeight || 256;
-      const mw = imgMoving.naturalWidth || 256;
-      const mh = imgMoving.naturalHeight || 256;
-
-      const resampledBytes = await invoke<number[]>("reg_apply_transform", {
-        params: {
-          src_bytes: movingRaw,
-          src_width: mw,
-          src_height: mh,
-          dst_width: fw,
-          dst_height: fh,
-          transform: affine,
-        },
+      const resp = await invoke<RegistrationFullResponse>("reg_run_alignment_files", {
+        fixedPath,
+        movingPath,
+        pairs: landmarks,
+        model: autoAlign && regModel === "affine" ? "rigid" : regModel,
+        autoAlign,
+        checkerSize,
       });
-
-      // Create preview for aligned image using canvas imageData
-      const canvas = document.createElement("canvas");
-      canvas.width = fw;
-      canvas.height = fh;
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        const imgData = ctx.createImageData(fw, fh);
-        for (let i = 0; i < resampledBytes.length; i++) {
-          const v = resampledBytes[i];
-          const idx = i * 4;
-          imgData.data[idx] = v;
-          imgData.data[idx + 1] = v;
-          imgData.data[idx + 2] = v;
-          imgData.data[idx + 3] = 255;
-        }
-        ctx.putImageData(imgData, 0, 0);
-        setAlignedPreview(canvas.toDataURL());
-      }
-
-      // 3. Compute Metrics
-      const metrics = await invoke<RegistrationMetrics>("reg_evaluate_metrics", {
-        params: { img_a: fixedRaw, img_b: resampledBytes },
-      });
-      setRegMetrics(metrics);
-
-      notif.success("Image registration completed with affine transform.");
-    } catch (e: any) {
-      setError(`Registration failed: ${e}`);
+      setRegResp(resp);
+      if (regView === "side") setRegView("checkerboard");
+      notif.success(
+        `Alignment completed (NCC: ${resp.metrics.ncc.toFixed(4)}, Rot: ${resp.decomposition.rotation_deg.toFixed(2)}°)`
+      );
+    } catch (e) {
+      setError(`Registration failed: ${String(e)}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
+  const handleSaveAligned = async () => {
+    if (!regResp) return;
+    const outPath = await save({
+      filters: [
+        { name: "PNG Image", extensions: ["png"] },
+        { name: "TIFF Image", extensions: ["tif", "tiff"] },
+        { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
+      ],
+      defaultPath: "aligned_slide.png",
+    });
+    if (!outPath) return;
+    try {
+      await invoke("reg_save_aligned_image", {
+        base64Data: regResp.aligned_base64,
+        savePath: outPath,
+      });
+      notif.success(`Saved aligned image to ${basename(outPath)}`);
+    } catch (e) {
+      notif.error(`Save failed: ${String(e)}`);
+    }
+  };
+
+  const handleExportReport = async () => {
+    const payload =
+      activeTab === "colocalization"
+        ? colocResp?.result
+        : activeTab === "directionality"
+        ? dirResp?.result
+        : regResp
+        ? {
+            metrics: regResp.metrics,
+            transform: regResp.transform,
+            decomposition: regResp.decomposition,
+            residuals: regResp.residuals,
+          }
+        : null;
+    if (!payload) return;
+    const outPath = await save({
+      filters: [{ name: "JSON Report", extensions: ["json"] }],
+      defaultPath: `spatial_${activeTab}_report.json`,
+    });
+    if (!outPath) return;
+    try {
+      await invoke("write_text_file", {
+        path: outPath,
+        content: JSON.stringify(payload, null, 2),
+      }).catch(async () => {
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = basename(outPath);
+        a.click();
+      });
+      notif.success(`Exported ${activeTab} report.`);
+    } catch (e) {
+      notif.error(`Export failed: ${String(e)}`);
+    }
+  };
+
   return (
-    <div className="flex h-full gap-3 p-3">
-      {/* Tab Navigation */}
+    <div className="flex h-full gap-3 p-3 overflow-hidden">
+      {/* Navigation Rail */}
       <div className="w-[56px] shrink-0 glass-panel flex flex-col items-center py-3 gap-2">
         <button
           onClick={() => setActiveTab("colocalization")}
-          title="Colocalization (Pearson & Manders)"
-          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all ${
+          title="Colocalization (Pearson, Costes, Manders, Cytofluorogram)"
+          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
             activeTab === "colocalization"
-              ? "bg-[#5BA8F5]/20 text-[#5BA8F5] shadow-[0_0_16px_rgba(91,168,245,0.25)]"
+              ? "bg-[#32D5E8]/20 text-[#32D5E8] shadow-[0_0_16px_rgba(50,213,232,0.25)]"
               : "text-[var(--text-4)] hover:text-[var(--text-2)] hover:bg-white/[0.05]"
           }`}
         >
@@ -286,10 +315,10 @@ export default function SpatialAnalysis() {
 
         <button
           onClick={() => setActiveTab("directionality")}
-          title="Fiber Directionality & Anisotropy"
-          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all ${
+          title="Fiber Directionality, Rose Plot & Anisotropy"
+          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
             activeTab === "directionality"
-              ? "bg-[#5BA8F5]/20 text-[#5BA8F5] shadow-[0_0_16px_rgba(91,168,245,0.25)]"
+              ? "bg-[#32D5E8]/20 text-[#32D5E8] shadow-[0_0_16px_rgba(50,213,232,0.25)]"
               : "text-[var(--text-4)] hover:text-[var(--text-2)] hover:bg-white/[0.05]"
           }`}
         >
@@ -298,10 +327,10 @@ export default function SpatialAnalysis() {
 
         <button
           onClick={() => setActiveTab("registration")}
-          title="Multi-Image Landmark Registration"
-          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all ${
+          title="Interactive & Auto Image Registration"
+          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
             activeTab === "registration"
-              ? "bg-[#5BA8F5]/20 text-[#5BA8F5] shadow-[0_0_16px_rgba(91,168,245,0.25)]"
+              ? "bg-[#32D5E8]/20 text-[#32D5E8] shadow-[0_0_16px_rgba(50,213,232,0.25)]"
               : "text-[var(--text-4)] hover:text-[var(--text-2)] hover:bg-white/[0.05]"
           }`}
         >
@@ -309,301 +338,628 @@ export default function SpatialAnalysis() {
         </button>
       </div>
 
-      {/* Main Container */}
-      <div className="flex-1 flex gap-3 min-w-0">
+      {/* Main Split Body */}
+      <div className="flex-1 flex gap-3 min-w-0 min-h-0">
         {/* Left Control Sidebar */}
-        <div className="w-[320px] shrink-0 glass-panel p-4 flex flex-col gap-4 overflow-y-auto">
-          <div>
-            <h2 style={{ color: "var(--text-1)" }} className="text-[15px] font-semibold flex items-center gap-2">
-              <Compass size={18} className="text-[#5BA8F5]" />
-              Spatial Analysis & Alignment
-            </h2>
-            <p style={{ color: "var(--text-4)" }} className="text-[11px] mt-0.5 capitalize">
-              {activeTab} Module
-            </p>
+        <div className="w-[330px] shrink-0 glass-panel p-4 flex flex-col gap-3.5 overflow-y-auto">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 style={{ color: "var(--text-1)" }} className="text-[15px] font-semibold flex items-center gap-2">
+                <Compass size={18} className="text-[#32D5E8]" />
+                Spatial & Alignment
+              </h2>
+              <p style={{ color: "var(--text-4)" }} className="text-[11px] mt-0.5 capitalize">
+                {activeTab} Workstation
+              </p>
+            </div>
+            {(colocResp || dirResp || regResp) && (
+              <button
+                onClick={handleExportReport}
+                className="btn-glass px-2 py-1 text-[10px] flex items-center gap-1 cursor-pointer"
+                title="Export Quantitative Report JSON"
+              >
+                <Download size={11} /> JSON
+              </button>
+            )}
           </div>
 
           <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
 
-          {/* TAB 1: COLOCALIZATION CONTROLS */}
+          {/* ================= TAB 1 CONTROLS ================= */}
           {activeTab === "colocalization" && (
             <div className="flex flex-col gap-3">
-              <span className="text-[10px] font-semibold tracking-wider uppercase text-[var(--text-4)]">
-                Dual Channels
-              </span>
-
-              {/* Ch1 Selector */}
-              <div className="glass-card p-2.5 flex flex-col gap-1.5">
-                <span className="text-[10px] text-blue-400 font-medium">Channel 1 (Fluorophore A)</span>
-                <p className="text-[11px] truncate text-[var(--text-2)]">
-                  {ch1Path ? ch1Path.split("\\").pop() : "No image selected"}
-                </p>
+              <div className="flex rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.07]">
                 <button
-                  onClick={async () => {
-                    const sel = await open({ filters: [{ name: "Images", extensions: ["png", "jpg", "tif"] }] });
-                    if (sel && typeof sel === "string") {
-                      setCh1Path(sel);
-                      const { preview } = await loadImageBytes(sel);
-                      setCh1Preview(preview);
-                    }
-                  }}
-                  className="btn-glass text-[10px] py-1 flex items-center justify-center gap-1"
+                  onClick={() => setColocMode("dual")}
+                  className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+                    colocMode === "dual" ? "bg-[#32D5E8]/20 text-[#32D5E8]" : "text-[var(--text-4)]"
+                  }`}
                 >
-                  <Upload size={12} /> Select Ch1
+                  Two Images
+                </button>
+                <button
+                  onClick={() => setColocMode("single")}
+                  className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+                    colocMode === "single" ? "bg-[#32D5E8]/20 text-[#32D5E8]" : "text-[var(--text-4)]"
+                  }`}
+                >
+                  Single RGB Split
                 </button>
               </div>
 
-              {/* Ch2 Selector */}
-              <div className="glass-card p-2.5 flex flex-col gap-1.5">
-                <span className="text-[10px] text-emerald-400 font-medium">Channel 2 (Fluorophore B)</span>
-                <p className="text-[11px] truncate text-[var(--text-2)]">
-                  {ch2Path ? ch2Path.split("\\").pop() : "No image selected"}
-                </p>
-                <button
-                  onClick={async () => {
-                    const sel = await open({ filters: [{ name: "Images", extensions: ["png", "jpg", "tif"] }] });
-                    if (sel && typeof sel === "string") {
-                      setCh2Path(sel);
-                      const { preview } = await loadImageBytes(sel);
-                      setCh2Preview(preview);
-                    }
-                  }}
-                  className="btn-glass text-[10px] py-1 flex items-center justify-center gap-1"
-                >
-                  <Upload size={12} /> Select Ch2
-                </button>
+              {colocMode === "dual" ? (
+                <>
+                  <div className="glass-card p-2.5 flex flex-col gap-1.5">
+                    <div className="flex justify-between items-center">
+                      <span className="text-[10px] text-[#E879F9] font-semibold">Channel 1 (Magenta)</span>
+                      {ch1Info && (
+                        <span className="text-[9px] font-mono text-[var(--text-4)]">
+                          {ch1Info.width}×{ch1Info.height}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] truncate text-[var(--text-2)]">
+                      {ch1Path ? basename(ch1Path) : "No file selected"}
+                    </p>
+                    <button
+                      onClick={async () => {
+                        const sel = await pickFile();
+                        if (sel) {
+                          setCh1Path(sel);
+                          setCh1Info(await loadPreviewViaRust(sel));
+                        }
+                      }}
+                      className="btn-glass text-[11px] py-1.5 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload size={12} /> Select Ch1
+                    </button>
+                  </div>
+
+                  <div className="glass-card p-2.5 flex flex-col gap-1.5">
+                    <div className="flex justify-between items-center">
+                      <span className="text-[10px] text-emerald-400 font-semibold">Channel 2 (Green)</span>
+                      {ch2Info && (
+                        <span className="text-[9px] font-mono text-[var(--text-4)]">
+                          {ch2Info.width}×{ch2Info.height}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] truncate text-[var(--text-2)]">
+                      {ch2Path ? basename(ch2Path) : "No file selected"}
+                    </p>
+                    <button
+                      onClick={async () => {
+                        const sel = await pickFile();
+                        if (sel) {
+                          setCh2Path(sel);
+                          setCh2Info(await loadPreviewViaRust(sel));
+                        }
+                      }}
+                      className="btn-glass text-[11px] py-1.5 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload size={12} /> Select Ch2
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="glass-card p-2.5 flex flex-col gap-2">
+                  <span className="text-[10px] text-[#32D5E8] font-semibold">RGB Fluorescence / Brightfield Image</span>
+                  <p className="text-[11px] truncate text-[var(--text-2)]">
+                    {singleColocPath ? basename(singleColocPath) : "No file selected"}
+                  </p>
+                  <button
+                    onClick={async () => {
+                      const sel = await pickFile();
+                      if (sel) {
+                        setSingleColocPath(sel);
+                        setSingleInfo(await loadPreviewViaRust(sel));
+                      }
+                    }}
+                    className="btn-glass text-[11px] py-1.5 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload size={12} /> Open Composite Image
+                  </button>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <label className="text-[10px] text-[var(--text-4)] flex flex-col gap-1">
+                      Channel A
+                      <select
+                        value={ch1Channel}
+                        onChange={(e) => setCh1Channel(e.target.value as ChannelKey)}
+                        className="glass-input text-[11px] py-1"
+                      >
+                        <option value="r">Red</option>
+                        <option value="g">Green</option>
+                        <option value="b">Blue</option>
+                        <option value="luma">Luminance</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] text-[var(--text-4)] flex flex-col gap-1">
+                      Channel B
+                      <select
+                        value={ch2Channel}
+                        onChange={(e) => setCh2Channel(e.target.value as ChannelKey)}
+                        className="glass-input text-[11px] py-1"
+                      >
+                        <option value="r">Red</option>
+                        <option value="g">Green</option>
+                        <option value="b">Blue</option>
+                        <option value="luma">Luminance</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {/* Thresholding Controls */}
+              <div className="glass-card p-2.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold text-[var(--text-3)] flex items-center gap-1">
+                    <SlidersHorizontal size={11} /> Manders Thresholding
+                  </span>
+                  <label className="flex items-center gap-1.5 text-[10px] text-[#32D5E8] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={useAutoCostes}
+                      onChange={(e) => setUseAutoCostes(e.target.checked)}
+                    />
+                    Costes Auto
+                  </label>
+                </div>
+                {!useAutoCostes && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-[10px]">
+                      <span className="w-10 text-[var(--text-4)]">T1: {manualT1}</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={250}
+                        value={manualT1}
+                        onChange={(e) => setManualT1(Number(e.target.value))}
+                        className="flex-1"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 text-[10px]">
+                      <span className="w-10 text-[var(--text-4)]">T2: {manualT2}</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={250}
+                        value={manualT2}
+                        onChange={(e) => setManualT2(Number(e.target.value))}
+                        className="flex-1"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <button
                 onClick={handleRunColocalization}
-                disabled={isProcessing || !ch1Path || !ch2Path}
-                className="btn-primary mt-2 flex items-center justify-center gap-2 py-2 text-[12px]"
+                disabled={isProcessing || (colocMode === "dual" ? !ch1Path || !ch2Path : !singleColocPath)}
+                className="btn-primary flex items-center justify-center gap-2 py-2.5 text-[12px] font-semibold cursor-pointer"
               >
-                <Play size={14} /> Run Colocalization (PCC & Manders)
+                <Play size={14} /> Run Colocalization Analysis
               </button>
             </div>
           )}
 
-          {/* TAB 2: DIRECTIONALITY CONTROLS */}
+          {/* ================= TAB 2 CONTROLS ================= */}
           {activeTab === "directionality" && (
             <div className="flex flex-col gap-3">
-              <span className="text-[10px] font-semibold tracking-wider uppercase text-[var(--text-4)]">
-                Input Structure Image
-              </span>
-
               <div className="glass-card p-2.5 flex flex-col gap-1.5">
-                <span className="text-[10px] text-purple-400 font-medium">Collagen / Actin Fibers</span>
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] text-purple-400 font-semibold">Collagen / Fiber Image</span>
+                  {dirInfo && (
+                    <span className="text-[9px] font-mono text-[var(--text-4)]">
+                      {dirInfo.width}×{dirInfo.height}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] truncate text-[var(--text-2)]">
-                  {dirImagePath ? dirImagePath.split("\\").pop() : "No image selected"}
+                  {dirPath ? basename(dirPath) : "No file selected"}
                 </p>
                 <button
                   onClick={async () => {
-                    const sel = await open({ filters: [{ name: "Images", extensions: ["png", "jpg", "tif"] }] });
-                    if (sel && typeof sel === "string") {
-                      setDirImagePath(sel);
-                      const { preview } = await loadImageBytes(sel);
-                      setDirImagePreview(preview);
+                    const sel = await pickFile();
+                    if (sel) {
+                      setDirPath(sel);
+                      setDirRoi(null);
+                      setDirResp(null);
+                      setDirInfo(await loadPreviewViaRust(sel));
                     }
                   }}
-                  className="btn-glass text-[10px] py-1 flex items-center justify-center gap-1"
+                  className="btn-glass text-[11px] py-1.5 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Upload size={12} /> Select Fiber Image
                 </button>
               </div>
 
-              <div className="flex flex-col gap-1">
+              <div className="glass-card p-2.5 flex flex-col gap-2">
                 <div className="flex justify-between text-[11px]">
-                  <span className="text-[var(--text-4)]">Histogram Bins:</span>
-                  <span className="font-semibold text-[var(--text-2)]">{numBins}</span>
+                  <span className="text-[var(--text-4)]">Histogram Bins</span>
+                  <span className="font-mono font-semibold text-[#32D5E8]">{numBins}</span>
                 </div>
                 <input
                   type="range"
-                  min="12"
-                  max="72"
-                  step="6"
+                  min={12}
+                  max={72}
+                  step={6}
                   value={numBins}
                   onChange={(e) => setNumBins(Number(e.target.value))}
                   className="w-full"
                 />
+
+                <div className="flex justify-between text-[11px] pt-1">
+                  <span className="text-[var(--text-4)]">Vector Map Opacity</span>
+                  <span className="font-mono font-semibold text-[#32D5E8]">{Math.round(overlayAlpha * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(overlayAlpha * 100)}
+                  onChange={(e) => setOverlayAlpha(Number(e.target.value) / 100)}
+                  className="w-full"
+                />
+
+                <label className="flex items-center justify-between text-[11px] text-[var(--text-3)] pt-1 cursor-pointer">
+                  <span>Draw Quiver Arrows</span>
+                  <input
+                    type="checkbox"
+                    checked={drawVectors}
+                    onChange={(e) => setDrawVectors(e.target.checked)}
+                  />
+                </label>
+              </div>
+
+              <div className="glass-card p-2.5 flex items-center justify-between text-[10px]">
+                <span className="text-[var(--text-4)]">
+                  {dirRoi ? `ROI: ${dirRoi[2]}×${dirRoi[3]} @ (${dirRoi[0]},${dirRoi[1]})` : "Drag on image for ROI crop (optional)"}
+                </span>
+                {dirRoi && (
+                  <button
+                    onClick={() => setDirRoi(null)}
+                    className="text-[#F16B75] hover:underline flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <RotateCcw size={10} /> Full
+                  </button>
+                )}
               </div>
 
               <button
                 onClick={handleRunDirectionality}
-                disabled={isProcessing || !dirImagePath}
-                className="btn-primary mt-2 flex items-center justify-center gap-2 py-2 text-[12px]"
+                disabled={isProcessing || !dirPath}
+                className="btn-primary flex items-center justify-center gap-2 py-2.5 text-[12px] font-semibold cursor-pointer"
               >
-                <Play size={14} /> Analyze Directionality & Anisotropy
+                <Play size={14} /> Analyze Fiber Orientation
               </button>
             </div>
           )}
 
-          {/* TAB 3: REGISTRATION CONTROLS */}
+          {/* ================= TAB 3 CONTROLS ================= */}
           {activeTab === "registration" && (
             <div className="flex flex-col gap-3">
-              <span className="text-[10px] font-semibold tracking-wider uppercase text-[var(--text-4)]">
-                Reference & Moving Pair
-              </span>
-
-              {/* Fixed Reference */}
-              <div className="glass-card p-2 flex flex-col gap-1">
-                <span className="text-[10px] text-cyan-400 font-medium">Fixed Image (Target Reference)</span>
+              <div className="glass-card p-2.5 flex flex-col gap-1">
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] text-[#32D5E8] font-semibold">Fixed Reference (Target)</span>
+                  {fixedInfo && (
+                    <span className="text-[9px] font-mono text-[var(--text-4)]">
+                      {fixedInfo.width}×{fixedInfo.height}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] truncate text-[var(--text-2)]">
-                  {fixedPath ? fixedPath.split("\\").pop() : "Not selected"}
+                  {fixedPath ? basename(fixedPath) : "Not selected"}
                 </p>
                 <button
                   onClick={async () => {
-                    const sel = await open({ filters: [{ name: "Images", extensions: ["png", "jpg", "tif"] }] });
-                    if (sel && typeof sel === "string") {
+                    const sel = await pickFile();
+                    if (sel) {
                       setFixedPath(sel);
-                      const { preview } = await loadImageBytes(sel);
-                      setFixedPreview(preview);
+                      setFixedInfo(await loadPreviewViaRust(sel));
+                      setRegResp(null);
                     }
                   }}
-                  className="btn-glass text-[10px] py-1 flex items-center justify-center gap-1"
+                  className="btn-glass text-[11px] py-1.5 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Upload size={12} /> Select Fixed
+                  <Upload size={12} /> Select Fixed Slide
                 </button>
               </div>
 
-              {/* Moving Slide */}
-              <div className="glass-card p-2 flex flex-col gap-1">
-                <span className="text-[10px] text-amber-400 font-medium">Moving Image (To Align)</span>
+              <div className="glass-card p-2.5 flex flex-col gap-1">
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] text-amber-400 font-semibold">Moving Slide (To Align)</span>
+                  {movingInfo && (
+                    <span className="text-[9px] font-mono text-[var(--text-4)]">
+                      {movingInfo.width}×{movingInfo.height}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] truncate text-[var(--text-2)]">
-                  {movingPath ? movingPath.split("\\").pop() : "Not selected"}
+                  {movingPath ? basename(movingPath) : "Not selected"}
                 </p>
                 <button
                   onClick={async () => {
-                    const sel = await open({ filters: [{ name: "Images", extensions: ["png", "jpg", "tif"] }] });
-                    if (sel && typeof sel === "string") {
+                    const sel = await pickFile();
+                    if (sel) {
                       setMovingPath(sel);
-                      const { preview } = await loadImageBytes(sel);
-                      setMovingPreview(preview);
+                      setMovingInfo(await loadPreviewViaRust(sel));
+                      setRegResp(null);
                     }
                   }}
-                  className="btn-glass text-[10px] py-1 flex items-center justify-center gap-1"
+                  className="btn-glass text-[11px] py-1.5 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Upload size={12} /> Select Moving
+                  <Upload size={12} /> Select Moving Slide
                 </button>
               </div>
 
-              {/* Landmarks */}
-              <div className="glass-card p-2 flex flex-col gap-1 text-[10px]">
-                <div className="flex justify-between font-semibold text-[var(--text-3)]">
-                  <span>Landmark Control Points ({landmarks.length})</span>
+              {/* Transform & Alignment Strategy */}
+              <div className="glass-card p-2.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold text-[var(--text-3)]">Alignment Strategy</span>
+                  <label className="flex items-center gap-1.5 text-[10px] text-[#32D5E8] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoAlign}
+                      onChange={(e) => setAutoAlign(e.target.checked)}
+                    />
+                    <Wand2 size={11} /> Auto-Align (NCC)
+                  </label>
                 </div>
-                <div className="max-h-24 overflow-y-auto flex flex-col gap-1">
-                  {landmarks.map((lm, idx) => (
-                    <div key={idx} className="flex justify-between items-center text-[var(--text-4)] bg-white/5 p-1 rounded">
-                      <span>P{idx + 1}: ({lm.source.x},{lm.source.y})</span>
-                      <span>→ ({lm.target.x},{lm.target.y})</span>
-                    </div>
-                  ))}
-                </div>
+
+                <label className="text-[10px] text-[var(--text-4)] flex flex-col gap-1">
+                  Transform Model
+                  <select
+                    value={regModel}
+                    onChange={(e) => setRegModel(e.target.value as RegModel)}
+                    className="glass-input text-[11px] py-1"
+                  >
+                    <option value="rigid">Rigid (Rotation + Shift, ≥2 pts)</option>
+                    <option value="similarity">Similarity (+ Uniform Scale, ≥2 pts)</option>
+                    {!autoAlign && <option value="affine">Affine (+ Shear/Anisotropic, ≥3 pts)</option>}
+                  </select>
+                </label>
               </div>
+
+              {/* Interactive Landmark List */}
+              {!autoAlign && (
+                <div className="glass-card p-2.5 flex flex-col gap-1.5 text-[10px]">
+                  <div className="flex justify-between items-center">
+                    <span className="font-semibold text-[var(--text-3)] flex items-center gap-1">
+                      <Crosshair size={11} className="text-[#32D5E8]" />
+                      Landmarks ({landmarks.length})
+                    </span>
+                    {landmarks.length > 0 && (
+                      <button
+                        onClick={() => {
+                          setLandmarks([]);
+                          setPendingTarget(null);
+                          setPickingPhase("fixed");
+                        }}
+                        className="text-[#F16B75] hover:underline flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <Trash2 size={10} /> Clear
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-[#32D5E8]/90 bg-[#32D5E8]/10 px-2 py-1 rounded border border-[#32D5E8]/20">
+                    {pickingPhase === "fixed"
+                      ? `Step 1: Click point #${landmarks.length + 1} on Fixed Reference`
+                      : `Step 2: Click matching point #${landmarks.length + 1} on Moving Slide`}
+                  </p>
+                  <div className="max-h-28 overflow-y-auto flex flex-col gap-1 pr-0.5">
+                    {landmarks.map((lm, idx) => {
+                      const resErr = regResp?.residuals.per_pair_errors[idx];
+                      return (
+                        <div
+                          key={idx}
+                          className="flex justify-between items-center text-[var(--text-3)] bg-white/[0.04] px-2 py-1 rounded font-mono text-[9.5px]"
+                        >
+                          <span>
+                            #{idx + 1}: ({Math.round(lm.target.x)},{Math.round(lm.target.y)}) ← ({Math.round(lm.source.x)},{Math.round(lm.source.y)})
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {resErr !== undefined && (
+                              <span className="text-emerald-400">{resErr.toFixed(1)}px</span>
+                            )}
+                            <button
+                              onClick={() => setLandmarks((p) => p.filter((_, i) => i !== idx))}
+                              className="text-[#F16B75]/80 hover:text-[#F16B75] cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <button
                 onClick={handleRunRegistration}
                 disabled={isProcessing || !fixedPath || !movingPath}
-                className="btn-primary mt-2 flex items-center justify-center gap-2 py-2 text-[12px]"
+                className="btn-primary flex items-center justify-center gap-2 py-2.5 text-[12px] font-semibold cursor-pointer"
               >
-                <Play size={14} /> Estimate Affine & Align
+                <Play size={14} /> {autoAlign ? "Run Auto Alignment" : "Estimate & Align Slide"}
               </button>
+
+              {regResp && (
+                <button
+                  onClick={handleSaveAligned}
+                  className="btn-glass flex items-center justify-center gap-1.5 py-2 text-[11px] font-medium cursor-pointer"
+                >
+                  <Download size={13} /> Save Aligned Image
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        {/* Right Viewport & Quantitative Dashboard */}
-        <div className="flex-1 glass-panel p-4 flex flex-col min-w-0">
+        {/* ================= RIGHT WORKSPACE & ANALYTICS ================= */}
+        <div className="flex-1 glass-panel p-4 flex flex-col min-w-0 min-h-0">
           {error && (
-            <div className="mb-3 p-2.5 rounded-xl flex items-center gap-2 text-[11px] bg-red-500/10 border border-red-500/20 text-red-400">
+            <div className="mb-3 p-2.5 rounded-xl flex items-center gap-2 text-[11px] bg-red-500/10 border border-red-500/20 text-red-400 shrink-0">
               <AlertCircle size={14} />
               <span className="flex-1">{error}</span>
-              <button onClick={() => setError(null)} className="opacity-60 hover:opacity-100">×</button>
+              <button onClick={() => setError(null)} className="opacity-60 hover:opacity-100 cursor-pointer">
+                ×
+              </button>
             </div>
           )}
 
           {/* VIEWPORT: COLOCALIZATION */}
           {activeTab === "colocalization" && (
             <div className="flex-1 flex flex-col gap-3 min-h-0">
-              <div className="grid grid-cols-3 gap-3 h-[240px]">
-                <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
-                  <span className="absolute top-2 left-2 text-[10px] font-semibold text-blue-400 bg-black/40 px-2 py-0.5 rounded">
-                    Channel 1
-                  </span>
-                  {ch1Preview ? (
-                    <img src={ch1Preview} alt="Ch1" className="max-h-full object-contain rounded" />
-                  ) : (
-                    <span className="text-[11px] text-[var(--text-5)]">Select Ch1</span>
-                  )}
+              <div className="flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: "panels", label: "Channels + PDM" },
+                      { id: "overlay", label: "Magenta/Green Overlay" },
+                      { id: "cyto", label: "2D Cytofluorogram" },
+                    ] as const
+                  ).map((v) => (
+                    <button
+                      key={v.id}
+                      onClick={() => setColocView(v.id)}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer ${
+                        colocView === v.id
+                          ? "bg-[#32D5E8]/15 border-[#32D5E8]/40 text-[#32D5E8]"
+                          : "bg-white/[0.03] border-white/[0.07] text-[var(--text-4)] hover:text-[var(--text-2)]"
+                      }`}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
                 </div>
-
-                <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
-                  <span className="absolute top-2 left-2 text-[10px] font-semibold text-emerald-400 bg-black/40 px-2 py-0.5 rounded">
-                    Channel 2
+                {colocResp && (
+                  <span className="text-[10px] font-mono text-[var(--text-4)]">
+                    {colocResp.width} × {colocResp.height} px • {colocResp.result.sample_count.toLocaleString()} samples
                   </span>
-                  {ch2Preview ? (
-                    <img src={ch2Preview} alt="Ch2" className="max-h-full object-contain rounded" />
-                  ) : (
-                    <span className="text-[11px] text-[var(--text-5)]">Select Ch2</span>
-                  )}
-                </div>
-
-                <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
-                  <span className="absolute top-2 left-2 text-[10px] font-semibold text-purple-400 bg-black/40 px-2 py-0.5 rounded">
-                    PDM Spatial Map
-                  </span>
-                  {pdmHeatmapUrl ? (
-                    <img src={pdmHeatmapUrl} alt="PDM" className="max-h-full object-contain rounded" />
-                  ) : (
-                    <span className="text-[11px] text-[var(--text-5)]">Run analysis to view PDM</span>
-                  )}
-                </div>
+                )}
               </div>
 
-              {/* Metrics Table */}
-              <div className="flex-1 glass-card p-4 overflow-y-auto">
-                <h3 className="text-[13px] font-semibold text-[var(--text-2)] mb-3 flex items-center gap-2">
-                  <BarChart3 size={16} className="text-[#5BA8F5]" />
+              {colocView === "panels" && (
+                <div className="grid grid-cols-3 gap-3 flex-[1.2] min-h-[220px]">
+                  <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
+                    <span className="absolute top-2 left-2 text-[10px] font-semibold text-[#E879F9] bg-black/60 px-2 py-0.5 rounded z-10">
+                      Channel 1 ({colocMode === "single" ? ch1Channel.toUpperCase() : "Ch1"})
+                    </span>
+                    {(colocMode === "dual" ? ch1Info?.preview_base64 : singleInfo?.preview_base64) ? (
+                      <img
+                        src={colocMode === "dual" ? ch1Info?.preview_base64 : singleInfo?.preview_base64}
+                        alt="Ch1"
+                        className="max-w-full max-h-full object-contain rounded"
+                      />
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-5)]">Select Channel 1</span>
+                    )}
+                  </div>
+
+                  <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
+                    <span className="absolute top-2 left-2 text-[10px] font-semibold text-emerald-400 bg-black/60 px-2 py-0.5 rounded z-10">
+                      Channel 2 ({colocMode === "single" ? ch2Channel.toUpperCase() : "Ch2"})
+                    </span>
+                    {(colocMode === "dual" ? ch2Info?.preview_base64 : singleInfo?.preview_base64) ? (
+                      <img
+                        src={colocMode === "dual" ? ch2Info?.preview_base64 : singleInfo?.preview_base64}
+                        alt="Ch2"
+                        className="max-w-full max-h-full object-contain rounded"
+                      />
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-5)]">Select Channel 2</span>
+                    )}
+                  </div>
+
+                  <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
+                    <span className="absolute top-2 left-2 text-[10px] font-semibold text-amber-400 bg-black/60 px-2 py-0.5 rounded z-10">
+                      PDM Heatmap (+Coloc / -Segreg)
+                    </span>
+                    {colocResp ? (
+                      <img src={colocResp.pdm_base64} alt="PDM" className="max-w-full max-h-full object-contain rounded" />
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-5)]">Run analysis to view PDM</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {colocView === "overlay" && (
+                <div className="flex-[1.2] min-h-[220px] glass-card p-3 flex items-center justify-center relative overflow-hidden">
+                  {colocResp ? (
+                    <img src={colocResp.overlay_base64} alt="False color overlay" className="max-w-full max-h-full object-contain rounded" />
+                  ) : (
+                    <span className="text-[11px] text-[var(--text-5)]">Run colocalization analysis to generate Magenta/Green overlay</span>
+                  )}
+                </div>
+              )}
+
+              {colocView === "cyto" && (
+                <div className="flex-[1.2] min-h-[220px] glass-card p-3 flex items-center justify-center relative overflow-hidden">
+                  {colocResp ? (
+                    <CytofluorogramSvg
+                      hist={colocResp.cytofluorogram}
+                      bins={colocResp.cyto_bins}
+                      t1={colocResp.result.costes_threshold_ch1}
+                      t2={colocResp.result.costes_threshold_ch2}
+                      slope={colocResp.result.costes_slope}
+                      intercept={colocResp.result.costes_intercept}
+                    />
+                  ) : (
+                    <span className="text-[11px] text-[var(--text-5)]">Run colocalization analysis to generate 2D Cytofluorogram</span>
+                  )}
+                </div>
+              )}
+
+              {/* Metrics Grid */}
+              <div className="flex-1 min-h-0 glass-card p-3.5 overflow-y-auto">
+                <h3 className="text-[12px] font-semibold text-[var(--text-2)] mb-2.5 flex items-center gap-2">
+                  <BarChart3 size={15} className="text-[#32D5E8]" />
                   Quantitative Colocalization Statistics
                 </h3>
-
-                {colocResult ? (
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                      <p className="text-[10px] text-[var(--text-4)]">Pearson Correlation (PCC)</p>
-                      <p className="text-[18px] font-bold text-[#5BA8F5] mt-1">
-                        {colocResult.pearson_r.toFixed(4)}
-                      </p>
-                      <span className="text-[9px] text-[var(--text-5)]">-1.0 (segregation) to +1.0 (colocalized)</span>
-                    </div>
-
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                      <p className="text-[10px] text-[var(--text-4)]">Manders' M1 (Ch1 in Ch2)</p>
-                      <p className="text-[18px] font-bold text-emerald-400 mt-1">
-                        {colocResult.manders_m1.toFixed(4)}
-                      </p>
-                      <span className="text-[9px] text-[var(--text-5)]">Fraction of Ch1 coincident with Ch2</span>
-                    </div>
-
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                      <p className="text-[10px] text-[var(--text-4)]">Manders' M2 (Ch2 in Ch1)</p>
-                      <p className="text-[18px] font-bold text-emerald-400 mt-1">
-                        {colocResult.manders_m2.toFixed(4)}
-                      </p>
-                      <span className="text-[9px] text-[var(--text-5)]">Fraction of Ch2 coincident with Ch1</span>
-                    </div>
-
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                      <p className="text-[10px] text-[var(--text-4)]">Costes Auto Threshold</p>
-                      <p className="text-[14px] font-semibold text-[var(--text-2)] mt-1">
-                        T1: {colocResult.costes_threshold_ch1.toFixed(1)} | T2: {colocResult.costes_threshold_ch2.toFixed(1)}
-                      </p>
-                      <span className="text-[9px] text-[var(--text-5)]">N = {colocResult.sample_count} pixels</span>
-                    </div>
+                {colocResp ? (
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
+                    <MetricCard
+                      label="Pearson Correlation (PCC)"
+                      value={colocResp.result.pearson_r.toFixed(4)}
+                      hint="-1.0 segregation to +1.0 linear correlation"
+                      color="text-[#32D5E8]"
+                    />
+                    <MetricCard
+                      label="Thresholded Manders tM1"
+                      value={colocResp.result.manders_m1.toFixed(4)}
+                      hint={`Ch1 fraction where Ch2 ≥ ${colocResp.result.costes_threshold_ch2}`}
+                      color="text-emerald-400"
+                    />
+                    <MetricCard
+                      label="Thresholded Manders tM2"
+                      value={colocResp.result.manders_m2.toFixed(4)}
+                      hint={`Ch2 fraction where Ch1 ≥ ${colocResp.result.costes_threshold_ch1}`}
+                      color="text-emerald-400"
+                    />
+                    <MetricCard
+                      label="Manders Overlap R (MOC)"
+                      value={colocResp.result.manders_overlap_r.toFixed(4)}
+                      hint="Intensity-weighted overlap coefficient"
+                      color="text-purple-400"
+                    />
+                    <MetricCard
+                      label="Li's ICQ"
+                      value={colocResp.result.li_icq.toFixed(4)}
+                      hint="[-0.5 segregated .. +0.5 dependent]"
+                      color="text-amber-400"
+                    />
+                    <MetricCard
+                      label="Costes Thresholds & Area"
+                      value={`T1:${colocResp.result.costes_threshold_ch1} | T2:${colocResp.result.costes_threshold_ch2}`}
+                      hint={`${(colocResp.result.colocalized_fraction * 100).toFixed(1)}% pixels above both thresholds`}
+                      color="text-[var(--text-1)]"
+                    />
                   </div>
                 ) : (
-                  <div className="text-center py-8 text-[var(--text-5)] text-[12px]">
-                    No analysis results yet. Load channels and click "Run Colocalization".
+                  <div className="text-center py-6 text-[var(--text-5)] text-[12px]">
+                    Load images or split RGB channels and click "Run Colocalization Analysis".
                   </div>
                 )}
               </div>
@@ -613,71 +969,134 @@ export default function SpatialAnalysis() {
           {/* VIEWPORT: DIRECTIONALITY */}
           {activeTab === "directionality" && (
             <div className="flex-1 flex flex-col gap-3 min-h-0">
-              <div className="h-[240px] glass-card p-2 flex items-center justify-center relative overflow-hidden">
-                {dirImagePreview ? (
-                  <img src={dirImagePreview} alt="Fibers" className="max-h-full object-contain rounded" />
-                ) : (
-                  <span className="text-[11px] text-[var(--text-5)]">Select fiber structure image</span>
+              <div className="flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setShowOverlayImg((v) => !v)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-medium border flex items-center gap-1.5 cursor-pointer ${
+                      showOverlayImg && dirResp
+                        ? "bg-[#32D5E8]/15 border-[#32D5E8]/40 text-[#32D5E8]"
+                        : "bg-white/[0.03] border-white/[0.07] text-[var(--text-4)]"
+                    }`}
+                  >
+                    <Eye size={12} /> {showOverlayImg && dirResp ? "Orientation Overlay" : "Source Image"}
+                  </button>
+                </div>
+                {dirInfo && (
+                  <span className="text-[10px] font-mono text-[var(--text-4)]">
+                    Tip: Drag rectangle on source to select ROI
+                  </span>
                 )}
               </div>
 
-              {/* Metrics */}
-              <div className="flex-1 glass-card p-4 overflow-y-auto">
-                <h3 className="text-[13px] font-semibold text-[var(--text-2)] mb-3 flex items-center gap-2">
-                  <Compass size={16} className="text-[#5BA8F5]" />
-                  Fiber Orientation & Anisotropy Index
-                </h3>
+              <div className="flex-[1.2] min-h-[220px] grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="md:col-span-2 glass-card p-2 flex items-center justify-center relative overflow-hidden">
+                  {dirResp && showOverlayImg ? (
+                    <img
+                      src={dirResp.overlay_base64}
+                      alt="Orientation map"
+                      className="max-w-full max-h-full object-contain rounded"
+                    />
+                  ) : dirInfo ? (
+                    <div className="relative max-h-full max-w-full flex items-center justify-center">
+                      <img
+                        ref={dirImgRef}
+                        src={dirInfo.preview_base64}
+                        alt="Fibers"
+                        draggable={false}
+                        onMouseDown={(e) => setDragRoiStart(toImageCoords(e, dirInfo.width, dirInfo.height))}
+                        onMouseUp={(e) => {
+                          if (!dragRoiStart) return;
+                          const end = toImageCoords(e, dirInfo.width, dirInfo.height);
+                          const x = Math.min(dragRoiStart.x, end.x);
+                          const y = Math.min(dragRoiStart.y, end.y);
+                          const w = Math.abs(end.x - dragRoiStart.x);
+                          const h = Math.abs(end.y - dragRoiStart.y);
+                          setDragRoiStart(null);
+                          if (w >= 12 && h >= 12) setDirRoi([x, y, w, h]);
+                        }}
+                        className="max-w-full max-h-[260px] object-contain rounded cursor-crosshair select-none"
+                      />
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-[var(--text-5)]">Select fiber structure image</span>
+                  )}
+                </div>
 
-                {dirResult ? (
-                  <div className="flex flex-col gap-4">
-                    <div className="grid grid-cols-3 gap-3">
-                      <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                        <p className="text-[10px] text-[var(--text-4)]">Dominant Angle (θ)</p>
-                        <p className="text-[18px] font-bold text-[#5BA8F5] mt-1">
-                          {dirResult.dominant_direction_deg.toFixed(1)}°
-                        </p>
-                        <span className="text-[9px] text-[var(--text-5)]">Principal alignment axis</span>
-                      </div>
+                {/* Polar Rose Plot */}
+                <div className="glass-card p-2 flex flex-col items-center justify-center">
+                  <span className="text-[10px] font-semibold text-[var(--text-4)] mb-1">Polar Orientation Rose Plot</span>
+                  {dirResp ? (
+                    <RosePlotSvg bins={dirResp.result.bin_centers} counts={dirResp.result.bin_counts} />
+                  ) : (
+                    <span className="text-[11px] text-[var(--text-5)]">No rose data yet</span>
+                  )}
+                </div>
+              </div>
 
-                      <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                        <p className="text-[10px] text-[var(--text-4)]">Angular Dispersion (σ)</p>
-                        <p className="text-[18px] font-bold text-amber-400 mt-1">
-                          ±{dirResult.dispersion_deg.toFixed(1)}°
-                        </p>
-                        <span className="text-[9px] text-[var(--text-5)]">Standard angular deviation</span>
-                      </div>
-
-                      <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                        <p className="text-[10px] text-[var(--text-4)]">Anisotropy Index</p>
-                        <p className="text-[18px] font-bold text-emerald-400 mt-1">
-                          {dirResult.anisotropy_index.toFixed(3)}
-                        </p>
-                        <span className="text-[9px] text-[var(--text-5)]">0 (isotropic) to 1.0 (pure alignment)</span>
-                      </div>
+              {/* Directionality Metrics & Bar+Fit */}
+              <div className="flex-1 min-h-0 glass-card p-3.5 overflow-y-auto">
+                {dirResp ? (
+                  <div className="flex flex-col gap-3">
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+                      <MetricCard
+                        label="Dominant Angle (θ)"
+                        value={`${dirResp.result.dominant_direction_deg.toFixed(1)}°`}
+                        hint="Principal fiber alignment axis"
+                        color="text-[#32D5E8]"
+                      />
+                      <MetricCard
+                        label="Angular Dispersion (σ)"
+                        value={`±${dirResp.result.dispersion_deg.toFixed(1)}°`}
+                        hint="Circular standard deviation"
+                        color="text-amber-400"
+                      />
+                      <MetricCard
+                        label="Anisotropy Index"
+                        value={dirResp.result.anisotropy_index.toFixed(3)}
+                        hint="(Peak - Valley) / (Peak + Valley)"
+                        color="text-emerald-400"
+                      />
+                      <MetricCard
+                        label="Vector Coherency"
+                        value={dirResp.result.coherency.toFixed(3)}
+                        hint="Resultant mean vector length (0–1)"
+                        color="text-purple-400"
+                      />
                     </div>
 
-                    {/* Angular Histogram Bars */}
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                      <p className="text-[10px] text-[var(--text-4)] mb-2">Angular Distribution (0° to 180°)</p>
-                      <div className="flex items-end gap-1 h-20 w-full">
-                        {dirResult.bin_counts.map((cnt, i) => {
-                          const maxCnt = Math.max(...dirResult.bin_counts, 1);
+                    <div className="bg-white/[0.03] p-2.5 rounded-xl border border-white/10">
+                      <p className="text-[10px] text-[var(--text-4)] mb-1.5">
+                        Angular Distribution Histogram & Circular Gaussian Fit (0°–180°)
+                      </p>
+                      <div className="flex items-end gap-1 h-20 w-full relative">
+                        {dirResp.result.bin_counts.map((cnt, i) => {
+                          const maxCnt = Math.max(...dirResp.result.bin_counts, 1);
                           const hPct = Math.min(100, (cnt / maxCnt) * 100);
+                          const fitPct = Math.min(100, ((dirResp.result.gaussian_fit[i] || 0) / maxCnt) * 100);
                           return (
                             <div
                               key={i}
-                              title={`${dirResult.bin_centers[i]?.toFixed(0)}°: ${cnt} px`}
-                              className="flex-1 bg-[#5BA8F5]/80 hover:bg-[#5BA8F5] transition-all rounded-t-sm"
-                              style={{ height: `${hPct}%` }}
-                            />
+                              title={`${dirResp.result.bin_centers[i]?.toFixed(0)}°: ${cnt.toFixed(0)}`}
+                              className="flex-1 h-full flex items-end relative group"
+                            >
+                              <div
+                                className="w-full bg-[#32D5E8]/75 group-hover:bg-[#32D5E8] transition-all rounded-t-sm"
+                                style={{ height: `${hPct}%` }}
+                              />
+                              <div
+                                className="absolute left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-amber-400 pointer-events-none"
+                                style={{ bottom: `calc(${fitPct}% - 3px)` }}
+                              />
+                            </div>
                           );
                         })}
                       </div>
                     </div>
                   </div>
                 ) : (
-                  <div className="text-center py-8 text-[var(--text-5)] text-[12px]">
-                    Select an image and run directionality analysis to compute anisotropy.
+                  <div className="text-center py-6 text-[var(--text-5)] text-[12px]">
+                    Select a collagen/cytoskeleton image and run directionality analysis.
                   </div>
                 )}
               </div>
@@ -687,77 +1106,210 @@ export default function SpatialAnalysis() {
           {/* VIEWPORT: REGISTRATION */}
           {activeTab === "registration" && (
             <div className="flex-1 flex flex-col gap-3 min-h-0">
-              <div className="grid grid-cols-3 gap-3 h-[240px]">
-                <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
-                  <span className="absolute top-2 left-2 text-[10px] font-semibold text-cyan-400 bg-black/40 px-2 py-0.5 rounded">
-                    Fixed Reference
-                  </span>
-                  {fixedPreview ? (
-                    <img src={fixedPreview} alt="Fixed" className="max-h-full object-contain rounded" />
-                  ) : (
-                    <span className="text-[11px] text-[var(--text-5)]">Select Fixed</span>
-                  )}
+              {/* Top Comparison Mode Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: "side", label: "Landmark Picker / Side-by-Side" },
+                      { id: "checkerboard", label: "Checkerboard" },
+                      { id: "blend", label: "Blend Slider" },
+                      { id: "difference", label: "Difference Heatmap" },
+                      { id: "anaglyph", label: "Red-Cyan Anaglyph" },
+                    ] as const
+                  ).map((v) => (
+                    <button
+                      key={v.id}
+                      onClick={() => setRegView(v.id)}
+                      disabled={v.id !== "side" && !regResp}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all disabled:opacity-35 cursor-pointer ${
+                        regView === v.id
+                          ? "bg-[#32D5E8]/15 border-[#32D5E8]/40 text-[#32D5E8]"
+                          : "bg-white/[0.03] border-white/[0.07] text-[var(--text-4)] hover:text-[var(--text-2)]"
+                      }`}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
                 </div>
 
-                <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
-                  <span className="absolute top-2 left-2 text-[10px] font-semibold text-amber-400 bg-black/40 px-2 py-0.5 rounded">
-                    Original Moving
-                  </span>
-                  {movingPreview ? (
-                    <img src={movingPreview} alt="Moving" className="max-h-full object-contain rounded" />
-                  ) : (
-                    <span className="text-[11px] text-[var(--text-5)]">Select Moving</span>
-                  )}
-                </div>
-
-                <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
-                  <span className="absolute top-2 left-2 text-[10px] font-semibold text-emerald-400 bg-black/40 px-2 py-0.5 rounded">
-                    Aligned (Affine Resampled)
-                  </span>
-                  {alignedPreview ? (
-                    <img src={alignedPreview} alt="Aligned" className="max-h-full object-contain rounded" />
-                  ) : (
-                    <span className="text-[11px] text-[var(--text-5)]">Execute to see aligned result</span>
-                  )}
-                </div>
+                {regView === "blend" && regResp && (
+                  <div className="flex items-center gap-2 text-[10px]">
+                    <span className="text-[var(--text-4)]">Aligned Opacity: {Math.round(blendOpacity * 100)}%</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(blendOpacity * 100)}
+                      onChange={(e) => setBlendOpacity(Number(e.target.value) / 100)}
+                      className="w-24"
+                    />
+                  </div>
+                )}
+                {regView === "checkerboard" && (
+                  <div className="flex items-center gap-1.5 text-[10px]">
+                    <span className="text-[var(--text-4)]">Tile:</span>
+                    {[32, 64, 128].map((sz) => (
+                      <button
+                        key={sz}
+                        onClick={() => setCheckerSize(sz)}
+                        className={`px-1.5 py-0.5 rounded font-mono cursor-pointer ${
+                          checkerSize === sz ? "bg-[#32D5E8]/20 text-[#32D5E8]" : "bg-white/5 text-[var(--text-4)]"
+                        }`}
+                      >
+                        {sz}px
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {/* Registration Metrics */}
-              <div className="flex-1 glass-card p-4 overflow-y-auto">
-                <h3 className="text-[13px] font-semibold text-[var(--text-2)] mb-3 flex items-center gap-2">
-                  <GitFork size={16} className="text-[#5BA8F5]" />
-                  Registration Accuracy & Affine Transformation Matrix
+              {/* Viewport Cards */}
+              {regView === "side" ? (
+                <div className={`grid gap-3 flex-[1.2] min-h-[220px] ${regResp ? "grid-cols-3" : "grid-cols-2"}`}>
+                  {/* Fixed Image with Interactive Marker Overlay */}
+                  <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
+                    <span className="absolute top-2 left-2 text-[10px] font-semibold text-[#32D5E8] bg-black/65 px-2 py-0.5 rounded z-10">
+                      Fixed Reference {!autoAlign && pickingPhase === "fixed" ? "• Click Here" : ""}
+                    </span>
+                    {fixedInfo ? (
+                      <div className="relative inline-flex max-w-full max-h-full">
+                        <img
+                          ref={fixedImgRef}
+                          src={fixedInfo.preview_base64}
+                          alt="Fixed"
+                          onClick={handlePickFixedPoint}
+                          className={`max-w-full max-h-[250px] object-contain rounded ${
+                            !autoAlign ? "cursor-crosshair" : ""
+                          }`}
+                        />
+                        {landmarks.map((lm, i) => (
+                          <LandmarkPin
+                            key={i}
+                            index={i + 1}
+                            xPct={(lm.target.x / fixedInfo.width) * 100}
+                            yPct={(lm.target.y / fixedInfo.height) * 100}
+                            color="#32D5E8"
+                          />
+                        ))}
+                        {pendingTarget && (
+                          <LandmarkPin
+                            index={landmarks.length + 1}
+                            xPct={(pendingTarget.x / fixedInfo.width) * 100}
+                            yPct={(pendingTarget.y / fixedInfo.height) * 100}
+                            color="#20C997"
+                            pulsing
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-5)]">Select Fixed Reference</span>
+                    )}
+                  </div>
+
+                  {/* Moving Image with Interactive Marker Overlay */}
+                  <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
+                    <span className="absolute top-2 left-2 text-[10px] font-semibold text-amber-400 bg-black/65 px-2 py-0.5 rounded z-10">
+                      Moving Slide {!autoAlign && pickingPhase === "moving" ? "• Click Matching Point" : ""}
+                    </span>
+                    {movingInfo ? (
+                      <div className="relative inline-flex max-w-full max-h-full">
+                        <img
+                          ref={movingImgRef}
+                          src={movingInfo.preview_base64}
+                          alt="Moving"
+                          onClick={handlePickMovingPoint}
+                          className={`max-w-full max-h-[250px] object-contain rounded ${
+                            !autoAlign ? "cursor-crosshair" : ""
+                          }`}
+                        />
+                        {landmarks.map((lm, i) => (
+                          <LandmarkPin
+                            key={i}
+                            index={i + 1}
+                            xPct={(lm.source.x / movingInfo.width) * 100}
+                            yPct={(lm.source.y / movingInfo.height) * 100}
+                            color="#F59E0B"
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-5)]">Select Moving Slide</span>
+                    )}
+                  </div>
+
+                  {regResp && (
+                    <div className="glass-card p-2 flex flex-col items-center justify-center relative overflow-hidden">
+                      <span className="absolute top-2 left-2 text-[10px] font-semibold text-emerald-400 bg-black/65 px-2 py-0.5 rounded z-10">
+                        Aligned Output (RGBA)
+                      </span>
+                      <img src={regResp.aligned_base64} alt="Aligned" className="max-w-full max-h-full object-contain rounded" />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex-[1.2] min-h-[220px] glass-card p-3 flex items-center justify-center relative overflow-hidden">
+                  {regView === "blend" && fixedInfo && regResp && (
+                    <div className="relative max-w-full max-h-full flex items-center justify-center">
+                      <img src={fixedInfo.preview_base64} alt="Fixed" className="max-w-full max-h-[260px] object-contain rounded" />
+                      <img
+                        src={regResp.aligned_base64}
+                        alt="Aligned Blend"
+                        className="absolute inset-0 w-full h-full object-contain rounded"
+                        style={{ opacity: blendOpacity }}
+                      />
+                    </div>
+                  )}
+                  {regView === "checkerboard" && regResp && (
+                    <img src={regResp.checkerboard_base64} alt="Checkerboard" className="max-w-full max-h-full object-contain rounded" />
+                  )}
+                  {regView === "difference" && regResp && (
+                    <img src={regResp.difference_base64} alt="Difference Heatmap" className="max-w-full max-h-full object-contain rounded" />
+                  )}
+                  {regView === "anaglyph" && regResp && (
+                    <img src={regResp.anaglyph_base64} alt="Red-Cyan Anaglyph" className="max-w-full max-h-full object-contain rounded" />
+                  )}
+                </div>
+              )}
+
+              {/* Quantitative Metrics */}
+              <div className="flex-1 min-h-0 glass-card p-3.5 overflow-y-auto">
+                <h3 className="text-[12px] font-semibold text-[var(--text-2)] mb-2.5 flex items-center gap-2">
+                  <GitFork size={15} className="text-[#32D5E8]" />
+                  Registration Metrics, Decomposition & Matrix
                 </h3>
-
-                {estimatedAffine && regMetrics ? (
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                      <p className="text-[10px] text-[var(--text-4)]">Mean Squared Error (MSE)</p>
-                      <p className="text-[18px] font-bold text-amber-400 mt-1">
-                        {regMetrics.mse.toFixed(2)}
-                      </p>
-                      <span className="text-[9px] text-[var(--text-5)]">Pixel intensity difference</span>
-                    </div>
-
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                      <p className="text-[10px] text-[var(--text-4)]">Normalized Cross Correlation</p>
-                      <p className="text-[18px] font-bold text-emerald-400 mt-1">
-                        {regMetrics.ncc.toFixed(4)}
-                      </p>
-                      <span className="text-[9px] text-[var(--text-5)]">1.0 = perfect alignment</span>
-                    </div>
-
-                    <div className="bg-white/5 p-3 rounded-xl border border-white/10 text-[10px]">
-                      <p className="text-[var(--text-4)] mb-1">Affine Matrix [A, B, Tx; C, D, Ty]</p>
-                      <div className="font-mono bg-black/30 p-1.5 rounded text-[var(--text-2)]">
-                        [{estimatedAffine.a.toFixed(2)}, {estimatedAffine.b.toFixed(2)}, {estimatedAffine.tx.toFixed(1)}]<br />
-                        [{estimatedAffine.c.toFixed(2)}, {estimatedAffine.d.toFixed(2)}, {estimatedAffine.ty.toFixed(1)}]
+                {regResp ? (
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+                    <MetricCard
+                      label="Normalized Cross Correlation"
+                      value={regResp.metrics.ncc.toFixed(4)}
+                      hint="1.0000 = exact intensity correlation"
+                      color="text-emerald-400"
+                    />
+                    <MetricCard
+                      label="Mean Squared Error (MSE)"
+                      value={regResp.metrics.mse.toFixed(1)}
+                      hint={`Residual Landmark RMS: ${regResp.residuals.rms_error.toFixed(2)} px`}
+                      color="text-amber-400"
+                    />
+                    <MetricCard
+                      label="Estimated Motion"
+                      value={`Δ(${regResp.decomposition.tx.toFixed(1)}, ${regResp.decomposition.ty.toFixed(1)}) px`}
+                      hint={`Rot: ${regResp.decomposition.rotation_deg.toFixed(2)}° • Scale: ${regResp.decomposition.scale_x.toFixed(3)}×`}
+                      color="text-[#32D5E8]"
+                    />
+                    <div className="bg-white/[0.04] p-2.5 rounded-xl border border-white/10 text-[10px]">
+                      <p className="text-[var(--text-4)] mb-1">Affine Matrix</p>
+                      <div className="font-mono bg-black/35 p-1.5 rounded text-[var(--text-2)] leading-tight">
+                        [{regResp.transform.a.toFixed(3)}, {regResp.transform.c.toFixed(3)}, {regResp.transform.tx.toFixed(1)}]
+                        <br />
+                        [{regResp.transform.b.toFixed(3)}, {regResp.transform.d.toFixed(3)}, {regResp.transform.ty.toFixed(1)}]
                       </div>
                     </div>
                   </div>
                 ) : (
-                  <div className="text-center py-8 text-[var(--text-5)] text-[12px]">
-                    Select fixed and moving images with landmarks to calculate affine registration.
+                  <div className="text-center py-6 text-[var(--text-5)] text-[12px]">
+                    Load Fixed & Moving images, click matching landmark pairs (or enable Auto-Align), and run alignment.
                   </div>
                 )}
               </div>
@@ -766,5 +1318,153 @@ export default function SpatialAnalysis() {
         </div>
       </div>
     </div>
+  );
+}
+
+function MetricCard({ label, value, hint, color }: { label: string; value: string; hint: string; color: string }) {
+  return (
+    <div className="bg-white/[0.04] p-2.5 rounded-xl border border-white/10">
+      <p className="text-[10px] text-[var(--text-4)] truncate">{label}</p>
+      <p className={`text-[16px] font-bold font-mono mt-0.5 ${color}`}>{value}</p>
+      <span className="text-[9px] text-[var(--text-5)] block truncate">{hint}</span>
+    </div>
+  );
+}
+
+function LandmarkPin({
+  index,
+  xPct,
+  yPct,
+  color,
+  pulsing,
+}: {
+  index: number;
+  xPct: number;
+  yPct: number;
+  color: string;
+  pulsing?: boolean;
+}) {
+  return (
+    <div
+      className={`absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none flex items-center gap-0.5 ${
+        pulsing ? "animate-pulse" : ""
+      }`}
+      style={{ left: `${xPct}%`, top: `${yPct}%`, zIndex: 20 }}
+    >
+      <span
+        className="w-3.5 h-3.5 rounded-full border-2 border-white flex items-center justify-center text-[8px] font-bold text-[#080D18] shadow-md"
+        style={{ backgroundColor: color }}
+      >
+        {index}
+      </span>
+    </div>
+  );
+}
+
+function CytofluorogramSvg({
+  hist,
+  bins,
+  t1,
+  t2,
+  slope,
+  intercept,
+}: {
+  hist: number[];
+  bins: number;
+  t1: number;
+  t2: number;
+  slope: number;
+  intercept: number;
+}) {
+  const maxVal = Math.max(...hist, 1);
+  const size = 220;
+  const cell = size / bins;
+  const tx1 = (t1 / 255) * size;
+  const ty2 = size - (t2 / 255) * size;
+
+  const yAt0 = size - (intercept / 255) * size;
+  const yAt255 = size - ((slope * 255 + intercept) / 255) * size;
+
+  return (
+    <div className="flex items-center gap-4">
+      <svg width={size} height={size} className="bg-[#080D18] border border-white/15 rounded-lg">
+        {hist.map((count, i) => {
+          if (count === 0) return null;
+          const bx = i % bins;
+          const by = Math.floor(i / bins);
+          const norm = Math.log1p(count) / Math.log1p(maxVal);
+          const fill = `rgba(50, 213, 232, ${(0.15 + norm * 0.85).toFixed(2)})`;
+          return (
+            <rect
+              key={i}
+              x={bx * cell}
+              y={size - (by + 1) * cell}
+              width={cell + 0.5}
+              height={cell + 0.5}
+              fill={fill}
+            />
+          );
+        })}
+        {/* Costes orthogonal regression line */}
+        <line x1={0} y1={yAt0} x2={size} y2={yAt255} stroke="#F59E0B" strokeWidth={1.2} strokeDasharray="4 3" />
+        {/* Costes Threshold Crosshairs */}
+        <line x1={tx1} y1={0} x2={tx1} y2={size} stroke="#E879F9" strokeWidth={1} strokeDasharray="3 3" />
+        <line x1={0} y1={ty2} x2={size} y2={ty2} stroke="#10B981" strokeWidth={1} strokeDasharray="3 3" />
+      </svg>
+      <div className="text-[10px] space-y-1.5 text-[var(--text-3)]">
+        <p className="font-semibold text-[var(--text-1)]">2D Intensity Cytofluorogram</p>
+        <p className="text-[#E879F9]">X-axis: Ch1 Intensity (T1 = {t1})</p>
+        <p className="text-emerald-400">Y-axis: Ch2 Intensity (T2 = {t2})</p>
+        <p className="text-amber-400">Dashed Amber: Costes fit (y = {slope.toFixed(2)}x + {intercept.toFixed(1)})</p>
+      </div>
+    </div>
+  );
+}
+
+function RosePlotSvg({ bins, counts }: { bins: number[]; counts: number[] }) {
+  const maxC = Math.max(...counts, 1);
+  const cx = 100;
+  const cy = 100;
+  const rMax = 78;
+
+  return (
+    <svg width={200} height={200} viewBox="0 0 200 200">
+      {[0.25, 0.5, 0.75, 1].map((frac) => (
+        <circle
+          key={frac}
+          cx={cx}
+          cy={cy}
+          r={rMax * frac}
+          fill="none"
+          stroke="rgba(255,255,255,0.08)"
+          strokeDasharray={frac < 1 ? "2 2" : undefined}
+        />
+      ))}
+      <line x1={cx - rMax - 6} y1={cy} x2={cx + rMax + 6} y2={cy} stroke="rgba(255,255,255,0.12)" />
+      <line x1={cx} y1={cy - rMax - 6} x2={cx} y2={cy + rMax + 6} stroke="rgba(255,255,255,0.12)" />
+      {bins.map((deg, idx) => {
+        const len = (counts[idx] / maxC) * rMax;
+        if (len < 1) return null;
+        const step = 180 / Math.max(1, bins.length);
+        // Plot axial symmetric petals at deg and deg + 180
+        return [deg, deg + 180].map((ang, sIdx) => {
+          const a1 = ((ang - step * 0.45) * Math.PI) / 180;
+          const a2 = ((ang + step * 0.45) * Math.PI) / 180;
+          const x1 = cx + len * Math.cos(a1);
+          const y1 = cy - len * Math.sin(a1);
+          const x2 = cx + len * Math.cos(a2);
+          const y2 = cy - len * Math.sin(a2);
+          return (
+            <path
+              key={`${idx}-${sIdx}`}
+              d={`M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)} Z`}
+              fill="rgba(50, 213, 232, 0.55)"
+              stroke="#32D5E8"
+              strokeWidth={0.7}
+            />
+          );
+        });
+      })}
+    </svg>
   );
 }

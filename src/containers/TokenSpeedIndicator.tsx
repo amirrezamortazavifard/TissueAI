@@ -52,15 +52,15 @@ export const TokenSpeedIndicator = memo(
 
     if (showTokenSpeed) {
       return (
-        <div className="flex items-center gap-2 text-muted-foreground text-xs">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs shrink-0">
           {displaySpeed > 0 && (
-            <div className="flex items-center gap-1">
-              <Gauge size={16} />
+            <div className="flex items-center gap-1 whitespace-nowrap">
+              <Gauge size={14} className="shrink-0" />
               <span>{displaySpeed} tokens/sec</span>
             </div>
           )}
           {displayTokenCount > 0 && (
-            <span className="text-muted-foreground">
+            <span className="text-muted-foreground whitespace-nowrap">
               ({displayTokenCount} tokens)
             </span>
           )}

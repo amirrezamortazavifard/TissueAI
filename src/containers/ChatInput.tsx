@@ -19,7 +19,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuSubContent,
 } from '@/components/ui/dropdown-menu'
-import { ArrowUp, Sparkles } from 'lucide-react'
+import { ArrowUp } from 'lucide-react'
 import {
   IconPhoto,
   IconMusic,
@@ -483,7 +483,7 @@ const ChatInput = memo(function ChatInput({
           useAgentMode.getState().setAgentMode(TEMPORARY_CHAT_ID, true)
           useAgentMode.getState().removeThread(agentModeKey)
         }
-        navigate(`/llm/chat/${TEMPORARY_CHAT_ID}`)
+        navigate(`/agent-workspace/${TEMPORARY_CHAT_ID}`)
       } else {
         // Get project metadata and assistant if projectId is provided
         let projectMetadata:
@@ -539,7 +539,7 @@ const ChatInput = memo(function ChatInput({
           JSON.stringify(messagePayload)
         )
 
-        navigate(`/llm/chat/${newThread.id}`)
+        navigate(`/agent-workspace/${newThread.id}`)
       }
 
       setPrompt('')
@@ -1855,9 +1855,9 @@ const ChatInput = memo(function ChatInput({
 
           <div
             className={cn(
-              'relative z-20 px-0 pb-10 rounded-3xl chat-input-bar',
-              isFocused && 'ring-1 ring-ring/40',
-              isDragOver && 'ring-2 ring-ring/50 border-primary'
+              'relative z-20 flex flex-col rounded-2xl chat-input-bar',
+              isFocused && 'ring-1 ring-[#32D5E8]/40',
+              isDragOver && 'ring-2 ring-[#32D5E8]/60 border-[#32D5E8]'
             )}
             data-drop-zone={dropAcceptsAnything ? 'true' : undefined}
             onDragEnter={dropAcceptsAnything ? handleDragEnter : undefined}
@@ -1996,12 +1996,6 @@ const ChatInput = memo(function ChatInput({
                 ))}
               </div>
             )}
-            {attachments.length === 0 && (
-              <Sparkles
-                className="chat-sparkle-icon absolute left-4 top-3.5 z-10 pointer-events-none"
-                size={16}
-              />
-            )}
             <TextareaAutosize
               dir="auto"
               ref={textareaRef}
@@ -2059,16 +2053,13 @@ const ChatInput = memo(function ChatInput({
               data-gramm_editor={spellCheckChatInput}
               data-gramm_grammarly={spellCheckChatInput}
               className={cn(
-                'bg-transparent pt-4 w-full shrink-0 border-none resize-none outline-0 pr-4',
-                attachments.length === 0 ? 'pl-10' : 'pl-4',
+                'bg-transparent pt-3.5 pb-1.5 px-4 w-full shrink-0 border-none resize-none outline-0 text-sm',
                 rows < maxRows && 'scrollbar-hide',
                 className
               )}
             />
-          </div>
-        </div>
 
-        <div className="absolute z-20 bg-transparent bottom-0 w-full p-2 ">
+        <div className="flex justify-between items-center w-full px-2.5 pb-2 pt-1 border-t border-white/[0.05]">
           <div className="flex justify-between items-center w-full">
             <div className="px-1 flex items-center gap-1 flex-1 min-w-0">
               <div
@@ -2746,6 +2737,8 @@ const ChatInput = memo(function ChatInput({
                 </Button>
               )}
             </div>
+          </div>
+        </div>
           </div>
         </div>
       </div>

@@ -13,16 +13,21 @@ pub struct WsiState {
 }
 
 #[tauri::command]
-pub fn wsi_open_slide(
+pub async fn wsi_open_slide(
     path: String,
     tile_size: Option<u32>,
     state: State<'_, WsiState>,
 ) -> Result<WsiMetadata, String> {
-    let size = tile_size.unwrap_or(256).clamp(128, 1024);
-    let reader = open_slide_auto(&path, size)?;
-    let metadata = reader.metadata().clone();
-    state.registry.register(reader);
-    Ok(metadata)
+    let registry = Arc::clone(&state.registry);
+    tokio::task::spawn_blocking(move || {
+        let size = tile_size.unwrap_or(256).clamp(128, 1024);
+        let reader = open_slide_auto(&path, size)?;
+        let metadata = reader.metadata().clone();
+        registry.register(reader);
+        Ok(metadata)
+    })
+    .await
+    .map_err(|e| format!("WSI open task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -38,53 +43,61 @@ pub fn wsi_get_slide_info(
 }
 
 #[tauri::command]
-pub fn wsi_get_tile(
+pub async fn wsi_get_tile(
     slide_id: String,
     level: u32,
     tile_x: u32,
     tile_y: u32,
     state: State<'_, WsiState>,
 ) -> Result<String, String> {
-    let cache_key = TileKey {
-        slide_id: slide_id.clone(),
-        level,
-        tile_x,
-        tile_y,
-    };
+    let registry = Arc::clone(&state.registry);
+    tokio::task::spawn_blocking(move || {
+        let cache_key = TileKey {
+            slide_id: slide_id.clone(),
+            level,
+            tile_x,
+            tile_y,
+        };
 
-    let cache = state.registry.cache();
-    if let Some(cached_data) = cache.get(&cache_key) {
-        let b64 = general_purpose::STANDARD.encode(&cached_data);
-        return Ok(format!("data:image/jpeg;base64,{}", b64));
-    }
+        let cache = registry.cache();
+        if let Some(cached_data) = cache.get(&cache_key) {
+            let b64 = general_purpose::STANDARD.encode(&cached_data);
+            return Ok(format!("data:image/jpeg;base64,{}", b64));
+        }
 
-    let reader = state
-        .registry
-        .get(&slide_id)
-        .ok_or_else(|| format!("Slide with ID '{}' not found", slide_id))?;
+        let reader = registry
+            .get(&slide_id)
+            .ok_or_else(|| format!("Slide with ID '{}' not found", slide_id))?;
 
-    let jpeg_bytes = reader.read_tile(level, tile_x, tile_y)?;
-    cache.insert(cache_key, jpeg_bytes.clone());
+        let jpeg_bytes = reader.read_tile(level, tile_x, tile_y)?;
+        cache.insert(cache_key, jpeg_bytes.clone());
 
-    let b64 = general_purpose::STANDARD.encode(&jpeg_bytes);
-    Ok(format!("data:image/jpeg;base64,{}", b64))
+        let b64 = general_purpose::STANDARD.encode(&jpeg_bytes);
+        Ok(format!("data:image/jpeg;base64,{}", b64))
+    })
+    .await
+    .map_err(|e| format!("WSI tile task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn wsi_get_thumbnail(
+pub async fn wsi_get_thumbnail(
     slide_id: String,
     max_size: Option<u32>,
     state: State<'_, WsiState>,
 ) -> Result<String, String> {
-    let reader = state
-        .registry
-        .get(&slide_id)
-        .ok_or_else(|| format!("Slide with ID '{}' not found", slide_id))?;
+    let registry = Arc::clone(&state.registry);
+    tokio::task::spawn_blocking(move || {
+        let reader = registry
+            .get(&slide_id)
+            .ok_or_else(|| format!("Slide with ID '{}' not found", slide_id))?;
 
-    let size = max_size.unwrap_or(512).clamp(64, 2048);
-    let jpeg_bytes = reader.get_thumbnail(size)?;
-    let b64 = general_purpose::STANDARD.encode(&jpeg_bytes);
-    Ok(format!("data:image/jpeg;base64,{}", b64))
+        let size = max_size.unwrap_or(512).clamp(64, 2048);
+        let jpeg_bytes = reader.get_thumbnail(size)?;
+        let b64 = general_purpose::STANDARD.encode(&jpeg_bytes);
+        Ok(format!("data:image/jpeg;base64,{}", b64))
+    })
+    .await
+    .map_err(|e| format!("WSI thumbnail task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -111,7 +124,7 @@ pub fn wsi_compute_visible_tiles(
 }
 
 #[tauri::command]
-pub fn wsi_read_region(
+pub async fn wsi_read_region(
     slide_id: String,
     level: u32,
     x: u32,
@@ -120,14 +133,18 @@ pub fn wsi_read_region(
     height: u32,
     state: State<'_, WsiState>,
 ) -> Result<String, String> {
-    let reader = state
-        .registry
-        .get(&slide_id)
-        .ok_or_else(|| format!("Slide with ID '{}' not found", slide_id))?;
+    let registry = Arc::clone(&state.registry);
+    tokio::task::spawn_blocking(move || {
+        let reader = registry
+            .get(&slide_id)
+            .ok_or_else(|| format!("Slide with ID '{}' not found", slide_id))?;
 
-    let jpeg_bytes = reader.read_region(level, x, y, width, height)?;
-    let b64 = general_purpose::STANDARD.encode(&jpeg_bytes);
-    Ok(format!("data:image/jpeg;base64,{}", b64))
+        let jpeg_bytes = reader.read_region(level, x, y, width, height)?;
+        let b64 = general_purpose::STANDARD.encode(&jpeg_bytes);
+        Ok(format!("data:image/jpeg;base64,{}", b64))
+    })
+    .await
+    .map_err(|e| format!("WSI region read task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -137,5 +154,11 @@ pub fn wsi_close_slide(slide_id: String, state: State<'_, WsiState>) -> Result<b
 
 #[tauri::command]
 pub fn wsi_get_cache_stats(state: State<'_, WsiState>) -> Result<TileCacheStats, String> {
+    Ok(state.registry.cache().get_stats())
+}
+
+#[tauri::command]
+pub fn wsi_clear_cache(state: State<'_, WsiState>) -> Result<TileCacheStats, String> {
+    state.registry.cache().clear_all();
     Ok(state.registry.cache().get_stats())
 }

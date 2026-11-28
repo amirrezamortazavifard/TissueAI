@@ -174,6 +174,81 @@ fn message_text(content: &Value) -> String {
     }
 }
 
+/// Extract `(mime_type, base64_data)` from an OpenAI-style `{"type": "image_url", "image_url": {"url": "data:<mime>;base64,<data>"}}` part.
+fn parse_data_url_image(part: &Value) -> Option<(String, String)> {
+    let url = part
+        .get("image_url")
+        .and_then(|v| v.get("url").or(Some(v)))
+        .and_then(|v| v.as_str())?;
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let mime = meta.strip_suffix(";base64")?;
+    if data.is_empty() || mime.is_empty() {
+        return None;
+    }
+    Some((mime.to_string(), data.to_string()))
+}
+
+#[derive(Clone, Copy)]
+enum UserWireTarget {
+    OpenAiResponses,
+    GoogleGemini,
+    Anthropic,
+}
+
+fn convert_user_parts(content: &Value, target: UserWireTarget) -> Value {
+    let Some(parts) = content.as_array() else {
+        let text = message_text(content);
+        return match target {
+            UserWireTarget::OpenAiResponses => json!(text),
+            UserWireTarget::GoogleGemini => json!([{"text": text}]),
+            UserWireTarget::Anthropic => json!([{"type": "text", "text": text}]),
+        };
+    };
+
+    let mut out = Vec::new();
+    for p in parts {
+        let kind = p.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if kind == "image_url" {
+            let url_opt = p
+                .get("image_url")
+                .and_then(|v| v.get("url").or(Some(v)))
+                .and_then(|v| v.as_str());
+            match target {
+                UserWireTarget::OpenAiResponses => {
+                    if let Some(url) = url_opt {
+                        out.push(json!({"type": "input_image", "image_url": url}));
+                    }
+                }
+                UserWireTarget::GoogleGemini => {
+                    if let Some((mime, data)) = parse_data_url_image(p) {
+                        out.push(json!({"inlineData": {"mimeType": mime, "data": data}}));
+                    }
+                }
+                UserWireTarget::Anthropic => {
+                    if let Some((mime, data)) = parse_data_url_image(p) {
+                        out.push(json!({
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": mime, "data": data}
+                        }));
+                    }
+                }
+            }
+        } else if let Some(text) = p.get("text").and_then(|t| t.as_str()) {
+            match target {
+                UserWireTarget::OpenAiResponses => out.push(json!({"type": "input_text", "text": text})),
+                UserWireTarget::GoogleGemini => out.push(json!({"text": text})),
+                UserWireTarget::Anthropic => out.push(json!({"type": "text", "text": text})),
+            }
+        }
+    }
+
+    if out.is_empty() {
+        return convert_user_parts(&Value::String(message_text(content)), target);
+    }
+    Value::Array(out)
+}
+
 impl UpstreamConverter for OpenAIResponsesConverter {
     fn upstream_path(&self, _body: &Value) -> String {
         "/responses".to_string()
@@ -220,7 +295,14 @@ impl UpstreamConverter for OpenAIResponsesConverter {
                             input_items.push(json!({"role": "assistant", "content": text}));
                         }
                     }
-                    _ => input_items.push(json!({"role": role, "content": message_text(&content)})),
+                    _ => input_items.push(json!({
+                        "role": role,
+                        "content": if role == "user" {
+                            convert_user_parts(&content, UserWireTarget::OpenAiResponses)
+                        } else {
+                            json!(message_text(&content))
+                        }
+                    })),
                 }
             }
         }
@@ -586,7 +668,10 @@ impl UpstreamConverter for GoogleGenerateContentConverter {
                             "parts": [{"functionResponse": {"name": name, "response": response}}]
                         }));
                     }
-                    _ => contents.push(json!({"role": "user", "parts": [{"text": message_text(&content)}]})),
+                    _ => contents.push(json!({
+                        "role": "user",
+                        "parts": convert_user_parts(&content, UserWireTarget::GoogleGemini)
+                    })),
                 }
             }
         }
@@ -913,11 +998,13 @@ impl UpstreamConverter for AnthropicMessagesConverter {
                             })],
                         );
                     }
-                    _ => push_merged(
-                        &mut messages,
-                        "user",
-                        vec![json!({"type": "text", "text": message_text(&content)})],
-                    ),
+                    _ => {
+                        let blocks = convert_user_parts(&content, UserWireTarget::Anthropic)
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        push_merged(&mut messages, "user", blocks);
+                    }
                 }
             }
         }
@@ -1925,5 +2012,32 @@ mod anthropic_messages_tests {
         let atc = &arg_chunk["choices"][0]["delta"]["tool_calls"][0];
         assert_eq!(atc["index"], json!(0));
         assert_eq!(atc["function"]["arguments"], json!("{\"a\""));
+    }
+
+    #[test]
+    fn multimodal_image_parts_convert_for_google_and_anthropic() {
+        let req = json!({
+            "model": "vision-model",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Inspect nuclei"},
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}
+                ]
+            }]
+        });
+
+        let g_req = GoogleGenerateContentConverter::new().convert_request(&req);
+        let g_parts = g_req["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(g_parts[0], json!({"text": "Inspect nuclei"}));
+        assert_eq!(g_parts[1], json!({"inlineData": {"mimeType": "image/jpeg", "data": "QUJD"}}));
+
+        let a_req = AnthropicMessagesConverter::new().convert_request(&req);
+        let a_blocks = a_req["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(a_blocks[0], json!({"type": "text", "text": "Inspect nuclei"}));
+        assert_eq!(a_blocks[1], json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"}
+        }));
     }
 }

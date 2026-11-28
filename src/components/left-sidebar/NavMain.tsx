@@ -180,7 +180,7 @@ export function NavMain() {
     () => setSearchOpen(true),
     () => {
       useAgentMode.getState().removeThread(TEMPORARY_CHAT_ID)
-      navigate('/llm/chat')
+      navigate('/agent-workspace')
     },
     () => {
       useAgentMode.getState().setAgentMode(TEMPORARY_CHAT_ID, true)

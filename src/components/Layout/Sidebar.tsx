@@ -11,9 +11,7 @@ import {
   Compass,
   Network,
   Bot,
-  MessageSquare,
   Cpu,
-  Puzzle,
   Heart,
   HelpCircle,
   Info,
@@ -56,10 +54,8 @@ const navGroups: NavGroup[] = [
   {
     name: "AI & Models",
     items: [
-      { to: "/llm", icon: <Cpu size={18} />, label: "Model Manager" },
-      { to: "/llm/chat", icon: <MessageSquare size={18} />, label: "AI Chat" },
-      { to: "/agent-workspace", icon: <Bot size={18} />, label: "Agent Workspace" },
-      { to: "/mcp-settings", icon: <Puzzle size={18} />, label: "MCP Tools" },
+      { to: "/llm", icon: <Cpu size={18} />, label: "Model & MCP Manager" },
+      { to: "/agent-workspace", icon: <Bot size={18} />, label: "Agent & AI Chat" },
     ],
   },
   {
@@ -84,9 +80,8 @@ export default function Sidebar() {
 
   return (
     <aside
-      className={`h-full flex flex-col py-4 bg-[#0B1220] border-r border-white/[0.07] shrink-0 z-20 relative overflow-hidden transition-all duration-300 ${
-        collapsed ? "w-[68px]" : "w-[240px]"
-      }`}
+      className={`h-full flex flex-col py-4 bg-[#0B1220] border-r border-white/[0.07] shrink-0 z-20 relative overflow-hidden transition-all duration-300 ${collapsed ? "w-[68px]" : "w-[240px]"
+        }`}
     >
       {/* Header / Brand */}
       <div className={`flex items-center px-4 mb-4 relative z-10 ${collapsed ? "justify-center" : "justify-between"}`}>
@@ -125,7 +120,7 @@ export default function Sidebar() {
       )}
 
       {/* Nav Items List */}
-      <nav className="flex-1 overflow-y-auto px-2 space-y-4 relative z-10 scrollbar-thin">
+      <nav className="flex-1 overflow-y-auto px-2 space-y-2.5 relative z-10 scrollbar-thin">
         {navGroups.map((group) => (
           <div key={group.name} className="space-y-0.5">
             {!collapsed && (
@@ -140,12 +135,10 @@ export default function Sidebar() {
                 end={item.to === "/"}
                 title={collapsed ? item.label : undefined}
                 className={({ isActive }) =>
-                  `group relative flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-200 ${
-                    collapsed ? "justify-center w-10 h-10 mx-auto" : "w-full"
-                  } ${
-                    isActive
-                      ? "bg-[#32D5E8]/10 text-[#32D5E8]"
-                      : "text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.03]"
+                  `group relative flex items-center gap-3 px-3 py-1.5 rounded-xl text-xs font-medium transition-all duration-200 ${collapsed ? "justify-center w-9 h-9 mx-auto" : "w-full"
+                  } ${isActive
+                    ? "bg-[#32D5E8]/10 text-[#32D5E8]"
+                    : "text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.03]"
                   }`
                 }
               >

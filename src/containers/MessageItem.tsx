@@ -309,10 +309,10 @@ export const MessageItem = memo(
             <div className="flex justify-end w-full h-full text-start wrap-break-word whitespace-normal">
               <div
                 className={cn(
-                  'relative px-4 py-2.5 rounded-2xl inline-block max-w-[80%]',
+                  'relative px-4 py-2.5 rounded-2xl inline-block max-w-[82%] shadow-sm',
                   coloredUserBubble
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-secondary text-foreground sd-user-bubble-alt'
+                    ? 'bg-[#32D5E8]/15 border border-[#32D5E8]/30 text-[#E8EEF8]'
+                    : 'bg-white/[0.06] border border-white/[0.08] text-foreground sd-user-bubble-alt'
                 )}
               >
                 {/* Show attached files if any */}
@@ -345,7 +345,7 @@ export const MessageItem = memo(
               </div>
             </div>
           ) : (
-            <>
+            <div dir="auto">
               <RenderMarkdown
                 content={
                   grounding && !isStreaming
@@ -360,7 +360,7 @@ export const MessageItem = memo(
                 messageId={message.id}
                 isAnimating={isAnimating}
               />
-            </>
+            </div>
           )}
         </div>
       )
@@ -867,15 +867,15 @@ export const MessageItem = memo(
 
         {/* Message actions for assistant messages (non-tool) */}
         {message.role === 'assistant' && (
-            <div className="flex items-center gap-2 text-muted-foreground text-xs">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 mt-1.5 text-muted-foreground text-xs">
               {!isStreaming && (
-                <span className="text-muted-foreground">
+                <span className="text-muted-foreground whitespace-nowrap shrink-0">
                   {formatDate(createdAt)}
                 </span>
               )}
               <div
                 className={cn(
-                  'flex items-center gap-1 sd-actions-pill',
+                  'flex items-center gap-1 sd-actions-pill shrink-0',
                   (isStreaming || hideActions) && 'hidden'
                 )}
               >

@@ -1,11 +1,25 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useSceneStore } from "@/stores/sceneStore";
 import SceneViewport from "./SceneViewport";
 import ModelLibrary from "./panels/ModelLibrary";
 import ToolsPanel from "./panels/ToolsPanel";
 import FilePanel from "./panels/FilePanel";
 import SceneHierarchy from "./panels/SceneHierarchy";
-import { Box, Wrench, FolderOpen, List, HelpCircle } from "lucide-react";
+import {
+  Box,
+  Wrench,
+  FolderOpen,
+  List,
+  HelpCircle,
+  Move,
+  RotateCw,
+  Maximize2,
+  Ruler,
+  Crosshair,
+  Undo2,
+  Redo2,
+  Trash2,
+} from "lucide-react";
 
 type TabId = "models" | "tools" | "file" | "scene";
 
@@ -20,45 +34,211 @@ export default function ThreeViewer() {
   const [activeTab, setActiveTab] = useState<TabId>("models");
   const [showHelp, setShowHelp] = useState(false);
 
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+  const selectedId = useSceneStore((s) => s.selectedId);
+  const gizmoMode = useSceneStore((s) => s.gizmoMode);
+  const setGizmoMode = useSceneStore((s) => s.setGizmoMode);
+  const measureMode = useSceneStore((s) => s.measureMode);
+  const setMeasureMode = useSceneStore((s) => s.setMeasureMode);
+  const measurePoints = useSceneStore((s) => s.measurePoints);
+  const clearMeasurePoints = useSceneStore((s) => s.clearMeasurePoints);
+  const requestFocusSelected = useSceneStore((s) => s.requestFocusSelected);
+  const removeObject = useSceneStore((s) => s.removeObject);
+  const undo = useSceneStore((s) => s.undo);
+  const redo = useSceneStore((s) => s.redo);
+  const canUndo = useSceneStore((s) => s.past.length > 0);
+  const canRedo = useSceneStore((s) => s.future.length > 0);
+
+  // Global keyboard shortcuts (Gizmo modes W/E/R, Focus F, Undo/Redo, Delete)
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const lower = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && lower === "z" && !e.shiftKey) {
+        e.preventDefault();
+        useSceneStore.getState().undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (lower === "y" || (lower === "z" && e.shiftKey))) {
+        e.preventDefault();
+        useSceneStore.getState().redo();
+        return;
+      }
+
+      if (lower === "w") setGizmoMode("translate");
+      else if (lower === "e") setGizmoMode("rotate");
+      else if (lower === "r") setGizmoMode("scale");
+      else if (lower === "f") requestFocusSelected();
+      else if (e.key === "Escape") {
+        setMeasureMode(false);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
+        removeObject(selectedId);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, [selectedId, setGizmoMode, requestFocusSelected, setMeasureMode, removeObject]);
+
+  // Arrow keys nudge selected object cleanly
+  const handleViewportKeyDown = useCallback((e: React.KeyboardEvent) => {
     const state = useSceneStore.getState();
-    const selectedId = state.selectedId;
-    if (!selectedId) return;
-    const obj = state.objects.find((o) => o.id === selectedId);
+    if (!state.selectedId) return;
+    const obj = state.objects.find((o) => o.id === state.selectedId);
     if (!obj) return;
 
     const speed = e.shiftKey ? 2.0 : 0.5;
     const pos = [...obj.position] as [number, number, number];
-
-    switch (e.key.toLowerCase()) {
-      case "w": pos[2] -= speed; break;
-      case "s": pos[2] += speed; break;
-      case "a": pos[0] -= speed; break;
-      case "d": pos[0] += speed; break;
-      case "q": pos[1] += speed; break;
-      case "e": pos[1] -= speed; break;
-      default: return;
+    switch (e.key) {
+      case "ArrowUp":
+        pos[2] -= speed;
+        break;
+      case "ArrowDown":
+        pos[2] += speed;
+        break;
+      case "ArrowLeft":
+        pos[0] -= speed;
+        break;
+      case "ArrowRight":
+        pos[0] += speed;
+        break;
+      case "PageUp":
+        pos[1] += speed;
+        break;
+      case "PageDown":
+        pos[1] -= speed;
+        break;
+      default:
+        return;
     }
     e.preventDefault();
-    state.updateObject(selectedId, { position: pos });
+    state.updateObject(obj.id, { position: pos });
   }, []);
 
   return (
     <div className="flex h-full w-full gap-0">
       {/* Left: 3D Viewport */}
       <div className="flex-1 relative overflow-hidden">
-        <SceneViewport onKeyDown={handleKeyDown} />
+        <SceneViewport onKeyDown={handleViewportKeyDown} />
+
+        {/* Top-Center Interactive Transform & Tool HUD */}
+        <div
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 p-1 rounded-xl"
+          style={{
+            background: "rgba(8, 13, 24, 0.84)",
+            backdropFilter: "blur(12px)",
+            border: "1px solid rgba(255, 255, 255, 0.09)",
+          }}
+        >
+          <button
+            type="button"
+            onClick={undo}
+            disabled={!canUndo}
+            className="p-1.5 rounded-lg text-[#8998AE] hover:text-[#E8EEF8] disabled:opacity-30 transition-colors"
+            title="Undo (Ctrl+Z)"
+          >
+            <Undo2 size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={redo}
+            disabled={!canRedo}
+            className="p-1.5 rounded-lg text-[#8998AE] hover:text-[#E8EEF8] disabled:opacity-30 transition-colors"
+            title="Redo (Ctrl+Y)"
+          >
+            <Redo2 size={14} />
+          </button>
+
+          <div className="w-px h-4 bg-white/10 mx-0.5" />
+
+          {(
+            [
+              { id: "translate", label: "Move (W)", icon: <Move size={13} /> },
+              { id: "rotate", label: "Rotate (E)", icon: <RotateCw size={13} /> },
+              { id: "scale", label: "Scale (R)", icon: <Maximize2 size={13} /> },
+            ] as const
+          ).map((mode) => {
+            const active = gizmoMode === mode.id && !measureMode;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => {
+                  setMeasureMode(false);
+                  setGizmoMode(mode.id);
+                }}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors"
+                style={{
+                  background: active ? "var(--primary)" : "transparent",
+                  color: active ? "var(--primary-foreground, #080D18)" : "#8998AE",
+                }}
+                title={mode.label}
+              >
+                {mode.icon}
+                <span className="hidden sm:inline">{mode.label.split(" ")[0]}</span>
+              </button>
+            );
+          })}
+
+          <div className="w-px h-4 bg-white/10 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => setMeasureMode(!measureMode)}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors"
+            style={{
+              background: measureMode ? "var(--primary)" : "transparent",
+              color: measureMode ? "var(--primary-foreground, #080D18)" : "#8998AE",
+            }}
+            title="3D Distance Ruler (µm) — Click two points in scene"
+          >
+            <Ruler size={13} />
+            <span className="hidden sm:inline">Measure</span>
+          </button>
+
+          {measurePoints.length > 0 && (
+            <button
+              type="button"
+              onClick={clearMeasurePoints}
+              className="px-2 py-1 rounded-lg text-[10px] text-red-300 hover:bg-red-500/15"
+              title="Clear ruler points"
+            >
+              Clear
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={requestFocusSelected}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-[#8998AE] hover:text-[#32D5E8] transition-colors"
+            title="Frame Selected / Reset Camera (F)"
+          >
+            <Crosshair size={13} />
+          </button>
+
+          {selectedId && (
+            <button
+              type="button"
+              onClick={() => removeObject(selectedId)}
+              className="p-1.5 rounded-lg text-[#8998AE] hover:text-red-400 transition-colors"
+              title="Delete Selected (Del)"
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
+        </div>
 
         {/* Help overlay */}
         <button
+          type="button"
           onClick={() => setShowHelp(!showHelp)}
           className="absolute bottom-4 left-4 z-10 p-2 rounded-lg transition-all"
           style={{
-            background: "rgba(10,13,20,0.6)",
+            background: "rgba(8, 13, 24, 0.8)",
             backdropFilter: "blur(8px)",
-            border: "1px solid rgba(255,255,255,0.08)",
-            color: "rgba(255,255,255,0.5)",
+            border: "1px solid rgba(255, 255, 255, 0.08)",
+            color: "#8998AE",
           }}
+          title="Keyboard & Navigation Shortcuts"
         >
           <HelpCircle size={16} />
         </button>
@@ -67,65 +247,75 @@ export default function ThreeViewer() {
           <div
             className="absolute bottom-14 left-4 z-10 p-4 rounded-xl w-72"
             style={{
-              background: "rgba(10,13,20,0.85)",
+              background: "rgba(8, 13, 24, 0.92)",
               backdropFilter: "blur(20px)",
-              border: "1px solid rgba(255,255,255,0.08)",
+              border: "1px solid rgba(50, 213, 232, 0.25)",
             }}
           >
-            <div className="text-xs font-semibold text-white/80 mb-2">Keyboard Controls</div>
-            <div className="space-y-1 text-[11px] text-white/50">
-              <div><span className="text-white/70 font-mono">W/A/S/D</span> — Move object (X/Z axis)</div>
-              <div><span className="text-white/70 font-mono">Q/E</span> — Move object (Y axis)</div>
-              <div><span className="text-white/70 font-mono">Shift</span> — Double speed</div>
-              <div><span className="text-white/70 font-mono">1-6</span> — Camera presets</div>
-              <div><span className="text-white/70 font-mono">Left drag</span> — Orbit camera</div>
-              <div><span className="text-white/70 font-mono">Right drag</span> — Pan camera</div>
-              <div><span className="text-white/70 font-mono">Scroll</span> — Zoom</div>
-              <div><span className="text-white/70 font-mono">Click</span> — Select object</div>
+            <div className="text-xs font-semibold text-[#E8EEF8] mb-2">
+              3D Studio Controls
+            </div>
+            <div className="space-y-1 text-[11px] text-[#8998AE]">
+              <div><span className="text-[#32D5E8] font-mono">W / E / R</span> — Move / Rotate / Scale gizmo</div>
+              <div><span className="text-[#32D5E8] font-mono">F</span> — Focus selected object</div>
+              <div><span className="text-[#32D5E8] font-mono">Ctrl+Z / Ctrl+Y</span> — Undo / Redo</div>
+              <div><span className="text-[#32D5E8] font-mono">Arrows / PgUp-Dn</span> — Nudge selected object</div>
+              <div><span className="text-[#32D5E8] font-mono">1–6</span> — Orthogonal camera presets</div>
+              <div><span className="text-[#32D5E8] font-mono">Del</span> — Delete selected object</div>
+              <div><span className="text-[#32D5E8] font-mono">Left / Right drag</span> — Orbit / Pan</div>
             </div>
             <button
+              type="button"
               onClick={() => setShowHelp(false)}
-              className="mt-2 text-[10px] text-white/30 hover:text-white/50"
+              className="mt-2.5 text-[11px] text-[#32D5E8] hover:underline"
             >
               Close
             </button>
           </div>
         )}
 
-        {/* Bottom hint */}
+        {/* Bottom contextual hint */}
         <div
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 text-[11px] text-white/30 px-4 py-1.5 rounded-lg"
+          className="hidden md:block absolute bottom-4 left-1/2 -translate-x-1/2 z-10 text-[11px] px-4 py-1.5 rounded-lg"
           style={{
-            background: "rgba(10,13,20,0.5)",
+            background: "rgba(8, 13, 24, 0.78)",
             backdropFilter: "blur(8px)",
+            border: "1px solid rgba(255,255,255,0.06)",
+            color: "#8998AE",
           }}
         >
-          Click an object to select it. Use the gizmo to move, rotate, or scale. WASD to move selected object.
+          {measureMode
+            ? "Ruler active: click any two points in 3D space to measure distance in µm (Esc to exit)."
+            : "Click any object to edit with the 3D gizmo • W/E/R switch transform mode • F frames selection."}
         </div>
       </div>
 
       {/* Right: Side Panel */}
-      <div className="w-[260px] flex-shrink-0 flex flex-col glass-sidebar">
+      <div className="w-[290px] shrink-0 flex flex-col glass-sidebar border-l border-white/[0.07]">
         {/* Tab Bar */}
-        <div className="flex gap-0.5 p-2 border-b border-white/5">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all flex-1 justify-center ${
-                activeTab === tab.id
-                  ? "bg-white/8 text-white/90 border border-white/10"
-                  : "text-white/40 hover:text-white/60 hover:bg-white/4 border border-transparent"
-              }`}
-            >
-              {tab.icon}
-              {tab.label}
-            </button>
-          ))}
+        <div className="flex gap-1 p-2 border-b border-white/[0.06]">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all flex-1 justify-center"
+                style={{
+                  background: active ? "var(--primary)" : "transparent",
+                  color: active ? "var(--primary-foreground, #080D18)" : "#8998AE",
+                }}
+              >
+                {tab.icon}
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Tab Content */}
-        <div className="flex-1 overflow-y-auto p-3">
+        <div className="flex-1 overflow-y-auto p-3.5">
           {activeTab === "models" && <ModelLibrary />}
           {activeTab === "tools" && <ToolsPanel />}
           {activeTab === "file" && <FilePanel />}

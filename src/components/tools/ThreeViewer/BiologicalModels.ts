@@ -1,6 +1,21 @@
 import * as THREE from "three";
 import { BiologicalModelType } from "@/stores/sceneStore";
 
+/** Deterministic PRNG seeded from an arbitrary string so cell branches stay stable across re-renders */
+function createSeededRandom(seedStr: string): () => number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return () => {
+    h += 0x6d2b79f5;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function createErythrocyte(): THREE.BufferGeometry {
   const geometry = new THREE.TorusGeometry(2, 0.8, 32, 64);
   const positions = geometry.attributes.position;
@@ -17,7 +32,8 @@ function createErythrocyte(): THREE.BufferGeometry {
   return geometry;
 }
 
-function createNeuron(): THREE.Group {
+function createNeuron(seed = "neuron"): THREE.Group {
+  const rand = createSeededRandom(seed);
   const group = new THREE.Group();
 
   const somaGeo = new THREE.SphereGeometry(1.2, 32, 32);
@@ -31,7 +47,7 @@ function createNeuron(): THREE.Group {
 
   for (let i = 0; i < 6; i++) {
     const angle = (i / 6) * Math.PI * 2;
-    const len = 1.5 + Math.random() * 2;
+    const len = 1.5 + rand() * 2;
     const dendGeo = new THREE.CylinderGeometry(0.08, 0.12, len, 8);
     const dend = new THREE.Mesh(dendGeo);
     const dirX = Math.cos(angle);
@@ -42,7 +58,7 @@ function createNeuron(): THREE.Group {
     group.add(dend);
 
     for (let j = 0; j < 3; j++) {
-      const subLen = 0.5 + Math.random() * 1;
+      const subLen = 0.5 + rand() * 1;
       const subGeo = new THREE.CylinderGeometry(0.04, 0.06, subLen, 6);
       const sub = new THREE.Mesh(subGeo);
       const t = 0.4 + j * 0.25;
@@ -61,7 +77,7 @@ function createNeuron(): THREE.Group {
 }
 
 function createMyocyte(): THREE.BufferGeometry {
-  const geometry = new THREE.CylinderGeometry(0.8, 0.8, 6, 32, 1, false);
+  const geometry = new THREE.CylinderGeometry(0.8, 0.8, 6, 32, 16, false);
   const positions = geometry.attributes.position;
   for (let i = 0; i < positions.count; i++) {
     const x = positions.getX(i);
@@ -78,7 +94,8 @@ function createMyocyte(): THREE.BufferGeometry {
   return geometry;
 }
 
-function createPurkinjeCell(): THREE.Group {
+function createPurkinjeCell(seed = "purkinje"): THREE.Group {
+  const rand = createSeededRandom(seed);
   const group = new THREE.Group();
 
   const somaGeo = new THREE.SphereGeometry(1.5, 32, 32);
@@ -101,7 +118,7 @@ function createPurkinjeCell(): THREE.Group {
 
     for (let j = 0; j < 4; j++) {
       const subAngle = angle + (j - 1.5) * 0.3;
-      const subLen = 0.5 + Math.random() * 0.8;
+      const subLen = 0.5 + rand() * 0.8;
       const subGeo = new THREE.CylinderGeometry(0.03, 0.05, subLen, 6);
       const sub = new THREE.Mesh(subGeo);
       sub.position.set(
@@ -145,17 +162,18 @@ function createArtery(): THREE.Group {
 }
 
 export function createBiologicalModel(
-  type: BiologicalModelType
+  type: BiologicalModelType,
+  seed?: string
 ): THREE.Group | THREE.BufferGeometry {
   switch (type) {
     case "erythrocyte":
       return createErythrocyte();
     case "neuron":
-      return createNeuron();
+      return createNeuron(seed);
     case "myocyte":
       return createMyocyte();
     case "purkinje_cell":
-      return createPurkinjeCell();
+      return createPurkinjeCell(seed);
     case "artery":
       return createArtery();
     default:

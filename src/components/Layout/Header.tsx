@@ -1,9 +1,18 @@
-import { Minus, Square, X, Search, Bell } from "lucide-react";
+import { useState, useEffect, useRef } from "react";
+import { Minus, Square, X, Search, Bell, Trash2, CheckCircle2, AlertCircle, Info, Clock } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { useLocation } from "react-router-dom";
 import { useNotification } from "../../contexts/NotificationContext";
 import Logo from "../ui/Logo";
+import CommandPaletteModal from "./CommandPaletteModal";
+
+interface JobItem {
+  id?: string;
+  name?: string;
+  job_type?: string;
+  status?: string;
+}
 
 const routeLabels: Record<string, string> = {
   "/": "Overview & Projects",
@@ -17,11 +26,11 @@ const routeLabels: Record<string, string> = {
   "/morphometry": "Morphometry & Branch Graph",
   "/three": "3D Cellular Viewer",
   "/anatomy": "Anatomy 3D Atlas",
-  "/chat": "AI Pathology Assistant",
-  "/llm": "AI Model Manager",
-  "/llm/chat": "AI Pathology Assistant",
-  "/agent-workspace": "Unified Pathologist Workspace",
-  "/mcp-settings": "Model Context Protocol (MCP)",
+  "/chat": "Agent Workspace & AI Chat",
+  "/llm": "AI Model & MCP Manager",
+  "/llm/chat": "Agent Workspace & AI Chat",
+  "/agent-workspace": "Agent Workspace & AI Chat",
+  "/mcp-settings": "AI Model & MCP Manager",
   "/settings": "Workstation Settings",
   "/help": "Help & Documentation",
   "/about": "About TissueAI",
@@ -29,9 +38,51 @@ const routeLabels: Record<string, string> = {
 
 export default function Header() {
   const location = useLocation();
-  const pageLabel = routeLabels[location.pathname] || "Dashboard";
-  const { notifications } = useNotification();
+  const pageLabel =
+    location.pathname.startsWith("/agent-workspace")
+      ? "Agent Workspace & AI Chat"
+      : routeLabels[location.pathname] || "Dashboard";
+  const { notifications, removeNotification, clearAll } = useNotification();
   const notifCount = notifications.length;
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [jobs, setJobs] = useState<JobItem[]>([]);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  // Global shortcut: Ctrl+P everywhere, or Ctrl+K outside /agent-workspace
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const lower = e.key.toLowerCase();
+      if (lower === "p") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (lower === "k" && !location.pathname.startsWith("/agent-workspace")) {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [location.pathname]);
+
+  // Poll jobs cleanly when notifications popover opens
+  useEffect(() => {
+    if (!notifOpen) return;
+    invoke<JobItem[]>("job_list")
+      .then((list) => setJobs(Array.isArray(list) ? list : []))
+      .catch(() => {});
+
+    const onOutsideClick = (ev: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(ev.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutsideClick);
+    return () => document.removeEventListener("mousedown", onOutsideClick);
+  }, [notifOpen]);
 
   const handleMinimize = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -75,72 +126,173 @@ export default function Header() {
     }
   };
 
-  return (
-    <header
-      data-tauri-drag-region
-      className="h-12 flex items-center justify-between px-5 border-b border-white/[0.07] bg-[#0B1220]/90 backdrop-blur-xl select-none shrink-0 z-20 relative"
-    >
-      <div data-tauri-drag-region className="flex items-center gap-3">
-        <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white/[0.03] border border-white/[0.07] shadow-sm">
-          <Logo size={22} variant="full" animated />
-        </div>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-[#8998AE] opacity-40">
-          <path d="m9 18 6-6-6-6" />
-        </svg>
-        <span className="text-[12px] text-[#8998AE] font-medium tracking-wide">{pageLabel}</span>
-      </div>
+  const activeJobs = jobs.filter((j) => j.status === "Running" || j.status === "Queued");
 
-      <div data-tauri-drag-region="false" className="flex items-center gap-1.5 z-30 relative pointer-events-auto">
-        <button
-          type="button"
-          data-tauri-drag-region="false"
-          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.04] transition-all duration-200 cursor-pointer pointer-events-auto"
-        >
-          <Search size={15} />
-        </button>
-        <button
-          type="button"
-          data-tauri-drag-region="false"
-          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.04] transition-all duration-200 relative cursor-pointer pointer-events-auto"
-        >
-          <Bell size={15} />
-          {notifCount > 0 && (
-            <span className="absolute top-1 right-1 min-w-[14px] h-[14px] flex items-center justify-center bg-[#32D5E8] rounded-full text-[8px] font-bold text-[#080D18] px-1 shadow-[0_0_6px_rgba(50,213,232,0.4)]">
-              {notifCount > 9 ? "9+" : notifCount}
-            </span>
-          )}
-        </button>
-        <div className="w-px h-4 bg-white/[0.07] mx-1.5" />
-        
-        {/* Titlebar Window Control Buttons */}
-        <button
-          type="button"
-          data-tauri-drag-region="false"
-          onClick={handleMinimize}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.06] transition-all duration-150 cursor-pointer pointer-events-auto active:scale-95"
-          title="Minimize"
-        >
-          <Minus size={13} />
-        </button>
-        <button
-          type="button"
-          data-tauri-drag-region="false"
-          onClick={handleMaximize}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.06] transition-all duration-150 cursor-pointer pointer-events-auto active:scale-95"
-          title="Maximize / Restore"
-        >
-          <Square size={10} />
-        </button>
-        <button
-          type="button"
-          data-tauri-drag-region="false"
-          onClick={handleClose}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-[#8998AE] hover:text-white hover:bg-[#F16B75] transition-all duration-150 cursor-pointer pointer-events-auto active:scale-95"
-          title="Close"
-        >
-          <X size={13} />
-        </button>
-      </div>
-    </header>
+  return (
+    <>
+      <header
+        data-tauri-drag-region
+        className="h-12 flex items-center justify-between px-5 border-b border-white/[0.07] bg-[#0B1220]/90 backdrop-blur-xl select-none shrink-0 z-20 relative"
+      >
+        <div data-tauri-drag-region className="flex items-center gap-3">
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white/[0.03] border border-white/[0.07] shadow-sm">
+            <Logo size={22} variant="full" animated />
+          </div>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-[#8998AE] opacity-40">
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+          <span className="text-[12px] text-[#8998AE] font-medium tracking-wide">{pageLabel}</span>
+        </div>
+
+        <div data-tauri-drag-region="false" className="flex items-center gap-1.5 z-30 relative pointer-events-auto">
+          <button
+            type="button"
+            data-tauri-drag-region="false"
+            onClick={() => setPaletteOpen(true)}
+            className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.05] transition-all duration-200 cursor-pointer pointer-events-auto"
+            title="Quick Command Palette (Ctrl+P)"
+          >
+            <Search size={14} />
+            <span className="hidden md:inline text-[11px] font-mono opacity-75">Jump • Ctrl+P</span>
+          </button>
+
+          <div ref={notifRef} className="relative">
+            <button
+              type="button"
+              data-tauri-drag-region="false"
+              onClick={() => setNotifOpen((v) => !v)}
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.05] transition-all duration-200 relative cursor-pointer pointer-events-auto"
+              title="Notifications & Background Jobs"
+            >
+              <Bell size={15} />
+              {(notifCount > 0 || activeJobs.length > 0) && (
+                <span className="absolute top-1 right-1 min-w-[14px] h-[14px] flex items-center justify-center bg-[#32D5E8] rounded-full text-[8px] font-bold text-[#080D18] px-1 shadow-[0_0_6px_rgba(50,213,232,0.4)]">
+                  {notifCount + activeJobs.length > 9 ? "9+" : notifCount + activeJobs.length}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <div
+                className="absolute right-0 mt-2 w-80 rounded-2xl p-3 space-y-2.5 shadow-2xl z-50"
+                style={{
+                  background: "#0B1220",
+                  border: "1px solid rgba(255, 255, 255, 0.12)",
+                }}
+              >
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-xs font-semibold text-[#E8EEF8]">
+                    Notifications & Jobs
+                  </span>
+                  {notifCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearAll}
+                      className="text-[10px] text-[#8998AE] hover:text-[#32D5E8] inline-flex items-center gap-1"
+                    >
+                      <Trash2 size={10} /> Clear
+                    </button>
+                  )}
+                </div>
+
+                {activeJobs.length > 0 && (
+                  <div className="space-y-1">
+                    {activeJobs.map((j, idx) => (
+                      <div
+                        key={j.id || idx}
+                        className="px-2.5 py-2 rounded-lg bg-[#32D5E8]/10 border border-[#32D5E8]/25 flex items-center justify-between text-xs"
+                      >
+                        <span className="flex items-center gap-1.5 text-[#E8EEF8] truncate">
+                          <Clock size={12} className="text-[#32D5E8] animate-spin shrink-0" />
+                          {j.name || j.job_type || "Processing task"}
+                        </span>
+                        <span className="text-[10px] font-mono text-[#32D5E8]">{j.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {notifications.length === 0 && activeJobs.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[#607085]">
+                    All clear — no active notifications or queued tasks.
+                  </div>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto space-y-1.5">
+                    {notifications.map((n) => (
+                      <div
+                        key={n.id}
+                        className="px-2.5 py-2 rounded-lg bg-white/[0.03] border border-white/[0.06] flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          {n.type === "success" ? (
+                            <CheckCircle2 size={13} className="text-emerald-400 shrink-0 mt-0.5" />
+                          ) : n.type === "error" ? (
+                            <AlertCircle size={13} className="text-red-400 shrink-0 mt-0.5" />
+                          ) : (
+                            <Info size={13} className="text-[#32D5E8] shrink-0 mt-0.5" />
+                          )}
+                          <span className="text-[#E8EEF8] text-[11px] leading-snug break-words">
+                            {n.message}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeNotification(n.id)}
+                          className="text-[#607085] hover:text-white shrink-0"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="w-px h-4 bg-white/[0.07] mx-1.5" />
+
+          {/* Titlebar Window Control Buttons */}
+          <button
+            type="button"
+            tabIndex={-1}
+            data-tauri-drag-region="false"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleMinimize(e);
+            }}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.06] transition-all duration-150 cursor-pointer pointer-events-auto active:scale-95 focus:outline-none focus-visible:!outline-none focus-visible:!shadow-none"
+            title="Minimize"
+          >
+            <Minus size={13} />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-tauri-drag-region="false"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleMaximize(e);
+            }}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.06] transition-all duration-150 cursor-pointer pointer-events-auto active:scale-95 focus:outline-none focus-visible:!outline-none focus-visible:!shadow-none"
+            title="Maximize / Restore"
+          >
+            <Square size={10} />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-tauri-drag-region="false"
+            onClick={handleClose}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-[#8998AE] hover:text-white hover:bg-[#F16B75] transition-all duration-150 cursor-pointer pointer-events-auto active:scale-95 focus:outline-none focus-visible:!outline-none focus-visible:!shadow-none"
+            title="Close"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      </header>
+
+      <CommandPaletteModal open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+    </>
   );
 }

@@ -4,7 +4,8 @@ import { NavMain } from './NavMain'
 import { NavProjects } from './NavProjects'
 import { useLeftPanel } from '@/hooks/useLeftPanel'
 import { useSearchDialog } from '@/hooks/useSearchDialog'
-import { Link } from 'react-router-dom'
+import { useModelProvider } from '@/hooks/useModelProvider'
+import { Link, useNavigate } from 'react-router-dom'
 
 import {
   Sidebar,
@@ -17,12 +18,15 @@ import {
   SidebarGroup,
   SidebarGroupLabel,
 } from '@/components/ui/sidebar'
-import { ArrowUpRight, Search } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { Cpu, ArrowUpRight, Search } from 'lucide-react'
+import Logo from '@/components/ui/Logo'
 
 export function LeftSidebar() {
   const { open: isLeftPanelOpen } = useLeftPanel()
   const setSearchOpen = useSearchDialog((state) => state.setOpen)
+  const selectedModel = useModelProvider((s) => s.selectedModel)
+  const selectedProvider = useModelProvider((s) => s.selectedProvider)
+  const navigate = useNavigate()
 
   return (
     <div className="relative z-50">
@@ -35,19 +39,18 @@ export function LeftSidebar() {
           {/* Branding row */}
           <div className="flex items-center justify-between">
             <Link
-              to="/llm/chat"
-              className="flex items-center gap-2.5 rounded-xl px-1.5 py-1 transition-all duration-200 hover:bg-sidebar-accent/50"
+              to="/"
+              className="flex items-center gap-2.5 rounded-xl px-1.5 py-1 transition-all duration-200 hover:bg-white/[0.04]"
+              title="Back to Workstation"
             >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#5BA8F5] via-[#8b5cf6] to-[#06b6d4] text-white shadow-lg shadow-primary/20 transition-shadow duration-200 hover:shadow-xl hover:shadow-primary/30">
-                <ArrowUpRight size={17} strokeWidth={2.5} />
-              </span>
-              <span className="text-sm font-semibold tracking-tight text-foreground font-studio">
+              <Logo size={26} variant="icon" animated />
+              <span className="text-sm font-bold tracking-tight text-[#E8EEF8]">
                 TissueAI
               </span>
             </Link>
             <div className="flex items-center">
               {isLeftPanelOpen && <DownloadManagement />}
-              <SidebarTrigger className="ml-0.5 -mt-0.5 relative z-50 rounded-full text-muted-foreground hover:bg-sidebar-foreground/[0.06] transition-colors duration-200" />
+              <SidebarTrigger className="ml-0.5 -mt-0.5 relative z-50 rounded-full text-muted-foreground hover:bg-white/[0.06] transition-colors duration-200" />
             </div>
           </div>
 
@@ -55,15 +58,15 @@ export function LeftSidebar() {
           <button
             type="button"
             onClick={() => setSearchOpen(true)}
-            className="group flex w-full items-center gap-2.5 rounded-xl border border-sidebar-border/[0.5] bg-sidebar-foreground/[0.04] px-3 py-2 text-sm text-muted-foreground transition-all duration-200 hover:border-sidebar-ring/30 hover:bg-sidebar-foreground/[0.07]"
+            className="group flex w-full items-center gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs text-[#8998AE] transition-all duration-200 hover:border-[#32D5E8]/35 hover:bg-white/[0.06] hover:text-[#E8EEF8] cursor-pointer"
           >
             <Search
-              size={15}
-              className="shrink-0 text-muted-foreground/60 group-hover:text-foreground/70 transition-colors duration-200"
+              size={14}
+              className="shrink-0 text-[#8998AE] group-hover:text-[#32D5E8] transition-colors duration-200"
             />
-            <span className="truncate">Search chats</span>
-            <kbd className="ml-auto hidden shrink-0 rounded-md border border-sidebar-border/[0.5] bg-sidebar-foreground/[0.03] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline-block">
-              <span className="text-[10px] uppercase">Ctrl</span> K
+            <span className="truncate">Search chats...</span>
+            <kbd className="ml-auto hidden shrink-0 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10px] font-mono text-[#8998AE] sm:inline-block">
+              Ctrl K
             </kbd>
           </button>
         </SidebarHeader>
@@ -73,7 +76,7 @@ export function LeftSidebar() {
         <SidebarContent className="mask-b-from-95% mask-t-from-98% gap-1">
           <SidebarGroup className="group-data-[collapsible=icon]:hidden">
             <SidebarGroupLabel className="sidebar-section-label">
-              {'Menu'}
+              Menu
             </SidebarGroupLabel>
             <NavMain />
           </SidebarGroup>
@@ -81,26 +84,27 @@ export function LeftSidebar() {
           <NavChats />
         </SidebarContent>
 
-        {/* Upgrade CTA */}
+        {/* Functional Model Readiness Footer Card */}
         <SidebarFooter className="p-3">
-          <div className="sidebar-pro-card">
-            <div className="flex items-start justify-between">
-              <span className="badge badge-purple">PRO</span>
-              <SparklesDecor />
+          <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#32D5E8]">
+                <Cpu size={12} /> Active Engine
+              </span>
+              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#8998AE]">
+                {selectedProvider || 'unselected'}
+              </span>
             </div>
-            <h4 className="mt-2 text-sm font-semibold text-foreground/90">
-              Upgrade to PRO
-            </h4>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              Unlock unlimited models, faster inference and priority support.
+            <p className="text-xs font-medium text-[#E8EEF8] truncate">
+              {selectedModel?.name || selectedModel?.id || 'No model selected'}
             </p>
             <button
               type="button"
-              onClick={() => {}}
-              className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#8b5cf6]/30 bg-[#8b5cf6]/10 px-3 py-2 text-xs font-semibold text-[#a78bfa] transition-all hover:bg-[#8b5cf6]/20"
+              onClick={() => navigate('/llm')}
+              className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#32D5E8]/30 bg-[#32D5E8]/10 px-3 py-1.5 text-[11px] font-semibold text-[#32D5E8] transition-all hover:bg-[#32D5E8]/20 cursor-pointer"
             >
-              Learn More
-              <ArrowUpRight size={14} />
+              Manage Models
+              <ArrowUpRight size={13} />
             </button>
           </div>
         </SidebarFooter>
@@ -108,17 +112,5 @@ export function LeftSidebar() {
         <SidebarRail />
       </Sidebar>
     </div>
-  )
-}
-
-function SparklesDecor() {
-  return (
-    <span
-      className={cn(
-        'pointer-events-none absolute -right-8 -top-8 size-20 rounded-full',
-        'bg-[#8b5cf6]/20 blur-2xl'
-      )}
-      aria-hidden
-    />
   )
 }

@@ -1,48 +1,61 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderGit2, HardDrive, Activity } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { FolderGit2, Layers, Cpu, Bot } from "lucide-react";
+import { useModelProvider } from "@/hooks/useModelProvider";
+import { useAppSettings } from "@/hooks/useAppSettings";
+import { getModelDisplayName } from "@/lib/utils";
 
 export function BottomStatusJobs() {
+  const navigate = useNavigate();
+  const { selectedModel, selectedProvider } = useModelProvider();
+  const { settings } = useAppSettings();
+
   const [projectName, setProjectName] = useState<string>("No Active Project");
   const [activeJobs, setActiveJobs] = useState<number>(0);
-  const [ramText, setRamText] = useState<string>("-- / -- GB");
-  const [gpuText, setGpuText] = useState<string>("Telemetry Ready");
+  const [roiCount, setRoiCount] = useState<number>(0);
+  const [serverRunning, setServerRunning] = useState<boolean>(false);
 
   useEffect(() => {
     let isMounted = true;
 
     const pollStatus = async () => {
-      // 1. Project
       try {
-        const proj: any = await invoke("project_get_current");
-        if (isMounted && proj && proj.name) {
-          setProjectName(proj.name);
+        const proj: { name?: string } | null = await invoke("project_get_current");
+        if (isMounted) {
+          setProjectName(proj?.name || "No Active Project");
         }
-      } catch { }
+      } catch {
+        /* ignore */
+      }
 
-      // 2. Jobs
       try {
-        const jobs: any[] = await invoke("job_list");
+        const jobs: Array<{ status?: string }> = await invoke("job_list");
         if (isMounted && Array.isArray(jobs)) {
           const running = jobs.filter((j) => j.status === "Running" || j.status === "Queued").length;
           setActiveJobs(running);
         }
-      } catch { }
+      } catch {
+        /* ignore */
+      }
 
-      // 3. System Telemetry
       try {
-        const info: any = await invoke("llm_get_system_info");
-        if (isMounted && info) {
-          if (info.total_ram_mb && info.available_ram_mb) {
-            const used = ((info.total_ram_mb - info.available_ram_mb) / 1024).toFixed(1);
-            const total = (info.total_ram_mb / 1024).toFixed(1);
-            setRamText(`${used} / ${total} GB`);
-          }
-          if (info.gpus && info.gpus.length > 0) {
-            setGpuText(`${info.gpus.length}x ${info.gpus[0].name || "GPU"}`);
-          }
+        const rois: unknown[] = await invoke("roi_list", { slideId: null });
+        if (isMounted && Array.isArray(rois)) {
+          setRoiCount(rois.length);
         }
-      } catch { }
+      } catch {
+        /* ignore */
+      }
+
+      try {
+        const srv: { type?: string } = await invoke("llm_get_server_status");
+        if (isMounted) {
+          setServerRunning(srv?.type === "running" || srv?.type === "starting");
+        }
+      } catch {
+        /* ignore */
+      }
     };
 
     pollStatus();
@@ -55,34 +68,75 @@ export function BottomStatusJobs() {
 
   return (
     <footer className="h-7 px-3 bg-[#0B1220] border-t border-white/[0.07] flex items-center justify-between text-[11px] font-mono text-[#8998AE] select-none z-20 shrink-0 backdrop-blur-md">
-      {/* Left: Project Context */}
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-1.5 text-[#E8EEF8]">
-          <FolderGit2 size={13} className="text-[#32D5E8]" />
-          <span className="font-sans font-medium text-xs">{projectName}</span>
-        </div>
+      {/* Left: Project, Queue & ROI Context */}
+      <div className="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={() => navigate("/")}
+          className="flex items-center gap-1.5 text-[#E8EEF8] hover:text-[#32D5E8] transition-colors truncate"
+          title="Overview & Active Project"
+        >
+          <FolderGit2 size={13} className="text-[#32D5E8] shrink-0" />
+          <span className="font-sans font-medium text-xs truncate max-w-[180px]">{projectName}</span>
+        </button>
 
         <div className="h-3 w-px bg-white/[0.07]" />
 
-        <div className="flex items-center gap-1.5 text-[#8998AE]">
-          <span className={`w-1.5 h-1.5 rounded-full ${activeJobs > 0 ? "bg-[#F5B942] animate-ping" : "bg-[#20C997]"}`} />
-          <span>{activeJobs > 0 ? `${activeJobs} Jobs Running` : "Queue Idle"}</span>
+        <div className="flex items-center gap-1.5 text-[#8998AE] shrink-0">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              activeJobs > 0 ? "bg-[#F5B942] animate-ping" : "bg-[#20C997]"
+            }`}
+          />
+          <span>{activeJobs > 0 ? `${activeJobs} Running` : "Queue Idle"}</span>
         </div>
+
+        <div className="hidden sm:block h-3 w-px bg-white/[0.07]" />
+
+        <button
+          type="button"
+          onClick={() => navigate("/agent-workspace")}
+          className="hidden sm:flex items-center gap-1 text-[#8998AE] hover:text-[#32D5E8] transition-colors shrink-0"
+          title="View Slide ROIs in Agent Workspace"
+        >
+          <Layers size={12} className="text-[#32D5E8]/80" />
+          <span>{roiCount} ROI{roiCount !== 1 ? "s" : ""}</span>
+        </button>
       </div>
 
-      {/* Right: Hardware Telemetry & View Controls */}
-      <div className="flex items-center gap-4 text-[#8998AE]">
-        <div className="hidden sm:flex items-center gap-1.5" title="System RAM">
-          <HardDrive size={12} className="text-[#20C997]/80" />
-          <span>{ramText}</span>
-        </div>
+      {/* Right: AI Model, Compute Execution & Engine Status */}
+      <div className="flex items-center gap-3.5 text-[#8998AE] shrink-0">
+        <button
+          type="button"
+          onClick={() => navigate("/llm")}
+          className="hidden sm:flex items-center gap-1.5 hover:text-[#E8EEF8] transition-colors max-w-[230px]"
+          title="Configure Cloud or Local AI Models"
+        >
+          <Bot size={12} className="text-[#32D5E8] shrink-0" />
+          <span className="truncate">
+            {selectedModel
+              ? `${selectedProvider}: ${getModelDisplayName(selectedModel)}`
+              : "No AI model selected"}
+          </span>
+        </button>
 
-        <div className="hidden md:flex items-center gap-1.5" title="GPU Engine">
-          <Activity size={12} className="text-[#A78BFA]/80" />
-          <span className="truncate max-w-[150px]">{gpuText}</span>
-        </div>
+        <div className="hidden md:block h-3 w-px bg-white/[0.07]" />
+
+        <button
+          type="button"
+          onClick={() => navigate("/llm?tab=local")}
+          className="hidden md:flex items-center gap-1.5 hover:text-[#E8EEF8] transition-colors"
+          title="Compute Execution & Local Engine"
+        >
+          <Cpu size={12} className={serverRunning ? "text-[#20C997]" : "text-[#8998AE]"} />
+          <span>
+            {(settings.execution_provider || "cpu").toUpperCase()} EP •{" "}
+            {serverRunning ? "Engine On" : "Standby"}
+          </span>
+        </button>
       </div>
     </footer>
   );
 }
+
 export default BottomStatusJobs;

@@ -77,7 +77,11 @@ import {
 import { useTranslation } from '@/i18n/react-i18next-compat'
 import { Button } from '@/components/ui/button'
 import { IconAlertCircle, IconRefresh, IconLoader2 } from '@tabler/icons-react'
-import { Sliders, Bot } from 'lucide-react'
+import { Sliders, Download, MessageSquarePlus, Cpu, Sparkles, Check, PanelLeft, Microscope } from 'lucide-react'
+import { useWorkspaceChatBridge, formatSlideContextForSystemPrompt } from '@/hooks/useWorkspaceChatBridge'
+import { useAssistant } from '@/hooks/useAssistant'
+import { usePrompt } from '@/hooks/usePrompt'
+import { SamplerPopover } from '@/containers/SamplerPopover'
 import { useToolApproval } from '@/hooks/useToolApproval'
 import { useToolApprovalRequests } from '@/hooks/useToolApprovalRequests'
 import { WEB_TOOL_NAMES, executeWebTool } from '@/lib/webSearchTool'
@@ -125,7 +129,17 @@ type ThreadModel = {
   provider: string
 }
 
-function ThreadDetail() {
+type ThreadDetailProps = {
+  embedded?: boolean
+  threadsOpen?: boolean
+  onToggleThreads?: () => void
+}
+
+function ThreadDetail({
+  embedded = false,
+  threadsOpen = false,
+  onToggleThreads,
+}: ThreadDetailProps = {}) {
   const serviceHub = useServiceHub()
   const { threadId: rawThreadId } = useParams<{ threadId: string }>()
   const threadId = rawThreadId ?? ''
@@ -191,12 +205,22 @@ function ThreadDetail() {
   const threadRef = useRef(thread)
   const projectId = threadRef.current?.metadata?.project?.id
 
-  // Get system message from thread's assistant instructions (if thread has an assigned assistant)
-  // Only use assistant instructions if the thread was created with one (e.g., via a project)
+  // Get system message from thread's assistant instructions + live Agent Workspace slide context
+  const activeSlideContext = useWorkspaceChatBridge((state) => state.activeSlideContext)
   const threadAssistant = thread?.assistants?.[0]
-  const systemMessage = threadAssistant?.instructions
+  const baseInstructions = threadAssistant?.instructions
     ? renderInstructions(threadAssistant.instructions)
     : undefined
+  const slideContextMessage = useMemo(
+    () => formatSlideContextForSystemPrompt(activeSlideContext),
+    [activeSlideContext]
+  )
+  const systemMessage = useMemo(() => {
+    if (baseInstructions && slideContextMessage) {
+      return `${baseInstructions}\n\n${slideContextMessage}`
+    }
+    return baseInstructions || slideContextMessage
+  }, [baseInstructions, slideContextMessage])
 
   useEffect(() => {
     threadRef.current = thread
@@ -1618,86 +1642,201 @@ function ThreadDetail() {
     return map
   }, [localThreadMessages])
 
-  // Inspector Accordion State (Jan AI Style)
+  // Connected Inspector State (synced to real thread, active assistant & real metrics)
   const [showInspector, setShowInspector] = useState(false)
   const [openAccordions, setOpenAccordions] = useState<Record<string, boolean>>({
     thread: true,
     assistant: true,
-    engine: true,
     model: true,
+    prompts: false,
   })
   const toggleAccordion = (key: string) => {
     setOpenAccordions((prev) => ({ ...prev, [key]: !prev[key] }))
   }
 
-  // Editable fields in Inspector
+  const { assistants, currentAssistant, updateAssistant } = useAssistant()
+  const activeAssistant =
+    threadAssistant?.id && threadAssistant.id !== 'model-only'
+      ? threadAssistant
+      : currentAssistant
+
   const [threadTitle, setThreadTitle] = useState(thread?.title || 'New Thread')
-  const [instructions, setInstructions] = useState('You are Tissue AI, an intelligent AI research assistant capable of complex reasoning, code analysis, and document comprehension. Respond accurately, clearly, and concisely.')
-  const [contextLength, setContextLength] = useState(4096)
-  const [promptTemplate, setPromptTemplate] = useState('<|im_start|>system\n{system_message}<|im_end|>')
-  const [temperature, setTemperature] = useState(0.7)
-  const [maxTokens, setMaxTokens] = useState(2048)
+  const [assistantDraft, setAssistantDraft] = useState(activeAssistant?.instructions || '')
+  const [instructionsSaved, setInstructionsSaved] = useState(false)
 
   useEffect(() => {
     if (thread?.title) setThreadTitle(thread.title)
   }, [thread?.title])
 
-  // System Metrics Polling for Bottom Footer Bar
-  const [sysMetrics, setSysMetrics] = useState({ cpu: 22, mem: 29, vram: 35 })
   useEffect(() => {
-    const interval = setInterval(async () => {
+    setAssistantDraft(activeAssistant?.instructions || '')
+  }, [activeAssistant?.id, activeAssistant?.instructions])
+
+  // Real System Metrics Polling (no synthetic random fallback)
+  const [sysMetrics, setSysMetrics] = useState<{ cpu: number | null; mem: number | null; vram: number | null }>({
+    cpu: null,
+    mem: null,
+    vram: null,
+  })
+  useEffect(() => {
+    let active = true
+    const poll = async () => {
       try {
         const res: any = await invoke('llm_get_server_metrics')
-        if (res) {
+        if (active && res) {
           setSysMetrics({
-            cpu: Math.round(res.cpu_usage || Math.random() * 15 + 15),
-            mem: Math.round(res.memory_usage || Math.random() * 20 + 20),
-            vram: Math.round(res.vram_usage || Math.random() * 25 + 25),
+            cpu: typeof res.cpu_usage === 'number' ? Math.round(res.cpu_usage) : null,
+            mem: typeof res.memory_usage === 'number' ? Math.round(res.memory_usage) : null,
+            vram: typeof res.vram_usage === 'number' ? Math.round(res.vram_usage) : null,
           })
         }
       } catch {
-        setSysMetrics((prev) => ({
-          cpu: Math.round(Math.random() * 15 + 15),
-          mem: Math.round(Math.random() * 20 + 20),
-          vram: Math.round(Math.random() * 25 + 25),
-        }))
+        if (active) setSysMetrics({ cpu: null, mem: null, vram: null })
       }
-    }, 3500)
-    return () => clearInterval(interval)
+    }
+    poll()
+    const interval = setInterval(poll, 4000)
+    return () => {
+      active = false
+      clearInterval(interval)
+    }
   }, [])
 
+  const activeModels = useAppState((s: any) => s.activeModels)
+  const isModelLoaded = selectedModel?.id ? activeModels?.includes(selectedModel.id) : false
   const createThread = useThreads((state) => state.createThread)
-  const deleteThread = useThreads((state) => state.deleteThread)
+  const updateCurrentThreadAssistant = useThreads((state) => state.updateCurrentThreadAssistant)
   const renameThread = useThreads((state) => state.renameThread)
   const navigate = useNavigate()
 
   const handleNewThreadClick = async () => {
     const created = await createThread(
       { id: selectedModel?.id || 'default', provider: selectedProvider || 'llamacpp' },
-      'New Thread'
+      'New Conversation'
     )
     if (created && created.id) {
-      navigate(`/chat/${created.id}`)
+      navigate('/agent-workspace/' + created.id)
     }
   }
 
+  const handleExportConversation = () => {
+    if (chatMessages.length === 0) return
+    const md = chatMessages
+      .map((m) => {
+        const label = m.role === 'user' ? '### User' : '### TissueAI Assistant'
+        const body = (m.parts as any[])
+          .filter((p) => p.type === 'text' && p.text)
+          .map((p) => p.text)
+          .join('\n')
+        return label + '\n\n' + body
+      })
+      .join('\n\n---\n\n')
+    const blob = new Blob(['# ' + (thread?.title || 'AI Chat Export') + '\n\n' + md], { type: 'text/markdown' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = (thread?.title || 'chat').replace(/[^a-z0-9_-]/gi, '_') + '.md'
+    a.click()
+  }
+
+  const latestTokenStats = useMemo(() => {
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      const m = chatMessages[i]
+      if (m.role !== 'assistant') continue
+      const meta = m.metadata as Record<string, any> | undefined
+      const usage = meta?.usage as { outputTokens?: number; totalTokens?: number } | undefined
+      const tps = typeof meta?.tokensPerSecond === 'number' ? meta.tokensPerSecond : null
+      if (tps || usage?.outputTokens) {
+        return { outputTokens: usage?.outputTokens, tps }
+      }
+    }
+    return null
+  }, [chatMessages])
+
+  const hasVisibleConversation =
+    chatMessages.length > 0 ||
+    !!pendingContinueMessage ||
+    processingEmbeddings ||
+    !!oomError ||
+    !!backendError ||
+    !!contextLimitError ||
+    status === CHAT_STATUS.SUBMITTED
+
+  const ctxLenConfigured =
+    (selectedModel?.settings?.ctx_len?.controller_props?.value as number | undefined) ?? null
+
   return (
-    <div className="jan-chat-container">
-      {/* ── MAIN CHAT CANVAS ── */}
+    <div className={cn('jan-chat-container', embedded && 'is-embedded')}>
       <div className="jan-chat-main">
-        {/* Header Bar */}
         <div className="jan-main-header">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {embedded && onToggleThreads && (
+              <button
+                type="button"
+                onClick={onToggleThreads}
+                className={cn(
+                  'p-1.5 rounded-lg transition-colors cursor-pointer shrink-0',
+                  threadsOpen
+                    ? 'bg-[#32D5E8]/15 text-[#32D5E8] border border-[#32D5E8]/30'
+                    : 'hover:bg-white/[0.06] text-[#8998AE] hover:text-[#E8EEF8]'
+                )}
+                title="Toggle Conversations & Projects"
+              >
+                <PanelLeft className="size-4" />
+              </button>
+            )}
             <DropdownModelProvider model={threadModel} />
+            {activeSlideContext?.fileName && (
+              <span
+                className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#32D5E8]/10 border border-[#32D5E8]/25 text-[10px] font-medium text-[#32D5E8] max-w-[190px] truncate"
+                title={`AI receives live context from ${activeSlideContext.fileName} (${activeSlideContext.totalDetections} detected ROIs)`}
+              >
+                <Microscope className="size-3 shrink-0" />
+                <span className="truncate">{activeSlideContext.fileName}</span>
+                {activeSlideContext.totalDetections > 0 && (
+                  <span className="font-mono opacity-80">• {activeSlideContext.totalDetections}</span>
+                )}
+              </span>
+            )}
+            {chatMessages.length > 0 && (
+              <span className="jan-msg-count-pill hidden md:inline-flex items-center px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] font-mono text-[#8998AE] whitespace-nowrap shrink-0">
+                {chatMessages.length} msgs
+              </span>
+            )}
           </div>
-          <div className="text-xs font-bold text-hero truncate px-2">
+
+          <div className="text-xs font-semibold text-[#E8EEF8] truncate max-w-[260px] px-2">
             {thread?.title ?? t('common:newChat')}
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-1.5">
             <button
-              className="p-1.5 rounded-lg hover:bg-white/10 text-muted-foreground transition-colors"
+              type="button"
+              onClick={handleNewThreadClick}
+              className="p-1.5 rounded-lg hover:bg-white/[0.06] text-[#8998AE] hover:text-[#32D5E8] transition-colors cursor-pointer"
+              title="New Conversation"
+            >
+              <MessageSquarePlus className="size-4" />
+            </button>
+            {chatMessages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportConversation}
+                className="p-1.5 rounded-lg hover:bg-white/[0.06] text-[#8998AE] hover:text-[#32D5E8] transition-colors cursor-pointer"
+                title="Export Conversation as Markdown"
+              >
+                <Download className="size-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              className={cn(
+                'p-1.5 rounded-lg transition-colors cursor-pointer',
+                showInspector
+                  ? 'bg-[#32D5E8]/15 text-[#32D5E8] border border-[#32D5E8]/30'
+                  : 'hover:bg-white/[0.06] text-[#8998AE] hover:text-[#E8EEF8]'
+              )}
               onClick={() => setShowInspector(!showInspector)}
-              title="Toggle Right Inspector Settings Panel"
+              title="Toggle Conversation & Model Inspector"
             >
               <Sliders className="size-4" />
             </button>
@@ -1705,23 +1844,14 @@ function ThreadDetail() {
           </div>
         </div>
 
-        {/* Messages Stream */}
         <div className="jan-message-stream">
-          {chatMessages.length === 0 && (
-            <div className="flex flex-col items-center justify-center h-full text-center p-8 text-muted-foreground my-auto">
-              <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center mb-3">
-                <Bot className="size-6 text-primary" />
-              </div>
-              <p className="text-sm font-semibold text-hero">New Conversation</p>
-              <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-                Type a message below to start chatting with {selectedModel?.name || 'the AI model'}.
-              </p>
+          {!hasVisibleConversation ? (
+            <div className="jan-welcome-scroll h-full w-full overflow-y-auto flex flex-col">
+              <ChatWelcome />
             </div>
-          )}
-              <Conversation className="absolute inset-0 text-start">
-                <ConversationContent
-                  className={cn('mx-auto w-full md:w-4/5 xl:w-4/6')}
-                >
+          ) : (
+            <Conversation className="absolute inset-0 text-start">
+              <ConversationContent className="mx-auto w-full max-w-[840px] px-4 sm:px-6 pt-5 pb-6">
                   {chatMessages.map((message, index) => {
                     const isLastMessage = index === chatMessages.length - 1
                     const isFirstMessage = index === 0
@@ -1864,192 +1994,191 @@ function ThreadDetail() {
                       </div>
                     </div>
                   )}
-                </ConversationContent>
-                <ConversationScrollButton />
-              </Conversation>
-            </div>
+              </ConversationContent>
+              <ConversationScrollButton />
+            </Conversation>
+          )}
+        </div>
 
-            {/* Chat Input */}
-            <div className="px-4 pt-2 pb-3 mx-auto w-full md:w-4/5 xl:w-4/6 sd-composer-enter shrink-0 z-20">
-              <ChatInput
-                model={threadModel}
-                onSubmit={threadId ? handleSubmit : undefined}
-                onStop={stop}
-                chatStatus={effectiveStatus}
-              />
-              <p className="mt-1.5 text-center text-[11px] text-muted-foreground/50">
-                TissueAI can make mistakes. Check important information.
-              </p>
-            </div>
+        <div className="px-4 sm:px-6 pt-2 pb-2.5 mx-auto w-full max-w-[840px] sd-composer-enter shrink-0 z-20">
+          <ChatInput
+            model={threadModel}
+            onSubmit={threadId ? handleSubmit : undefined}
+            onStop={stop}
+            chatStatus={effectiveStatus}
+          />
+          <p className="mt-1.5 text-center text-[10.5px] text-[#8998AE]/50">
+            TissueAI Pathology Assistant can make mistakes. Verify clinical findings independently.
+          </p>
+        </div>
 
-            {/* Jan AI Bottom Footer Status Bar */}
-            <div className="jan-footer-status">
-              <div>
-                Active model: <strong className="text-primary">{selectedModel?.name || threadModel?.id || 'trinity-v1.2-7b'}</strong>
-              </div>
-              <div className="flex items-center gap-4">
-                <span>Token Speed: <strong>{status === 'streaming' ? '14.8 t/s' : '0.00 t/s'}</strong></span>
-                <span>CPU: <strong>{sysMetrics.cpu}%</strong></span>
-                <span>Mem: <strong>{sysMetrics.mem}%</strong></span>
-                <span>VRAM: <strong>{sysMetrics.vram}%</strong></span>
-              </div>
+        <div className="jan-footer-status">
+          <div className="flex items-center gap-2 truncate">
+            <span
+              className={cn(
+                'size-2 rounded-full shrink-0',
+                status === CHAT_STATUS.STREAMING
+                  ? 'bg-[#32D5E8] animate-pulse shadow-[0_0_8px_rgba(50,213,232,0.8)]'
+                  : isModelLoaded
+                  ? 'bg-[#20C997]'
+                  : 'bg-[#8998AE]/50'
+              )}
+            />
+            <span className="truncate">
+              Model:{' '}
+              <strong className="text-[#E8EEF8] font-medium">
+                {selectedModel?.name || threadModel?.id || 'None selected'}
+              </strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-4 font-mono text-[10.5px] shrink-0">
+            <span>
+              Status:{' '}
+              <strong className="text-[#32D5E8]">
+                {status === CHAT_STATUS.STREAMING
+                  ? latestTokenStats?.tps
+                    ? latestTokenStats.tps.toFixed(1) + ' t/s'
+                    : 'Streaming…'
+                  : latestTokenStats?.outputTokens
+                  ? latestTokenStats.outputTokens + ' tok'
+                  : isModelLoaded
+                  ? 'Ready'
+                  : 'Standby'}
+              </strong>
+            </span>
+            {sysMetrics.cpu !== null && <span>CPU: <strong>{sysMetrics.cpu}%</strong></span>}
+            {sysMetrics.mem !== null && <span>Mem: <strong>{sysMetrics.mem}%</strong></span>}
+            {sysMetrics.vram !== null && <span>VRAM: <strong>{sysMetrics.vram}%</strong></span>}
+          </div>
+        </div>
+      </div>
+
+      {showInspector && (
+        <div className="jan-inspector-panel">
+          <div className="jan-accordion-card">
+            <div className="jan-accordion-header" onClick={() => toggleAccordion('thread')}>
+              <span>Conversation</span>
+              <span className="text-[10px] text-[#8998AE]">{openAccordions.thread ? '▾' : '▸'}</span>
             </div>
+            {openAccordions.thread && (
+              <div className="jan-accordion-body">
+                <div className="flex flex-col gap-1">
+                  <span className="jan-field-label">Title</span>
+                  <input
+                    type="text"
+                    className="jan-input-text"
+                    value={threadTitle}
+                    onChange={(e) => {
+                      setThreadTitle(e.target.value)
+                      if (threadId) renameThread(threadId, e.target.value)
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-[#8998AE] pt-1">
+                  <span>Messages: {chatMessages.length}</span>
+                  <span className="font-mono truncate max-w-[140px]" title={threadId}>
+                    {threadId ? threadId.slice(0, 12) + '…' : 'New Draft'}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* ── RIGHT INSPECTOR PANEL (Jan AI Style) ── */}
-          {showInspector && (
-            <div className="jan-inspector-panel">
-              {/* Accordion 1: Thread */}
-              <div className="jan-accordion-card">
-                <div
-                  className="jan-accordion-header"
-                  onClick={() => toggleAccordion('thread')}
-                >
-                  <span>Thread</span>
-                  <span className="text-xs text-muted-foreground">⋮</span>
-                </div>
-                {openAccordions.thread && (
-                  <div className="jan-accordion-body">
-                    <div className="flex flex-col gap-1">
-                      <span className="jan-field-label">Title</span>
-                      <input
-                        type="text"
-                        className="jan-input-text"
-                        value={threadTitle}
-                        onChange={(e) => {
-                          setThreadTitle(e.target.value)
-                          if (threadId) renameThread(threadId, e.target.value)
-                        }}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 mt-1">
-                      <span className="jan-field-label">Threads ID</span>
-                      <span className="text-xs font-mono text-muted-foreground truncate">
-                        {threadId || 'tissue_1703822361'}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Accordion 2: Assistant */}
-              <div className="jan-accordion-card">
-                <div
-                  className="jan-accordion-header"
-                  onClick={() => toggleAccordion('assistant')}
-                >
-                  <span>Assistant</span>
-                  <span className="text-xs text-muted-foreground">⋮</span>
-                </div>
-                {openAccordions.assistant && (
-                  <div className="jan-accordion-body">
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className="text-sm">🤖</span>
-                      <span className="text-xs font-bold text-hero">Tissue AI Assistant</span>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="jan-field-label">Instructions</span>
-                      <textarea
-                        className="jan-textarea"
-                        value={instructions}
-                        onChange={(e) => setInstructions(e.target.value)}
-                        placeholder="You are Tissue AI, an intelligent assistant..."
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Accordion 3: Engine */}
-              <div className="jan-accordion-card">
-                <div
-                  className="jan-accordion-header"
-                  onClick={() => toggleAccordion('engine')}
-                >
-                  <span>Engine</span>
-                  <span className="text-xs text-muted-foreground">⋮</span>
-                </div>
-                {openAccordions.engine && (
-                  <div className="jan-accordion-body">
-                    <div className="flex flex-col gap-1">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="jan-field-label">Context Length</span>
-                        <span className="font-mono text-primary font-bold">{contextLength}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="512"
-                        max="32768"
-                        step="512"
-                        value={contextLength}
-                        onChange={(e) => setContextLength(Number(e.target.value))}
-                        className="w-full accent-primary h-1.5"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 mt-2">
-                      <span className="jan-field-label">Prompt template</span>
-                      <textarea
-                        className="jan-textarea"
-                        value={promptTemplate}
-                        onChange={(e) => setPromptTemplate(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Accordion 4: Model */}
-              <div className="jan-accordion-card">
-                <div
-                  className="jan-accordion-header"
-                  onClick={() => toggleAccordion('model')}
-                >
-                  <span>Model</span>
-                  <span className="text-xs text-muted-foreground">⋮</span>
-                </div>
-                {openAccordions.model && (
-                  <div className="jan-accordion-body">
-                    <div className="flex flex-col gap-1">
-                      <span className="jan-field-label">Selected Model</span>
-                      <div className="jan-input-text font-mono text-xs truncate">
-                        {selectedModel?.name || 'Trinity-v1.2 7B Q4'}
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1 mt-2">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="jan-field-label">Temperature</span>
-                        <span className="font-mono text-primary font-bold">{temperature}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.0"
-                        max="1.0"
-                        step="0.05"
-                        value={temperature}
-                        onChange={(e) => setTemperature(Number(e.target.value))}
-                        className="w-full accent-primary h-1.5"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1 mt-2">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="jan-field-label">Max Tokens</span>
-                        <span className="font-mono text-primary font-bold">{maxTokens}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="256"
-                        max="8192"
-                        step="256"
-                        value={maxTokens}
-                        onChange={(e) => setMaxTokens(Number(e.target.value))}
-                        className="w-full accent-primary h-1.5"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
+          <div className="jan-accordion-card">
+            <div className="jan-accordion-header" onClick={() => toggleAccordion('assistant')}>
+              <span>System Prompt ({activeAssistant?.name || 'Default'})</span>
+              <span className="text-[10px] text-[#8998AE]">{openAccordions.assistant ? '▾' : '▸'}</span>
             </div>
-          )}
+            {openAccordions.assistant && (
+              <div className="jan-accordion-body">
+                <textarea
+                  className="jan-textarea"
+                  value={assistantDraft}
+                  onChange={(e) => {
+                    setAssistantDraft(e.target.value)
+                    setInstructionsSaved(false)
+                  }}
+                  placeholder="Enter custom pathology domain instructions..."
+                />
+                <button
+                  type="button"
+                  disabled={!activeAssistant}
+                  onClick={() => {
+                    if (!activeAssistant) return
+                    const updated = { ...activeAssistant, instructions: assistantDraft }
+                    if (thread) updateCurrentThreadAssistant(updated)
+                    if (assistants.some((a) => a.id === updated.id)) {
+                      updateAssistant(updated)
+                    }
+                    setInstructionsSaved(true)
+                    setTimeout(() => setInstructionsSaved(false), 1800)
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#32D5E8]/15 hover:bg-[#32D5E8]/25 border border-[#32D5E8]/35 text-[11px] font-semibold text-[#32D5E8] disabled:opacity-40 cursor-pointer"
+                >
+                  {instructionsSaved ? <Check size={12} /> : <Sparkles size={12} />}
+                  {instructionsSaved ? 'Applied to Assistant' : 'Apply System Prompt'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="jan-accordion-card">
+            <div className="jan-accordion-header" onClick={() => toggleAccordion('model')}>
+              <span>Engine & Sampling</span>
+              <span className="text-[10px] text-[#8998AE]">{openAccordions.model ? '▾' : '▸'}</span>
+            </div>
+            {openAccordions.model && (
+              <div className="jan-accordion-body">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="jan-field-label flex items-center gap-1"><Cpu size={12} /> Provider</span>
+                  <span className="font-mono text-[#E8EEF8]">{selectedProvider || '—'}</span>
+                </div>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="jan-field-label">Model ID</span>
+                  <span className="font-mono text-[#32D5E8] truncate max-w-[165px]" title={selectedModel?.id}>
+                    {selectedModel?.name || selectedModel?.id || 'Unselected'}
+                  </span>
+                </div>
+                {ctxLenConfigured !== null && (
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="jan-field-label">Context Window</span>
+                    <span className="font-mono text-[#E8EEF8]">{ctxLenConfigured.toLocaleString()} tok</span>
+                  </div>
+                )}
+                <div className="pt-1 border-t border-white/[0.06] flex items-center justify-between">
+                  <span className="jan-field-label">Live Sampler Params</span>
+                  <SamplerPopover providerId={selectedProvider} modelId={selectedModel?.id} />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="jan-accordion-card">
+            <div className="jan-accordion-header" onClick={() => toggleAccordion('prompts')}>
+              <span>Pathology Snippets</span>
+              <span className="text-[10px] text-[#8998AE]">{openAccordions.prompts ? '▾' : '▸'}</span>
+            </div>
+            {openAccordions.prompts && (
+              <div className="jan-accordion-body">
+                {[
+                  { label: 'Differential Diagnosis Matrix', text: 'Provide a structured differential diagnosis comparing key morphological features and confirmatory IHC markers.' },
+                  { label: 'Mitotic & Grade Assessment', text: 'Evaluate nuclear pleomorphism, mitotic rate per 10 HPF, and differentiation score according to standard grading.' },
+                  { label: 'Summarize Morphology Data', text: 'Summarize these cell counts, nuclear areas, and colocalization coefficients into a concise scientific paragraph.' },
+                ].map((snippet) => (
+                  <button
+                    key={snippet.label}
+                    type="button"
+                    onClick={() => usePrompt.getState().setPrompt(snippet.text)}
+                    className="text-left px-2.5 py-2 rounded-lg bg-white/[0.03] hover:bg-[#32D5E8]/10 border border-white/[0.06] hover:border-[#32D5E8]/30 text-[11px] text-[#E8EEF8] transition-all cursor-pointer"
+                  >
+                    + {snippet.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

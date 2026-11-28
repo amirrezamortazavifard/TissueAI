@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════
-   JAN AI STYLE 3-COLUMN CHAT INTERFACE CSS
-   Pixel-perfect matching Jan.ai Desktop interface
+   TissueAI Unified Pathology AI Chat Design System
+   Harmonized with #080D18 / #0B1220 / #32D5E8 Workstation
    ═══════════════════════════════════════════════════════ */
 
 .jan-chat-container {
@@ -9,136 +9,159 @@
   width: 100%;
   overflow: hidden;
   position: relative;
-  background: var(--bg-0, #090d16);
-  color: var(--text-1, #f8fafc);
+  background: transparent;
+  color: var(--text-1, #E8EEF8);
   font-family: Inter, system-ui, -apple-system, sans-serif;
   z-index: 5;
 }
 
-/* Light Mode Overrides */
+.jan-chat-container.is-embedded .jan-inspector-panel {
+  position: absolute;
+  top: 46px;
+  right: 0;
+  bottom: 28px;
+  height: auto;
+  z-index: 35;
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
+}
+
 [data-theme="light"] .jan-chat-container {
-  background: #f8fafc;
   color: #0f172a;
 }
 
-/* ── CENTER CHAT MAIN CANVAS ────────────────────────── */
 .jan-chat-main {
   flex: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-width: 0;
-  background: var(--bg-1, #0f172a);
+  min-height: 0;
+  background: transparent;
   position: relative;
   overflow: hidden;
-}
-
-[data-theme="light"] .jan-chat-main {
-  background: #ffffff;
+  container-type: inline-size;
+  container-name: jan-chat-main;
 }
 
 .jan-main-header {
-  height: 44px;
-  min-height: 44px;
+  height: 46px;
+  min-height: 46px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--border-2, rgba(255, 255, 255, 0.08));
-  background: var(--surface-elevated, #1e293b);
-  z-index: 10;
+  gap: 8px;
+  padding: 0 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(11, 18, 32, 0.65);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  z-index: 20;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.jan-main-header > :first-child {
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+}
+
+.jan-main-header > :last-child {
+  flex-shrink: 0;
 }
 
 [data-theme="light"] .jan-main-header {
-  background: #f8fafc;
+  background: rgba(248, 250, 252, 0.85);
   border-bottom-color: #e2e8f0;
 }
 
 .jan-message-stream {
   flex: 1;
-  overflow-y: auto;
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  min-height: 0;
+  overflow: hidden;
   position: relative;
 }
 
-.jan-msg-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: 800px;
-  width: 100%;
-  margin: 0 auto;
+/* Safe Flexbox Vertical Centering: centers when space permits, never clips top on overflow */
+.jan-welcome-scroll > * {
+  margin-top: auto;
+  margin-bottom: auto;
+  flex-shrink: 0;
+  gap: 18px !important;
+  padding: 18px 24px !important;
 }
 
-.jan-msg-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+@container jan-chat-main (max-width: 620px) {
+  .jan-main-header {
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .jan-main-header .chat-model-dropdown {
+    padding: 4px 10px;
+    max-width: 235px;
+    font-size: 12px;
+  }
+
+  .jan-main-header .jan-msg-count-pill {
+    display: none;
+  }
+
+  .jan-main-header > :nth-child(2):not(:last-child) {
+    display: none;
+  }
+
+  .jan-footer-status {
+    padding: 0 10px;
+    gap: 8px;
+    font-size: 10px;
+  }
+
+  .jan-welcome-scroll > * {
+    gap: 14px !important;
+    padding: 14px 14px !important;
+  }
+
+  .jan-welcome-scroll .grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px !important;
+  }
 }
 
-.jan-msg-author {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-1, #f8fafc);
-}
-
-[data-theme="light"] .jan-msg-author {
-  color: #0f172a;
-}
-
-.jan-msg-time {
-  font-size: 11px;
-  color: var(--text-3, #64748b);
-}
-
-.jan-token-speed {
-  font-size: 11px;
-  font-family: monospace;
-  color: var(--text-3, #94a3b8);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.jan-msg-body {
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--text-1, #e2e8f0);
-  background: var(--bg-2, #1e293b);
-  padding: 12px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--border-2, rgba(255, 255, 255, 0.08));
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-[data-theme="light"] .jan-msg-body {
-  background: #f1f5f9;
-  border-color: #e2e8f0;
-  color: #1e293b;
+@container jan-chat-main (max-width: 480px) {
+  .jan-main-header .chat-model-dropdown {
+    max-width: 165px;
+  }
 }
 
 /* Bottom Metrics Bar */
 .jan-footer-status {
-  height: 32px;
-  min-height: 32px;
+  height: 28px;
+  min-height: 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 16px;
-  border-top: 1px solid var(--border-2, rgba(255, 255, 255, 0.08));
-  background: var(--bg-0, #090d16);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(8, 13, 24, 0.82);
   font-size: 11px;
-  color: var(--text-3, #94a3b8);
+  color: #8998AE;
   flex-shrink: 0;
-  z-index: 10;
+  z-index: 15;
+  overflow: hidden;
+}
+
+.jan-footer-status > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jan-footer-status > :last-child {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 [data-theme="light"] .jan-footer-status {
@@ -147,33 +170,37 @@
   color: #64748b;
 }
 
-/* ── RIGHT INSPECTOR / SETTINGS PANEL ──────────────── */
+/* ── RIGHT INSPECTOR PANEL ──────────────── */
 .jan-inspector-panel {
-  width: 300px;
-  min-width: 300px;
-  max-width: 300px;
+  width: 310px;
+  min-width: 310px;
+  max-width: 310px;
   height: 100%;
-  border-left: 1px solid var(--border-2, rgba(255, 255, 255, 0.1));
-  background: var(--surface-elevated, #0f172a);
+  border-left: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(11, 18, 32, 0.72);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
   display: flex;
   flex-direction: column;
   overflow-y: auto;
   padding: 12px;
-  gap: 8px;
+  gap: 10px;
   z-index: 15;
   flex-shrink: 0;
+  scroll-behavior: smooth;
 }
 
 [data-theme="light"] .jan-inspector-panel {
-  background: #ffffff;
+  background: rgba(255, 255, 255, 0.82);
   border-left-color: #e2e8f0;
 }
 
 .jan-accordion-card {
-  border: 1px solid var(--border-2, rgba(255, 255, 255, 0.1));
-  border-radius: 8px;
-  background: var(--bg-2, #1e293b);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: rgba(16, 24, 39, 0.65);
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 [data-theme="light"] .jan-accordion-card {
@@ -185,13 +212,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
-  background: rgba(255, 255, 255, 0.03);
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.02);
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  color: var(--text-1, #f8fafc);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #E8EEF8;
 }
 
 [data-theme="light"] .jan-accordion-header {
@@ -204,7 +233,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-top: 1px solid var(--border-2, rgba(255, 255, 255, 0.06));
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 [data-theme="light"] .jan-accordion-body {
@@ -213,19 +242,24 @@
 
 .jan-field-label {
   font-size: 11px;
-  color: var(--text-3, #94a3b8);
+  color: #8998AE;
   font-weight: 500;
 }
 
 .jan-input-text, .jan-textarea {
   width: 100%;
-  background: #090d16;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 6px;
-  padding: 6px 10px;
+  background: rgba(8, 13, 24, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 7px 10px;
   font-size: 12px;
-  color: #f8fafc;
+  color: #E8EEF8;
   outline: none;
+  transition: border-color 0.2s ease;
+}
+
+.jan-input-text:focus, .jan-textarea:focus {
+  border-color: rgba(50, 213, 232, 0.55);
 }
 
 [data-theme="light"] .jan-input-text, [data-theme="light"] .jan-textarea {
@@ -235,41 +269,26 @@
 }
 
 .jan-textarea {
-  min-height: 54px;
+  min-height: 74px;
   resize: vertical;
-  font-family: monospace;
-  font-size: 11px;
-}
-
-/* ═══════════════════════════════════════════════════════
-   GLASSMORPHISM & LAYOUT FIXES
-   ═══════════════════════════════════════════════════════ */
-
-/* Main chat background should be fully transparent to show liquid blob */
-.jan-chat-main {
-  background: transparent !important;
-}
-.jan-chat-container {
-  background: transparent !important;
-}
-[data-theme="light"] .jan-chat-main {
-  background: transparent !important;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 /* Glassmorphism for Left Sidebar (chat-sidebar-panel) */
 .chat-sidebar-panel {
-  background: rgba(15, 23, 42, 0.45) !important;
-  backdrop-filter: blur(16px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
-  box-shadow: 0 4px 30px rgba(0, 0, 0, 0.1) !important;
+  background: rgba(11, 18, 32, 0.72) !important;
+  backdrop-filter: blur(20px) saturate(1.4) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(1.4) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.07) !important;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25) !important;
   z-index: 50 !important;
   transition: width 0.25s ease, transform 0.25s ease, opacity 0.2s ease !important;
 }
 
 [data-theme="light"] .chat-sidebar-panel {
-  background: rgba(255, 255, 255, 0.6) !important;
-  border-right-color: rgba(203, 213, 225, 0.5) !important;
+  background: rgba(255, 255, 255, 0.78) !important;
+  border-right-color: rgba(203, 213, 225, 0.6) !important;
 }
 
 /* Perfect Collapse & Expand states for Shadcn Sidebar */
@@ -299,84 +318,28 @@ div[data-sidebar="sidebar"][data-state="expanded"] {
   transform: translateX(0) !important;
 }
 
-/* Glassmorphism for Chat Input (Composer) */
+/* Composer Container */
 .sd-composer-enter {
-  position: relative !important;
-  z-index: 30 !important;
-  margin-bottom: 2px !important;
+  position: relative;
+  z-index: 25;
 }
 
-.sd-composer-enter > div,
-.chat-input-container {
-  background: rgba(15, 23, 42, 0.55) !important;
-  backdrop-filter: blur(24px) saturate(200%) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(200%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3) !important;
-  border-radius: 16px !important;
+.chat-input-bar textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
-[data-theme="light"] .sd-composer-enter > div,
-[data-theme="light"] .chat-input-container {
-  background: rgba(255, 255, 255, 0.65) !important;
-  border-color: rgba(203, 213, 225, 0.6) !important;
-  box-shadow: 0 8px 32px 0 rgba(148, 163, 184, 0.2) !important;
-}
-
-/* Glassmorphism for Inspector Panel */
-.jan-inspector-panel {
-  background: rgba(15, 23, 42, 0.45) !important;
-  backdrop-filter: blur(16px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
-  border-left: 1px solid rgba(255, 255, 255, 0.08) !important;
-  overflow-y: auto !important;
-  max-height: 100% !important;
-  padding-bottom: 90px !important;
-  scroll-behavior: smooth;
-}
-
-[data-theme="light"] .jan-inspector-panel {
-  background: rgba(255, 255, 255, 0.6) !important;
-  border-left-color: rgba(203, 213, 225, 0.5) !important;
-}
-
-/* Custom Scrollbar for Right Inspector Panel */
+/* Scrollbar styling */
 .jan-inspector-panel::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
 }
 .jan-inspector-panel::-webkit-scrollbar-track {
   background: transparent;
 }
 .jan-inspector-panel::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.16);
   border-radius: 9999px;
 }
 .jan-inspector-panel::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.35);
-}
-
-[data-theme="light"] .jan-inspector-panel::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.2);
-}
-
-/* Elevate Main Chat & Left Sidebar content above BottomDock (~60px height) */
-.jan-chat-main {
-  padding-bottom: 60px !important;
-}
-
-.chat-sidebar-panel {
-  padding-bottom: 75px !important;
-}
-
-/* Glassmorphism for Message Bubbles */
-.jan-msg-body {
-  background: rgba(30, 41, 59, 0.4) !important;
-  backdrop-filter: blur(12px) saturate(150%) !important;
-  -webkit-backdrop-filter: blur(12px) saturate(150%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.08) !important;
-}
-
-[data-theme="light"] .jan-msg-body {
-  background: rgba(241, 245, 249, 0.6) !important;
-  border-color: rgba(203, 213, 225, 0.5) !important;
+  background: rgba(50, 213, 232, 0.4);
 }

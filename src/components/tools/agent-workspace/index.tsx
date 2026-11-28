@@ -1,36 +1,135 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { 
-  Microscope, FolderOpen, Bot, Cpu, Bell, 
-  Play, Settings, Download, Target
+import { useParams } from "react-router-dom";
+import {
+  Microscope,
+  FolderOpen,
+  Bot,
+  Cpu,
+  Play,
+  Settings,
+  Download,
+  Target,
+  Activity,
+  X,
+  Columns2,
+  MessageSquare,
+  Sparkles,
 } from "lucide-react";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { useNotification } from "../../../contexts/NotificationContext";
+import { useAppSettings } from "../../../hooks/useAppSettings";
+import { useAgentWorkspace } from "@/hooks/useAgentWorkspace";
+import { useWorkspaceChatBridge } from "@/hooks/useWorkspaceChatBridge";
+import {
+  useChatAttachments,
+  NEW_THREAD_ATTACHMENT_KEY,
+} from "@/hooks/useChatAttachments";
+import { createImageAttachment } from "@/types/attachment";
+import { usePrompt } from "@/hooks/usePrompt";
+import { useWelcomePrompt } from "@/stores/welcome-prompt-store";
+import ThreadDetail from "@/pages/llm/ThreadDetail";
 
-import { 
-  DetectionInfo, DetectionResult, SystemMetrics, ChatMessage, BoundingBox, FolderImage 
+import {
+  AdvancedDetectionResult,
+  BoundingBox,
+  DetectionImageInfo,
+  DetectionInfo,
+  FolderImage,
+  LastRunSummary,
+  RefilterResult,
+  SystemMetrics,
+  boxCenterToTopLeft,
 } from "./types";
 
-import WsiViewer from "./WsiViewer";
-import AgentChat from "./AgentChat";
+import WsiViewer, { WsiViewerHandle } from "./WsiViewer";
 import DetectionObjectsTable from "./DetectionObjectsTable";
 import FolderScannerModal from "./FolderScannerModal";
+import AnalysisDashboard from "./AnalysisDashboard";
+import WorkspaceChatSidebar from "./WorkspaceChatSidebar";
 
 import "../../../styles/agent-workspace.css";
 
-async function fileToBase64(path: string): Promise<string> {
-  const bytes = await invoke<number[]>("read_file_bytes", { path });
-  const binary = bytes.map(b => String.fromCharCode(b)).join('');
-  return `data:image/jpeg;base64,${btoa(binary)}`;
+const SUPPORTED_EXTS = ["jpg", "jpeg", "png", "bmp", "tif", "tiff", "svs", "ndpi", "mrxs", "webp"];
+type WorkspaceViewMode = "split" | "chat" | "slide";
+
+function toDetectionInfoList(boxes: BoundingBox[]): DetectionInfo[] {
+  return [...boxes]
+    .sort((a, b) => b.confidence - a.confidence)
+    .map((det, idx) => ({
+      index: idx + 1,
+      label: det.class_name,
+      confidence: det.confidence,
+      original_box: det,
+    }));
+}
+
+async function generateRoiThumbnails(
+  previewDataUrl: string,
+  imageW: number,
+  imageH: number,
+  detections: DetectionInfo[]
+): Promise<Map<number, string>> {
+  const result = new Map<number, string>();
+  if (!previewDataUrl || detections.length === 0 || imageW <= 0 || imageH <= 0) return result;
+
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new window.Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => resolve(null);
+    el.src = previewDataUrl;
+  });
+  if (!img) return result;
+
+  const sxFactor = img.naturalWidth / imageW;
+  const syFactor = img.naturalHeight / imageH;
+  const canvas = document.createElement("canvas");
+  canvas.width = 72;
+  canvas.height = 72;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return result;
+
+  for (const det of detections.slice(0, 80)) {
+    const tl = boxCenterToTopLeft(det.original_box);
+    const pad = Math.max(8, Math.round(Math.max(tl.width, tl.height) * 0.25));
+    const sx = Math.max(0, (tl.x - pad) * sxFactor);
+    const sy = Math.max(0, (tl.y - pad) * syFactor);
+    const sw = Math.min(img.naturalWidth - sx, Math.max(12, (tl.width + pad * 2) * sxFactor));
+    const sh = Math.min(img.naturalHeight - sy, Math.max(12, (tl.height + pad * 2) * syFactor));
+    ctx.clearRect(0, 0, 72, 72);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, 72, 72);
+    result.set(det.index, canvas.toDataURL("image/jpeg", 0.8));
+  }
+  return result;
+}
+
+function dataUrlToAttachmentPayload(dataUrl: string): {
+  base64: string;
+  mimeType: string;
+  size: number;
+} {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.*)$/);
+  const mimeType = match?.[1] || "image/jpeg";
+  const base64 = match?.[2] || "";
+  const size = Math.round((base64.length * 3) / 4);
+  return { base64, mimeType, size };
 }
 
 export default function AgentWorkspaceMain() {
+  const { threadId } = useParams<{ threadId?: string }>();
   const notif = useNotification();
+  const { settings } = useAppSettings();
+  const workspaceFolder = useAgentWorkspace((s) => s.folder);
+  const setWorkspaceFolder = useAgentWorkspace((s) => s.setFolder);
+  const setActiveSlideContext = useWorkspaceChatBridge((s) => s.setActiveSlideContext);
 
-  // Image state
+  const viewerRef = useRef<WsiViewerHandle>(null);
+
+  // Slide & Image State
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
-  const [imagePreview, setImagePreview] = useState<string | null>(null);
-  const [imageSize, setImageSize] = useState<{ w: number; h: number } | null>(null);
+  const [imageInfo, setImageInfo] = useState<DetectionImageInfo | null>(null);
+  const [isLoadingImage, setIsLoadingImage] = useState(false);
   const [folderImages, setFolderImages] = useState<FolderImage[]>([]);
 
   // Model & Detection State
@@ -38,40 +137,123 @@ export default function AgentWorkspaceMain() {
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [modelsDir, setModelsDir] = useState<string>("");
   const [isProcessing, setIsProcessing] = useState(false);
+  const [hasRunAnalysis, setHasRunAnalysis] = useState(false);
   const [detections, setDetections] = useState<DetectionInfo[]>([]);
-  const [processingTime, setProcessingTime] = useState<number>(0);
+  const [lastRun, setLastRun] = useState<LastRunSummary | null>(null);
 
-  // Detection Parameters & Selection
+  // Inference Tiling Settings
+  const [tiledEnabled, setTiledEnabled] = useState<boolean>(true);
+  const [tileSize, setTileSize] = useState<number>(640);
+  const [tileOverlap, setTileOverlap] = useState<number>(96);
+  const [showPipelineSettings, setShowPipelineSettings] = useState(false);
+
+  // ROI Selection, Focus & Thresholds
   const [selectedDetection, setSelectedDetection] = useState<number | null>(null);
   const [focusMode, setFocusMode] = useState<boolean>(false);
   const [focusTarget, setFocusTarget] = useState<BoundingBox | null>(null);
   const [hiddenClasses, setHiddenClasses] = useState<Set<number>>(new Set());
-  const [confidenceThreshold, setConfidenceThreshold] = useState<number>(50);
-  const [nmsThreshold, setNmsThreshold] = useState<number>(45);
+  const [confidenceThreshold, setConfidenceThreshold] = useState<number>(
+    Math.round((settings.confidence_threshold ?? 0.5) * 100)
+  );
+  const [nmsThreshold, setNmsThreshold] = useState<number>(
+    Math.round((settings.nms_threshold ?? 0.45) * 100)
+  );
   const [thumbnails, setThumbnails] = useState<Map<number, string>>(new Map());
 
-  // System metrics state
-  const [sysMetrics, setSysMetrics] = useState<SystemMetrics>({ cpu: 18, ram: 42, gpu: 79, vram: 21.3 });
+  // Host Telemetry
+  const [sysMetrics, setSysMetrics] = useState<SystemMetrics>({ cpu: null, ram: null });
 
-  // Modals state
+  // Layout & View Mode (Default to full AI Chat when opened on a thread URL without a slide, otherwise Split Studio)
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>(() =>
+    threadId ? "chat" : "split"
+  );
+  const [threadsDrawerOpen, setThreadsDrawerOpen] = useState<boolean>(() => Boolean(threadId));
   const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [isDetectionTableOpen, setIsDetectionTableOpen] = useState(false);
+  const [isTelemetryOpen, setIsTelemetryOpen] = useState(false);
+  const [chatWidth, setChatWidth] = useState(520);
+  const isResizingRef = useRef(false);
 
-  // Agent Chat messages
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      id: "init",
-      role: "agent",
-      content: "Welcome to the Unified AI Pathologist Workspace. Select any LLM model/provider above, drag & pan across slide images, and analyze cellular ROIs in real-time.",
-      timestamp: "00:00",
-    },
+  // Open threads drawer automatically in Chat Focus mode when switching to a thread
+  useEffect(() => {
+    if (viewMode === "chat") {
+      setThreadsDrawerOpen(true);
+    }
+  }, [viewMode]);
+
+  // Synchronize live slide & ROI context into unified AI Chat bridge
+  useEffect(() => {
+    if (!selectedImage) {
+      setActiveSlideContext(null);
+      return;
+    }
+
+    const fileName = selectedImage.split("\\").pop()?.split("/").pop() || selectedImage;
+    const classCounts: Record<string, number> = {};
+    for (const d of detections) {
+      classCounts[d.label] = (classCounts[d.label] || 0) + 1;
+    }
+    const classBreakdown = Object.entries(classCounts)
+      .map(([label, count]) => `${count} ${label}`)
+      .join(", ");
+
+    const topRoisSummary = detections
+      .slice(0, 6)
+      .map(
+        (d) =>
+          `#${d.index} ${d.label} (${(d.confidence * 100).toFixed(0)}%, x=${Math.round(
+            d.original_box.x
+          )}, y=${Math.round(d.original_box.y)})`
+      )
+      .join("; ");
+
+    const sel =
+      selectedDetection !== null
+        ? detections.find((d) => d.index === selectedDetection) ?? null
+        : null;
+    const selectedRoiSummary = sel
+      ? `#${sel.index} ${sel.label} (${(sel.confidence * 100).toFixed(1)}%) at (${Math.round(
+          sel.original_box.x
+        )}, ${Math.round(sel.original_box.y)}), ${Math.round(
+          sel.original_box.width
+        )}x${Math.round(sel.original_box.height)} px`
+      : null;
+
+    setActiveSlideContext({
+      filePath: selectedImage,
+      fileName,
+      imageWidth: imageInfo?.width,
+      imageHeight: imageInfo?.height,
+      format: imageInfo?.format,
+      mppX: imageInfo?.mpp_x,
+      isCalibrated: imageInfo?.is_calibrated,
+      magnification: imageInfo?.magnification,
+      selectedModel: selectedModel || undefined,
+      totalDetections: detections.length,
+      classBreakdown,
+      topRoisSummary,
+      selectedRoiSummary,
+    });
+  }, [
+    selectedImage,
+    imageInfo,
+    selectedModel,
+    detections,
+    selectedDetection,
+    setActiveSlideContext,
   ]);
 
-  // Load models on mount
+  // Clean up slide context on unmount
+  useEffect(() => {
+    return () => setActiveSlideContext(null);
+  }, [setActiveSlideContext]);
+
+  // Load models & poll real host CPU/RAM telemetry
   useEffect(() => {
     const init = async () => {
       try {
-        const dir = await invoke<string>("get_models_directory");
+        const dir =
+          settings.default_models_dir || (await invoke<string>("get_models_directory"));
         setModelsDir(dir);
         const result = await invoke<string[]>("list_models_in_directory", { directory: dir });
         setModels(result);
@@ -80,58 +262,146 @@ export default function AgentWorkspaceMain() {
         console.error("Failed to load models:", e);
       }
     };
-    init();
+    void init();
 
-    const interval = setInterval(async () => {
+    const poll = async () => {
       try {
-        const metrics: any = await invoke("llm_get_server_metrics");
-        if (metrics) {
-          setSysMetrics(prev => ({
-            ...prev,
-            cpu: metrics.cpu_usage || 0,
-            ram: metrics.memory_usage || 0,
-          }));
+        const m = await invoke<{
+          cpu_usage?: number;
+          memory_usage?: number;
+          total_memory_mb?: number;
+          used_memory_mb?: number;
+        }>("llm_get_server_metrics");
+        if (m) {
+          setSysMetrics({
+            cpu: typeof m.cpu_usage === "number" ? m.cpu_usage : null,
+            ram: typeof m.memory_usage === "number" ? m.memory_usage : null,
+            totalMemoryMb: m.total_memory_mb,
+            usedMemoryMb: m.used_memory_mb,
+          });
         }
       } catch {
-        // Keep actual server state without synthetic fallback
+        // Leave null rather than inventing fake values
       }
-    }, 5000);
-
+    };
+    void poll();
+    const interval = setInterval(poll, 5000);
     return () => clearInterval(interval);
+  }, [settings.default_models_dir]);
+
+  // Sync sibling slide strip if persisted workspace folder already exists
+  useEffect(() => {
+    if (!workspaceFolder || folderImages.length > 0) return;
+    let cancelled = false;
+    invoke<{ name: string; path: string; is_dir: boolean; size: number }[]>("list_directory", {
+      path: workspaceFolder,
+    })
+      .then((entries) => {
+        if (cancelled) return;
+        const imgs = entries
+          .filter(
+            (e) =>
+              !e.is_dir && SUPPORTED_EXTS.some((ext) => e.name.toLowerCase().endsWith(`.${ext}`))
+          )
+          .map((e) => ({ name: e.name, path: e.path, size: e.size }));
+        if (imgs.length > 0) setFolderImages(imgs);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceFolder, folderImages.length]);
+
+  // Resizable split drag handling
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!isResizingRef.current) return;
+      const next = Math.min(760, Math.max(380, window.innerWidth - e.clientX - 18));
+      setChatWidth(next);
+    };
+    const onUp = () => {
+      isResizingRef.current = false;
+      document.body.style.cursor = "";
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
   }, []);
 
-  const handleLoadImageFile = async (path: string) => {
-    setSelectedImage(path);
-    setDetections([]);
-    setSelectedDetection(null);
-    setFocusMode(false);
-    setFocusTarget(null);
-    setThumbnails(new Map());
+  const injectSnapshotToChat = useCallback(
+    (snapshot: { dataUrl: string; label: string }, promptText?: string) => {
+      const targetKey = threadId || NEW_THREAD_ATTACHMENT_KEY;
+      const { base64, mimeType, size } = dataUrlToAttachmentPayload(snapshot.dataUrl);
+      const safeName =
+        snapshot.label.replace(/[^a-z0-9._-]+/gi, "_").replace(/^_+|_+$/g, "") ||
+        "slide_region";
 
-    try {
-      const base64 = await fileToBase64(path);
-      setImagePreview(base64);
-
-      const img = new window.Image();
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => {
-          setImageSize({ w: img.naturalWidth, h: img.naturalHeight });
-          resolve();
-        };
-        img.onerror = reject;
-        img.src = base64;
+      const attachment = createImageAttachment({
+        name: `${safeName}.jpg`,
+        base64,
+        dataUrl: snapshot.dataUrl,
+        mimeType,
+        size,
       });
-      notif.success(`Loaded slide image: ${path.split('\\').pop()?.split('/').pop()}`);
-    } catch (e) {
-      notif.error(`Failed to load image file: ${e}`);
-    }
-  };
+
+      useChatAttachments.getState().setAttachments(targetKey, (prev) => [...prev, attachment]);
+      if (promptText) {
+        usePrompt.getState().setPrompt(promptText);
+        useWelcomePrompt.getState().setPrompt(promptText);
+      }
+
+      if (viewMode === "slide") {
+        setViewMode("split");
+      }
+      notif.success(`Attached "${snapshot.label}" to AI Chat`);
+    },
+    [threadId, viewMode, notif]
+  );
+
+  const handleLoadImageFile = useCallback(
+    async (path: string) => {
+      setSelectedImage(path);
+      setIsLoadingImage(true);
+      setDetections([]);
+      setHasRunAnalysis(false);
+      setLastRun(null);
+      setSelectedDetection(null);
+      setFocusMode(false);
+      setFocusTarget(null);
+      setThumbnails(new Map());
+      if (viewMode === "chat") {
+        setViewMode("split");
+      }
+
+      try {
+        const info = await invoke<DetectionImageInfo>("load_detection_image_info", {
+          imagePath: path,
+          maxPreviewDim: 4096,
+        });
+        setImageInfo(info);
+        if (Math.max(info.width, info.height) > 1600) {
+          setTiledEnabled(true);
+        }
+        const shortName = path.split("\\").pop()?.split("/").pop();
+        notif.success(`Loaded slide: ${shortName} (${info.width}×${info.height})`);
+      } catch (e) {
+        setImageInfo(null);
+        notif.error(`Failed to load slide: ${e}`);
+      } finally {
+        setIsLoadingImage(false);
+      }
+    },
+    [notif, viewMode]
+  );
 
   const handlePickSingleImage = async () => {
     try {
       const selected = await open({
         multiple: false,
-        filters: [{ name: "Pathology & YOLO Images", extensions: ["jpg", "jpeg", "png", "bmp", "tif", "tiff", "svs", "ndpi"] }],
+        filters: [{ name: "Pathology & Microscopy Slides", extensions: SUPPORTED_EXTS }],
       });
       if (selected && typeof selected === "string") {
         await handleLoadImageFile(selected);
@@ -141,13 +411,58 @@ export default function AgentWorkspaceMain() {
     }
   };
 
-  const runAnalysis = async () => {
-    if (!selectedImage) {
-      notif.error("Please select an image first (use Folder Scanner or Open Image)");
+  // Update ROI thumbnails when detections or preview change
+  useEffect(() => {
+    if (!imageInfo?.preview_data_url || detections.length === 0) {
+      setThumbnails(new Map());
       return;
     }
-    if (!selectedModel) {
-      notif.error("No detection model selected");
+    let cancelled = false;
+    void generateRoiThumbnails(
+      imageInfo.preview_data_url,
+      imageInfo.width,
+      imageInfo.height,
+      detections
+    ).then((map) => {
+      if (!cancelled) setThumbnails(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [imageInfo, detections]);
+
+  // Live threshold re-filtering without re-running ONNX
+  useEffect(() => {
+    if (!hasRunAnalysis || isProcessing) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await invoke<RefilterResult>("refilter_detection_results", {
+          confidenceThreshold: confidenceThreshold / 100,
+          nmsThreshold: nmsThreshold / 100,
+        });
+        if (!cancelled) {
+          setDetections(toDetectionInfoList(res.detections));
+          setLastRun((prev) =>
+            prev ? { ...prev, rawCandidateCount: res.raw_candidate_count } : prev
+          );
+          setSelectedDetection(null);
+          setFocusMode(false);
+          setFocusTarget(null);
+        }
+      } catch {
+        // Ignore if session cache unavailable
+      }
+    }, 45);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [confidenceThreshold, nmsThreshold, hasRunAnalysis, isProcessing]);
+
+  const runAnalysis = async () => {
+    if (!selectedImage || !selectedModel) {
+      notif.error("Select both a slide image and a detection model first.");
       return;
     }
 
@@ -156,63 +471,66 @@ export default function AgentWorkspaceMain() {
     setFocusMode(false);
     setFocusTarget(null);
 
-    const fileName = selectedImage.split('\\').pop()?.split('/').pop();
-
-    setChatMessages(prev => [
-      ...prev,
-      { id: Date.now().toString(), role: "user", content: `Run object detection pipeline on ${fileName} using model: ${selectedModel}`, timestamp: "Now" },
-    ]);
-
     try {
-      const modelPath = `${modelsDir}\\${selectedModel}`;
-      const result = await invoke<DetectionResult>("run_detection", {
-        imagePath: selectedImage,
-        modelPath: modelPath,
-        confidenceThreshold: confidenceThreshold / 100,
-        nmsThreshold: nmsThreshold / 100,
+      const result = await invoke<AdvancedDetectionResult>("run_detection_advanced", {
+        params: {
+          imagePath: selectedImage,
+          modelsDir,
+          modelName: selectedModel,
+          confidenceThreshold: confidenceThreshold / 100,
+          nmsThreshold: nmsThreshold / 100,
+          executionProvider: settings.execution_provider || "cpu",
+          tiledEnabled,
+          tileSize,
+          tileOverlap,
+        },
       });
 
-      const infoList: DetectionInfo[] = result.detections
-        .sort((a, b) => b.confidence - a.confidence)
-        .map((det, idx) => ({
-          index: idx + 1,
-          label: det.class_name,
-          confidence: det.confidence,
-          original_box: det,
-        }));
-
+      const infoList = toDetectionInfoList(result.detections);
       setDetections(infoList);
-      setProcessingTime(result.processing_time_ms);
-      notif.success(`Detection complete: ${infoList.length} objects found in ${(result.processing_time_ms / 1000).toFixed(2)}s`);
+      setHasRunAnalysis(true);
+      setLastRun({
+        provider: result.execution_provider,
+        tiled: result.tiled,
+        tilesProcessed: result.tiles_processed,
+        processingTimeMs: result.processing_time_ms,
+        rawCandidateCount: result.raw_candidate_count,
+      });
 
-      setChatMessages(prev => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          role: "agent",
-          content: `Detection complete!\nAnalyzed slide "${fileName}" and detected ${infoList.length} objects in ${(result.processing_time_ms / 1000).toFixed(2)}s.\n\nClick the 'Detected Objects & ROI (${infoList.length})' button in the footer to view ROI thumbnails and spotlight targets.`,
-          timestamp: "Now",
-        },
-      ]);
+      notif.success(
+        `Detected ${infoList.length} objects in ${(result.processing_time_ms / 1000).toFixed(2)}s`
+      );
     } catch (e) {
-      notif.error(`Detection execution error: ${e}`);
-      setChatMessages(prev => [
-        ...prev,
-        { id: (Date.now() + 1).toString(), role: "agent", content: `Detection failed: ${e}`, timestamp: "Now" },
-      ]);
+      notif.error(`Detection failed: ${e}`);
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleSummarizeInAiChat = async () => {
+    if (!selectedImage) return;
+    const snap = await viewerRef.current?.captureSnapshot(null);
+    const fileName = selectedImage.split("\\").pop()?.split("/").pop() || selectedImage;
+    const promptText = `Analyze the active slide "${fileName}" and the ${detections.length} detected ROIs already provided in context. Summarize cellular density, spatial distribution, and which #ROI candidates need confirmatory high-power review.`;
+    if (snap) {
+      injectSnapshotToChat(snap, promptText);
+    } else {
+      usePrompt.getState().setPrompt(promptText);
+      useWelcomePrompt.getState().setPrompt(promptText);
+      if (viewMode === "slide") setViewMode("split");
     }
   };
 
   const handleExportCsv = async () => {
     if (!selectedImage || detections.length === 0) return;
     try {
-      const boxes = detections.map(d => d.original_box);
+      const visibleBoxes = detections
+        .filter((d) => !hiddenClasses.has(d.original_box.class_id))
+        .map((d) => d.original_box);
       const csv = await invoke<string>("export_detection_csv", {
         imagePath: selectedImage,
-        detections: boxes,
-        processingTimeMs: processingTime,
+        detections: visibleBoxes,
+        processingTimeMs: lastRun?.processingTimeMs ?? 0,
       });
       const blob = new Blob([csv], { type: "text/csv" });
       const url = URL.createObjectURL(blob);
@@ -221,7 +539,7 @@ export default function AgentWorkspaceMain() {
       a.download = `detection_results_${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
       URL.revokeObjectURL(url);
-      notif.success("CSV report exported successfully!");
+      notif.success(`Exported ${visibleBoxes.length} detections to CSV.`);
     } catch (e) {
       notif.error(`Failed to export CSV: ${e}`);
     }
@@ -230,14 +548,19 @@ export default function AgentWorkspaceMain() {
   const handleSelectDetection = (index: number | null) => {
     setSelectedDetection(index);
     if (index !== null) {
-      const det = detections.find(d => d.index === index);
-      if (det) {
-        setFocusTarget(det.original_box);
-      }
+      const det = detections.find((d) => d.index === index);
+      setFocusTarget(det ? det.original_box : null);
     } else {
       setFocusTarget(null);
       setFocusMode(false);
     }
+  };
+
+  const handleJumpToDetection = (det: DetectionInfo) => {
+    setSelectedDetection(det.index);
+    setFocusTarget(det.original_box);
+    if (viewMode === "chat") setViewMode("split");
+    viewerRef.current?.zoomToBox(det.original_box);
   };
 
   const handleToggleFocusMode = () => {
@@ -245,7 +568,7 @@ export default function AgentWorkspaceMain() {
       setFocusMode(false);
       setFocusTarget(null);
     } else if (selectedDetection !== null) {
-      const det = detections.find(d => d.index === selectedDetection);
+      const det = detections.find((d) => d.index === selectedDetection);
       if (det) {
         setFocusMode(true);
         setFocusTarget(det.original_box);
@@ -258,10 +581,11 @@ export default function AgentWorkspaceMain() {
     setFocusMode(false);
     setFocusTarget(null);
     setHiddenClasses(new Set());
+    viewerRef.current?.resetViewport();
   };
 
   const handleToggleClassVisibility = (classId: number) => {
-    setHiddenClasses(prev => {
+    setHiddenClasses((prev) => {
       const next = new Set(prev);
       if (next.has(classId)) next.delete(classId);
       else next.add(classId);
@@ -269,183 +593,370 @@ export default function AgentWorkspaceMain() {
     });
   };
 
-  const handleSendMessage = (content: string) => {
-    const fileName = selectedImage ? selectedImage.split('\\').pop()?.split('/').pop() : 'No image loaded';
-
-    setChatMessages(prev => [
-      ...prev,
-      { id: Date.now().toString(), role: "user", content, timestamp: "Now" },
-    ]);
-
-    setTimeout(() => {
-      if (content.toLowerCase().includes("introduce") || content.toLowerCase().includes("metadata")) {
-        setChatMessages(prev => [
-          ...prev,
-          {
-            id: (Date.now() + 1).toString(),
-            role: "agent",
-            content: `Image Metadata Introduction:\n- Slide File: ${fileName}\n- Resolution: ${imageSize ? `${imageSize.w} × ${imageSize.h} px` : 'N/A'}\n- Selected Model: ${selectedModel || 'None'}\n- Detected Detections: ${detections.length} total regions\n- Status: Ready for mouse pan & cellular analysis.`,
-            timestamp: "Now",
-          },
-        ]);
-      } else if (content.toLowerCase().includes("report") || content.toLowerCase().includes("summary")) {
-        setChatMessages(prev => [
-          ...prev,
-          {
-            id: (Date.now() + 1).toString(),
-            role: "agent",
-            content: `Pathologist Executive Summary:\nSlide "${fileName}" exhibits ${detections.length} identified cellular regions using model ${selectedModel}.\nConfidence levels range from ${(Math.min(...detections.map(d=>d.confidence))*100 || 80).toFixed(1)}% to ${(Math.max(...detections.map(d=>d.confidence))*100 || 99).toFixed(1)}%.\nClick 'Export CSV' to download detailed quantitative findings.`,
-            timestamp: "Now",
-          },
-        ]);
-      } else {
-        setChatMessages(prev => [
-          ...prev,
-          {
-            id: (Date.now() + 1).toString(),
-            role: "agent",
-            content: `Processing request: "${content}". Slide "${fileName}" currently has ${detections.length} objects detected. You can drag and pan across the WSI canvas.`,
-            timestamp: "Now",
-          },
-        ]);
-      }
-    }, 600);
+  const handleAskAiAboutRoi = async (det: DetectionInfo) => {
+    setSelectedDetection(det.index);
+    setFocusTarget(det.original_box);
+    viewerRef.current?.zoomToBox(det.original_box);
+    const snap = await viewerRef.current?.captureSnapshot(det.original_box);
+    if (snap) {
+      injectSnapshotToChat(
+        snap,
+        `Inspect ROI #${det.index} (${det.label}, confidence ${(det.confidence * 100).toFixed(
+          1
+        )}%) and describe its nuclear/cellular features.`
+      );
+    }
   };
+
+  const workspaceShortName = workspaceFolder
+    ? workspaceFolder.split("\\").pop()?.split("/").pop() || workspaceFolder
+    : "Workspace Folder";
+
+  const showViewer = viewMode !== "chat";
+  const showChat = viewMode !== "slide";
 
   return (
     <div className="aw-root">
-      {/* ── HEADER ── */}
+      {/* Header */}
       <div className="aw-header">
-        <Microscope size={18} style={{ color: 'var(--primary)' }} />
-        <span className="aw-header-title">Pathology AI Agent</span>
+        <Microscope size={18} style={{ color: "var(--primary)" }} />
+        <span className="aw-header-title">Agent Workspace & AI Chat</span>
 
-        <div className="aw-header-pill" onClick={() => setIsFolderModalOpen(true)}>
+        {/* 3-Way Studio View Mode Switcher */}
+        <div className="aw-mode-switcher" role="group" aria-label="Workspace Layout Mode">
+          <button
+            type="button"
+            className={`aw-mode-btn ${viewMode === "split" ? "active" : ""}`}
+            onClick={() => setViewMode("split")}
+            title="Split View: Slide Inspector + AI Chat"
+          >
+            <Columns2 size={12} />
+            <span>Split Studio</span>
+          </button>
+          <button
+            type="button"
+            className={`aw-mode-btn ${viewMode === "chat" ? "active" : ""}`}
+            onClick={() => setViewMode("chat")}
+            title="Full-Screen AI Chat & Conversation History"
+          >
+            <MessageSquare size={12} />
+            <span>AI Chat</span>
+          </button>
+          <button
+            type="button"
+            className={`aw-mode-btn ${viewMode === "slide" ? "active" : ""}`}
+            onClick={() => setViewMode("slide")}
+            title="Full-Screen WSI Slide Inspector"
+          >
+            <Microscope size={12} />
+            <span>Slide Lab</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="aw-header-pill"
+          onClick={() => setIsFolderModalOpen(true)}
+          title={workspaceFolder || "Choose active slide workspace directory"}
+        >
           <FolderOpen size={13} />
-          Workspace: Histopathology Lab
-        </div>
-        <div className="aw-header-pill active">
-          <div className="dot-live" />
-          Full-Screen Viewer Ready
-        </div>
+          <span>{workspaceShortName}</span>
+        </button>
 
         <div style={{ flex: 1 }} />
 
         {models.length > 0 && (
-          <div className="aw-header-pill active">
+          <div className="aw-header-pill active" title="Active YOLO Object Detection Model">
             <Bot size={13} />
             <select
               value={selectedModel}
-              onChange={e => setSelectedModel(e.target.value)}
+              onChange={(e) => setSelectedModel(e.target.value)}
               style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'inherit',
-                fontSize: '11px',
-                outline: 'none',
-                cursor: 'pointer',
+                background: "transparent",
+                border: "none",
+                color: "inherit",
+                fontSize: "11px",
+                outline: "none",
+                cursor: "pointer",
               }}
             >
-              {models.map(m => <option key={m} value={m} style={{ background: 'var(--popover)', color: 'var(--text-1)' }}>{m}</option>)}
+              {models.map((m) => (
+                <option
+                  key={m}
+                  value={m}
+                  style={{ background: "var(--popover)", color: "var(--text-1)" }}
+                >
+                  {m}
+                </option>
+              ))}
             </select>
           </div>
         )}
 
-        <div className="aw-header-pill">
+        <div className="aw-header-pill" title="Real-time host CPU & Memory telemetry">
           <Cpu size={13} />
-          CPU: {sysMetrics.cpu.toFixed(0)}% &nbsp;|&nbsp; RAM: {sysMetrics.ram.toFixed(0)}%
+          <span>
+            CPU: {sysMetrics.cpu !== null ? `${sysMetrics.cpu.toFixed(0)}%` : "—"} &nbsp;|&nbsp;
+            RAM: {sysMetrics.ram !== null ? `${sysMetrics.ram.toFixed(0)}%` : "—"}
+          </span>
         </div>
 
-        <button className="aw-icon-btn"><Bell size={15} /></button>
-        <div style={{
-          width: 30, height: 30, borderRadius: '50%',
-          background: 'var(--secondary)', color: 'var(--primary)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontWeight: 700, fontSize: '11px', border: '1px solid var(--border-3)'
-        }}>
-          AI
-        </div>
+        <button
+          type="button"
+          className={`aw-header-pill ${isTelemetryOpen ? "active" : ""}`}
+          onClick={() => setIsTelemetryOpen((v) => !v)}
+          title="Toggle Quantitative Telemetry Drawer"
+        >
+          <Activity size={13} />
+          <span>Analytics</span>
+        </button>
       </div>
 
-      {/* ── MAIN BODY GRID ── */}
-      <div className="aw-body">
-        {/* WSI VIEWER (100% Full Height) */}
-        <WsiViewer
-          selectedImage={selectedImage}
-          imagePreview={imagePreview}
-          imageSize={imageSize}
-          folderImages={folderImages}
-          onSelectSlide={handleLoadImageFile}
-          detections={detections}
-          selectedDetection={selectedDetection}
-          onSelectDetection={handleSelectDetection}
-          focusMode={focusMode}
-          focusTarget={focusTarget}
-          hiddenClasses={hiddenClasses}
-          onOpenFolderModal={() => setIsFolderModalOpen(true)}
-        />
+      {/* Main Unified Workspace Grid */}
+      <div
+        className="aw-body"
+        style={{
+          gridTemplateColumns:
+            viewMode === "split"
+              ? `minmax(320px, 1fr) 6px ${chatWidth}px`
+              : "1fr",
+        }}
+      >
+        {/* Left: WSI Viewer */}
+        {showViewer && (
+          <div
+            className="aw-left"
+            style={{
+              gridColumn: viewMode === "split" ? 1 : "1 / -1",
+              gridRow: 1,
+              position: "relative",
+              minWidth: 0,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            <WsiViewer
+              ref={viewerRef}
+              selectedImage={selectedImage}
+              imageInfo={imageInfo}
+              isLoadingImage={isLoadingImage}
+              folderImages={folderImages}
+              onSelectSlide={handleLoadImageFile}
+              detections={detections}
+              selectedDetection={selectedDetection}
+              onSelectDetection={handleSelectDetection}
+              focusMode={focusMode}
+              focusTarget={focusTarget}
+              onToggleFocusMode={handleToggleFocusMode}
+              hiddenClasses={hiddenClasses}
+              onOpenFolderModal={() => setIsFolderModalOpen(true)}
+              onAskAiAboutRegion={(snap) =>
+                injectSnapshotToChat(
+                  snap,
+                  selectedDetection !== null
+                    ? `Inspect ROI #${selectedDetection} in the attached image and describe its cellular features.`
+                    : "Examine the attached slide viewport and describe visible morphology and cellular structures."
+                )
+              }
+            />
 
-        {/* RIGHT COLUMN: FULL-HEIGHT AI AGENT */}
-        <div className="aw-right">
-          <AgentChat
-            chatMessages={chatMessages}
-            isProcessing={isProcessing}
-            onRunAnalysis={runAnalysis}
-            onSendMessage={handleSendMessage}
-            onOpenFolderModal={() => setIsFolderModalOpen(true)}
-            selectedImage={selectedImage}
-            imagePreview={imagePreview}
-            imageSize={imageSize}
-            selectedModel={selectedModel}
-            detections={detections}
+            {isTelemetryOpen && (
+              <div className="aw-telemetry-popover aw-fade-in">
+                <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 8px 0" }}>
+                  <button
+                    type="button"
+                    className="aw-icon-btn"
+                    onClick={() => setIsTelemetryOpen(false)}
+                    title="Close Telemetry"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                <AnalysisDashboard
+                  imageInfo={imageInfo}
+                  detections={detections}
+                  hiddenClasses={hiddenClasses}
+                  onToggleClassVisibility={handleToggleClassVisibility}
+                  isProcessing={isProcessing}
+                  lastRun={lastRun}
+                  sysMetrics={sysMetrics}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Resizable Split Handle */}
+        {viewMode === "split" && (
+          <div
+            className="aw-split-handle"
+            onMouseDown={() => {
+              isResizingRef.current = true;
+              document.body.style.cursor = "col-resize";
+            }}
+            title="Drag to resize AI Chat panel"
           />
-        </div>
+        )}
+
+        {/* Right / Full: Real Unified AI Chat Engine (Local + Cloud Models, Threads, Projects, Tools, MCP, Attachments) */}
+        {showChat && (
+          <div
+            className="aw-right"
+            style={{
+              gridColumn: viewMode === "split" ? 3 : "1 / -1",
+              gridRow: 1,
+            }}
+          >
+            <div className="aw-unified-chat-shell">
+              <div className="chat-grid-bg" />
+              <div className="liquid-blob" />
+              <div className="relative z-10 flex flex-1 min-h-0 w-full">
+                <SidebarProvider
+                  defaultOpen={false}
+                  className="min-h-0! h-full! w-full!"
+                  style={{ minHeight: 0, height: "100%", width: "100%" }}
+                >
+                  <WorkspaceChatSidebar
+                    open={threadsDrawerOpen}
+                    onClose={() => setThreadsDrawerOpen(false)}
+                  />
+                  <main className="relative flex flex-1 flex-col bg-transparent min-w-0 min-h-0">
+                    <ThreadDetail
+                      embedded
+                      threadsOpen={threadsDrawerOpen}
+                      onToggleThreads={() => setThreadsDrawerOpen((v) => !v)}
+                    />
+                  </main>
+                </SidebarProvider>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* ── FOOTER TOOLBAR ── */}
+      {/* Pipeline Settings Popover */}
+      {showPipelineSettings && (
+        <div className="aw-pipeline-popover aw-fade-in">
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 8,
+            }}
+          >
+            <span style={{ fontSize: 12, fontWeight: 700 }}>Detection Pipeline Settings</span>
+            <button className="aw-icon-btn" onClick={() => setShowPipelineSettings(false)}>
+              <X size={14} />
+            </button>
+          </div>
+          <label className="aw-setting-row">
+            <span>Tiled Inference (Large Slides)</span>
+            <input
+              type="checkbox"
+              checked={tiledEnabled}
+              onChange={(e) => setTiledEnabled(e.target.checked)}
+              style={{ accentColor: "var(--primary)" }}
+            />
+          </label>
+          <div className="aw-setting-row" style={{ marginTop: 8 }}>
+            <span>Tile Size: {tileSize}px</span>
+            <select
+              className="aw-select-box"
+              value={tileSize}
+              onChange={(e) => setTileSize(Number(e.target.value))}
+            >
+              <option value={512}>512px</option>
+              <option value={640}>640px</option>
+              <option value={1024}>1024px</option>
+            </select>
+          </div>
+          <div className="aw-setting-row" style={{ marginTop: 8 }}>
+            <span>Tile Overlap: {tileOverlap}px</span>
+            <input
+              type="range"
+              min={32}
+              max={256}
+              step={16}
+              value={tileOverlap}
+              onChange={(e) => setTileOverlap(Number(e.target.value))}
+              className="aw-slider"
+              style={{ width: 95 }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Footer Action Bar */}
       <div className="aw-footer">
-        <button 
-          className={`aw-footer-btn ${isDetectionTableOpen ? 'primary' : ''}`}
-          onClick={() => setIsDetectionTableOpen(!isDetectionTableOpen)}
+        <button
+          className={`aw-footer-btn ${isDetectionTableOpen ? "primary" : ""}`}
+          onClick={() => setIsDetectionTableOpen((v) => !v)}
         >
           <Target size={15} />
-          <span>Detected Objects & ROI ({detections.length})</span>
+          <span>Detected Objects & ROIs ({detections.length})</span>
         </button>
 
         <button className="aw-footer-btn" onClick={() => setIsFolderModalOpen(true)}>
           <FolderOpen size={15} />
-          <span>Folder Scanner</span>
+          <span>Workspace Explorer</span>
         </button>
 
-        <button className="aw-footer-btn" onClick={handlePickSingleImage}>
+        <button className="aw-footer-btn" onClick={() => void handlePickSingleImage()}>
           <Microscope size={15} />
-          <span>Open Image</span>
+          <span>Open Slide</span>
         </button>
+
+        {selectedImage && (
+          <button
+            className="aw-footer-btn"
+            onClick={() => void handleSummarizeInAiChat()}
+            title="Attach active view & pre-fill summary prompt in AI Chat"
+          >
+            <Sparkles size={14} style={{ color: "var(--primary)" }} />
+            <span>Ask AI About Slide</span>
+          </button>
+        )}
 
         <div style={{ flex: 1 }} />
 
-        <button className="aw-footer-btn primary" onClick={runAnalysis} disabled={isProcessing}>
+        <button
+          className="aw-footer-btn primary"
+          onClick={() => void runAnalysis()}
+          disabled={isProcessing || !selectedImage || !selectedModel}
+        >
           <Play size={15} />
           <span>{isProcessing ? "Detecting..." : "Start Detection"}</span>
         </button>
 
-        <button className="aw-footer-btn" onClick={handleExportCsv} disabled={detections.length === 0}>
+        <button
+          className="aw-footer-btn"
+          onClick={() => void handleExportCsv()}
+          disabled={detections.length === 0}
+        >
           <Download size={15} />
           <span>Export CSV</span>
         </button>
 
-        <button className="aw-footer-btn" onClick={() => notif.info("Workspace Settings")}>
+        <button
+          className={`aw-footer-btn ${showPipelineSettings ? "primary" : ""}`}
+          onClick={() => setShowPipelineSettings((v) => !v)}
+        >
           <Settings size={15} />
-          <span>Settings</span>
+          <span>Pipeline</span>
         </button>
       </div>
 
-      {/* ── TOGGLEABLE DETECTION OBJECTS TABLE MODAL ── */}
+      {/* Interactive ROI Objects Modal */}
       <DetectionObjectsTable
         isOpen={isDetectionTableOpen}
         onClose={() => setIsDetectionTableOpen(false)}
         detections={detections}
         selectedDetection={selectedDetection}
         onSelectDetection={handleSelectDetection}
+        onJumpToDetection={handleJumpToDetection}
+        onAskAiAboutRoi={(det) => void handleAskAiAboutRoi(det)}
         focusMode={focusMode}
         onToggleFocusMode={handleToggleFocusMode}
         hiddenClasses={hiddenClasses}
@@ -454,26 +965,23 @@ export default function AgentWorkspaceMain() {
         setConfidenceThreshold={setConfidenceThreshold}
         nmsThreshold={nmsThreshold}
         setNmsThreshold={setNmsThreshold}
-        onExportCsv={handleExportCsv}
+        onExportCsv={() => void handleExportCsv()}
         onResetView={handleResetView}
         thumbnails={thumbnails}
       />
 
-      {/* ── FOLDER SCANNER MODAL ── */}
+      {/* Shared Folder Scanner Modal */}
       <FolderScannerModal
         isOpen={isFolderModalOpen}
         onClose={() => setIsFolderModalOpen(false)}
-        onSelectImage={async (path) => {
+        onSelectImage={async (path, siblingImages) => {
+          setFolderImages(siblingImages);
+          const dirPath = path.substring(
+            0,
+            Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"))
+          );
+          if (dirPath) setWorkspaceFolder(dirPath);
           await handleLoadImageFile(path);
-          try {
-            const dirPath = path.substring(0, Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')));
-            const entries: any = await invoke("list_directory", { path: dirPath });
-            const imgExtensions = [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".svs", ".ndpi", ".webp"];
-            const list: FolderImage[] = entries
-              .filter((e: any) => !e.is_dir && imgExtensions.some(ext => e.name.toLowerCase().endsWith(ext)))
-              .map((e: any) => ({ name: e.name, path: e.path, size: e.size }));
-            setFolderImages(list);
-          } catch (e) {}
         }}
       />
     </div>

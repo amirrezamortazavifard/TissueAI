@@ -2,7 +2,7 @@ export const route = {
   // home as new chat or thread
   home: '/',
   projectDetail: '/project/:projectId',
-  threadsDetail: '/llm/chat/:threadId',
+  threadsDetail: '/agent-workspace/:threadId',
   agentWorkspace: '/agent-workspace',
   settings: {
     index: '/settings',
@@ -11,6 +11,6 @@ export const route = {
     providers: '/settings/providers/:providerName',
   },
   hub: {
-    index: '/llm/models',
+    index: '/llm',
   },
 }

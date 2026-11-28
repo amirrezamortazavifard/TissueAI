@@ -6,16 +6,10 @@ import {
   IconCircles,
   IconChevronDown,
   IconChevronRight,
-  IconCommand,
-  IconFeather,
   IconPalette,
   IconPlus,
   IconTopologyStar3,
-  IconLock,
   IconCpu,
-  IconWorld,
-  IconWorldSearch,
-  IconPaperclip,
 } from '@tabler/icons-react'
 import { cn } from '@/lib/utils'
 
@@ -164,49 +158,21 @@ const SettingsMenu = () => {
       icon: IconPalette,
     },
     {
-      title: 'common:assistants',
-      route: '/settings',
-      icon: IconFeather,
-    },
-    {
-      title: 'common:attachments',
-      route: '/settings',
-      icon: IconPaperclip,
-    },
-    {
       title: 'common:local_api_server',
-      route: '/settings',
+      route: '/llm/settings',
       icon: IconCircles,
-    },
-    {
-      title: 'common:https_proxy',
-      route: '/settings',
-      icon: IconWorld,
-    },
-    {
-      title: 'common:web_search',
-      route: '/settings',
-      icon: IconWorldSearch,
-    },
-    {
-      title: 'common:keyboardShortcuts',
-      route: '/settings',
-      icon: IconCommand,
     },
     {
       title: 'common:hardware',
       route: '/settings',
-      hasSubMenu: false,
-      isEnabled: true,
       icon: IconCpu,
     },
-    { title: 'common:privacy', route: '/settings', icon: IconLock },
   ]
 
   const integrationSettings = [
     {
       title: 'common:mcp-servers',
-      route: '/mcp-settings',
+      route: '/llm?tab=mcp',
       icon: IconTopologyStar3,
     },
   ]

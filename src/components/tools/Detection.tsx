@@ -1,469 +1,282 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useLocation } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
-  Microscope, Play, Download, AlertCircle, Image, RotateCcw,
-  ChevronDown, ChevronUp, Crosshair, Target
+  Microscope,
+  Play,
+  RotateCcw,
+  ChevronDown,
+  ChevronUp,
+  Crosshair,
+  RefreshCw,
+  Cpu,
+  Grid,
+  Sparkles,
+  Image as ImageIcon,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import DetectionViewport, { DetectionViewportHandle } from "./detection/DetectionViewport";
+import DetectionResultsPanel from "./detection/DetectionResultsPanel";
+import {
+  AdvancedDetectionResult,
+  BoundingBox,
+  DetectionExportFormat,
+  DetectionImageInfo,
+  DetectionInfo,
+  ModelMetadataInfo,
+  RefilterResult,
+  getClassColor,
+} from "./detection/types";
 
-interface BoundingBox {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  confidence: number;
-  class_id: number;
-  class_name: string;
-}
+const SUPPORTED_IMAGE_EXTENSIONS = [
+  "jpg",
+  "jpeg",
+  "png",
+  "gif",
+  "bmp",
+  "tif",
+  "tiff",
+  "svs",
+  "ndpi",
+];
 
-interface DetectionResult {
-  file_path: string;
-  detections: BoundingBox[];
-  processing_time_ms: number;
-}
-
-interface DetectionInfo {
-  index: number;
-  label: string;
-  confidence: number;
-  original_box: BoundingBox;
-  thumbnail?: string;
-}
-
-const BOX_COLOR = "#32D5E8";
-
-async function fileToImageUrl(path: string): Promise<string> {
-  const bytes = await invoke<number[]>("read_file_bytes", { path });
-  const uint8 = new Uint8Array(bytes);
-  const ext = path.split(".").pop()?.toLowerCase() || "jpeg";
-  const mimeMap: Record<string, string> = {
-    jpg: "image/jpeg",
-    jpeg: "image/jpeg",
-    png: "image/png",
-    bmp: "image/bmp",
-    webp: "image/webp",
-    gif: "image/gif",
-  };
-  const mime = mimeMap[ext] || "image/jpeg";
-  try {
-    const blob = new Blob([uint8], { type: mime });
-    return URL.createObjectURL(blob);
-  } catch {
-    let binary = "";
-    const len = uint8.byteLength;
-    const chunkSize = 8192;
-    for (let i = 0; i < len; i += chunkSize) {
-      binary += String.fromCharCode.apply(
-        null,
-        uint8.subarray(i, Math.min(i + chunkSize, len)) as unknown as number[]
-      );
-    }
-    return `data:${mime};base64,${btoa(binary)}`;
-  }
-}
-
-function generateThumbnail(
-  imageSrc: string,
-  origX: number,
-  origY: number,
-  origW: number,
-  origH: number,
-  naturalW: number,
-  naturalH: number,
-): Promise<string> {
-  return new Promise((resolve) => {
-    const img = new window.Image();
-    img.onload = () => {
-      const size = 64;
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) { resolve(""); return; }
-
-      const padX = origW * 0.15;
-      const padY = origH * 0.15;
-      const sx = Math.max(0, origX - padX);
-      const sy = Math.max(0, origY - padY);
-      const sw = Math.min(naturalW - sx, origW + padX * 2);
-      const sh = Math.min(naturalH - sy, origH + padY * 2);
-
-      const scale = Math.min(size / sw, size / sh);
-      const dw = sw * scale;
-      const dh = sh * scale;
-      const dx = (size - dw) / 2;
-      const dy = (size - dh) / 2;
-
-      ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
-      resolve(canvas.toDataURL("image/jpeg", 0.85));
-    };
-    img.onerror = () => resolve("");
-    img.src = imageSrc;
-  });
+function toDetectionInfoList(boxes: BoundingBox[]): DetectionInfo[] {
+  return [...boxes]
+    .sort((a, b) => b.confidence - a.confidence)
+    .map((det, idx) => ({
+      index: idx + 1,
+      label: det.class_name,
+      confidence: det.confidence,
+      original_box: det,
+    }));
 }
 
 export default function Detection() {
+  const location = useLocation();
   const notif = useNotification();
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
+  const { settings } = useAppSettings();
+  const viewportRef = useRef<DetectionViewportHandle>(null);
 
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
-  const [imagePreview, setImagePreview] = useState<string | null>(null);
-  const [imageSize, setImageSize] = useState<{ w: number; h: number } | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>("");
+  // Image & Metadata state
+  const [imageInfo, setImageInfo] = useState<DetectionImageInfo | null>(null);
+  const [isLoadingImage, setIsLoadingImage] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  // Model & Settings state
+  const [modelsDir, setModelsDir] = useState<string>(settings.default_models_dir || "");
   const [models, setModels] = useState<string[]>([]);
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [modelMeta, setModelMeta] = useState<ModelMetadataInfo | null>(null);
+  const [isInspectingModel, setIsInspectingModel] = useState(false);
+
+  // Inference & Tiling options
+  const [confidenceThreshold, setConfidenceThreshold] = useState(
+    Math.round((settings.confidence_threshold ?? 0.5) * 100)
+  );
+  const [nmsThreshold, setNmsThreshold] = useState(
+    Math.round((settings.nms_threshold ?? 0.45) * 100)
+  );
+  const [tiledEnabled, setTiledEnabled] = useState(false);
+  const [tileSize, setTileSize] = useState(640);
+  const [tileOverlap, setTileOverlap] = useState(96);
+  const settingsTouchedRef = useRef(false);
+
+  // Detection results & live re-filtering state
   const [isProcessing, setIsProcessing] = useState(false);
   const [detections, setDetections] = useState<DetectionInfo[]>([]);
-  const [selectedDetection, setSelectedDetection] = useState<number | null>(null);
-  const [processingTime, setProcessingTime] = useState<number>(0);
-  const [confidenceThreshold, setConfidenceThreshold] = useState(50);
-  const [nmsThreshold, setNmsThreshold] = useState(45);
-  const [error, setError] = useState<string | null>(null);
-  const [modelsDir, setModelsDir] = useState<string>("");
-  const imageLayoutRef = useRef<{ offsetX: number; offsetY: number; displayW: number; displayH: number } | null>(null);
-  const rafRef = useRef<number>(0);
-  const PAD = 16; // p-4 = 16px padding on each side
+  const [rawCandidateCount, setRawCandidateCount] = useState(0);
+  const [hasRunAnalysis, setHasRunAnalysis] = useState(false);
+  const [processingTime, setProcessingTime] = useState(0);
+  const [lastRunMeta, setLastRunMeta] = useState<{
+    provider: string;
+    tiled: boolean;
+    tilesProcessed: number;
+  } | null>(null);
 
+  // Selection, Focus & Overlay state
+  const [selectedDetection, setSelectedDetection] = useState<number | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [focusTarget, setFocusTarget] = useState<BoundingBox | null>(null);
   const [hiddenClasses, setHiddenClasses] = useState<Set<number>>(new Set());
-  const [classFilterOpen, setClassFilterOpen] = useState(false);
+  const [classFilterOpen, setClassFilterOpen] = useState(true);
+  const [showBoxes, setShowBoxes] = useState(true);
+  const [showLabels, setShowLabels] = useState(false);
   const [animationPhase, setAnimationPhase] = useState<"idle" | "detecting" | "revealing">("idle");
   const [revealedCount, setRevealedCount] = useState(0);
-  const [thumbnails, setThumbnails] = useState<Map<number, string>>(new Map());
+  const [error, setError] = useState<string | null>(null);
 
-  const uniqueClasses = useMemo(
-    () => [...new Map(detections.map(d => [d.original_box.class_id, d.original_box.class_name])).entries()],
-    [detections],
-  );
-  const visibleDetections = useMemo(
-    () => detections.filter(d => !hiddenClasses.has(d.original_box.class_id)),
-    [detections, hiddenClasses],
-  );
+  // Export & ROI state
+  const [exportFormat, setExportFormat] = useState<DetectionExportFormat>("csv");
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSendingRois, setIsSendingRois] = useState(false);
 
-  const avgConfidence = useMemo(() => {
-    if (visibleDetections.length === 0) return 0;
-    return visibleDetections.reduce((s, d) => s + d.confidence, 0) / visibleDetections.length * 100;
-  }, [visibleDetections]);
-
-  useEffect(() => { loadModels(); }, []);
-
-  // Generate thumbnails when detections change
+  // Sync defaults if async settings hydrate before user touches sliders
   useEffect(() => {
-    if (!imagePreview || detections.length === 0 || !imageSize) return;
+    if (!settingsTouchedRef.current) {
+      setConfidenceThreshold(Math.round((settings.confidence_threshold ?? 0.5) * 100));
+      setNmsThreshold(Math.round((settings.nms_threshold ?? 0.45) * 100));
+    }
+    if (settings.default_models_dir && settings.default_models_dir !== modelsDir) {
+      setModelsDir(settings.default_models_dir);
+    }
+  }, [settings.confidence_threshold, settings.nms_threshold, settings.default_models_dir]);
+
+  const loadModels = useCallback(
+    async (explicitDir?: string) => {
+      try {
+        const dir =
+          explicitDir ||
+          settings.default_models_dir ||
+          (await invoke<string>("get_models_directory"));
+        setModelsDir(dir);
+        const result = await invoke<string[]>("list_models_in_directory", { directory: dir });
+        setModels(result);
+        setSelectedModel((prev) => (prev && result.includes(prev) ? prev : result[0] || ""));
+      } catch (e) {
+        console.error("Failed to load models:", e);
+        setModels([]);
+      }
+    },
+    [settings.default_models_dir]
+  );
+
+  useEffect(() => {
+    loadModels();
+  }, [loadModels]);
+
+  // Inspect & warm-cache selected model whenever model or execution provider changes
+  useEffect(() => {
+    if (!selectedModel || !modelsDir) {
+      setModelMeta(null);
+      return;
+    }
     let cancelled = false;
+    setIsInspectingModel(true);
+    invoke<ModelMetadataInfo>("inspect_detection_model", {
+      modelsDir,
+      modelName: selectedModel,
+      executionProvider: settings.execution_provider || "cpu",
+    })
+      .then((meta) => {
+        if (!cancelled) {
+          setModelMeta(meta);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setModelMeta(null);
+          console.warn("Model inspection failed:", err);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsInspectingModel(false);
+      });
 
-    const MODEL_DIM = 640;
-    const modelScale = Math.min(MODEL_DIM / imageSize.w, MODEL_DIM / imageSize.h);
-    const padX = (MODEL_DIM - imageSize.w * modelScale) / 2;
-    const padY = (MODEL_DIM - imageSize.h * modelScale) / 2;
-
-    const gen = async () => {
-      const map = new Map<number, string>();
-      const targetDetections = detections.slice(0, 60);
-      await Promise.all(
-        targetDetections.map(async (det) => {
-          const box = det.original_box;
-          const left = box.x - box.width / 2;
-          const top = box.y - box.height / 2;
-          const origX = (left - padX) / modelScale;
-          const origY = (top - padY) / modelScale;
-          const origW = box.width / modelScale;
-          const origH = box.height / modelScale;
-
-          const thumb = await generateThumbnail(
-            imagePreview, origX, origY, origW, origH, imageSize.w, imageSize.h,
-          );
-          if (!cancelled) map.set(det.index, thumb);
-        }),
-      );
-      if (!cancelled) setThumbnails(map);
+    return () => {
+      cancelled = true;
     };
-    gen();
-    return () => { cancelled = true; };
-  }, [imagePreview, detections, imageSize]);
+  }, [selectedModel, modelsDir, settings.execution_provider]);
 
-  const MODEL_SIZE = 640;
+  const loadImageByPath = useCallback(
+    async (path: string) => {
+      setError(null);
+      setIsLoadingImage(true);
+      try {
+        const info = await invoke<DetectionImageInfo>("load_detection_image_info", {
+          imagePath: path,
+          maxPreviewDim: 4096,
+        });
+        setImageInfo(info);
+        setDetections([]);
+        setRawCandidateCount(0);
+        setHasRunAnalysis(false);
+        setSelectedDetection(null);
+        setFocusMode(false);
+        setFocusTarget(null);
+        setHiddenClasses(new Set());
+        setLastRunMeta(null);
+        setAnimationPhase("idle");
+        setRevealedCount(0);
 
-  // Convert model coordinates (640x640 center-format) to original image pixel coordinates
-  const modelToOriginal = useCallback((box: BoundingBox) => {
-    if (!imageSize) return { x: 0, y: 0, width: 0, height: 0 };
-    const imgW = imageSize.w;
-    const imgH = imageSize.h;
-    const modelScale = Math.min(MODEL_SIZE / imgW, MODEL_SIZE / imgH);
-    const padX = (MODEL_SIZE - imgW * modelScale) / 2;
-    const padY = (MODEL_SIZE - imgH * modelScale) / 2;
-
-    // Center-format to top-left
-    const left = box.x - box.width / 2;
-    const top = box.y - box.height / 2;
-
-    // Remove letterbox padding and scale back to original
-    const origX = (left - padX) / modelScale;
-    const origY = (top - padY) / modelScale;
-    const origW = box.width / modelScale;
-    const origH = box.height / modelScale;
-
-    return { x: origX, y: origY, width: origW, height: origH };
-  }, [imageSize]);
-
-  // ---- Canvas drawing: minimal boxes + numbered badges ----
-  const drawCanvas = useCallback(() => {
-    const canvas = canvasRef.current;
-    const container = containerRef.current;
-    const layout = imageLayoutRef.current;
-    if (!canvas || !container || !imageSize || !layout) return;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    const containerW = container.clientWidth;
-    const containerH = container.clientHeight;
-    if (containerW === 0 || containerH === 0) return;
-
-    canvas.width = containerW * dpr;
-    canvas.height = containerH * dpr;
-    canvas.style.width = `${containerW}px`;
-    canvas.style.height = `${containerH}px`;
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, containerW, containerH);
-
-    const { offsetX, offsetY, displayW, displayH } = layout;
-    if (displayW === 0 || displayH === 0) return;
-
-    const scaleX = displayW / imageSize.w;
-    const scaleY = displayH / imageSize.h;
-
-    visibleDetections.forEach((det, i) => {
-      if (animationPhase === "revealing" && i >= revealedCount) return;
-
-      const box = det.original_box;
-      const orig = modelToOriginal(box);
-      const x = orig.x * scaleX + offsetX;
-      const y = orig.y * scaleY + offsetY;
-      const w = orig.width * scaleX;
-      const h = orig.height * scaleY;
-      const isSelected = selectedDetection === det.index;
-      const isFocused = focusMode && focusTarget === box;
-
-      let animOffset = 0;
-      if (animationPhase === "revealing" && i < revealedCount) {
-        const progress = Math.min(1, (revealedCount - i) / 4);
-        animOffset = (1 - progress) * 12;
+        // Auto-suggest tiled inference for large high-res tissue fields (> 1600px)
+        if (Math.max(info.width, info.height) > 1600 && !tiledEnabled) {
+          setTiledEnabled(true);
+        }
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(`Failed to load image: ${msg}`);
+        notif.error(`Failed to load image: ${msg}`);
+      } finally {
+        setIsLoadingImage(false);
       }
+    },
+    [notif, tiledEnabled]
+  );
 
-      ctx.save();
-
-      if (focusMode && focusTarget && !isFocused) {
-        ctx.globalAlpha = 0.08;
-      }
-
-      const lw = isSelected || isFocused ? 1.8 : 1;
-      ctx.strokeStyle = isSelected || isFocused ? BOX_COLOR : BOX_COLOR + "99";
-      ctx.lineWidth = lw;
-      ctx.strokeRect(x, y + animOffset, w, h);
-
-      if (isSelected || isFocused) {
-        ctx.fillStyle = BOX_COLOR + "12";
-        ctx.fillRect(x, y + animOffset, w, h);
-      }
-
-      const badgeR = 9;
-      const badgeX = x + badgeR + 1;
-      const badgeY = y + animOffset - badgeR - 2;
-      const badgeVisible = badgeY > badgeR;
-
-      if (badgeVisible) {
-        ctx.beginPath();
-        ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
-        ctx.fillStyle = "#1a2332";
-        ctx.fill();
-        ctx.strokeStyle = BOX_COLOR + "80";
-        ctx.lineWidth = 1;
-        ctx.stroke();
-
-        ctx.fillStyle = "#fff";
-        ctx.font = "600 9px Inter, system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(String(det.index), badgeX, badgeY + 0.5);
-        ctx.textAlign = "start";
-        ctx.textBaseline = "alphabetic";
-      }
-
-      ctx.restore();
-    });
-
-    // Focus spotlight overlay
-    if (focusMode && focusTarget) {
-      const orig = modelToOriginal(focusTarget);
-      const x = orig.x * scaleX + offsetX;
-      const y = orig.y * scaleY + offsetY;
-      const w = orig.width * scaleX;
-      const h = orig.height * scaleY;
-      const pad = 16;
-
-      ctx.save();
-      ctx.fillStyle = "rgba(0,0,0,0.7)";
-      ctx.beginPath();
-      ctx.rect(0, 0, containerRef.current?.clientWidth ?? displayW, containerRef.current?.clientHeight ?? displayH);
-      ctx.roundRect(x - pad, y - pad, w + pad * 2, h + pad * 2, 8);
-      ctx.fill("evenodd");
-
-      ctx.strokeStyle = BOX_COLOR;
-      ctx.lineWidth = 2;
-      ctx.shadowColor = BOX_COLOR;
-      ctx.shadowBlur = 20;
-      ctx.beginPath();
-      ctx.roundRect(x - pad, y - pad, w + pad * 2, h + pad * 2, 8);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }, [visibleDetections, selectedDetection, focusMode, focusTarget, imageSize, animationPhase, revealedCount, modelToOriginal]);
-
-  useEffect(() => { drawCanvas(); }, [drawCanvas]);
-
-  // Compute image layout mathematically using object-contain algorithm
-  // This is pixel-perfect and has zero timing/DOM-reading issues
-  const computeLayout = useCallback(() => {
-    const container = containerRef.current;
-    if (!container || !imageSize) return;
-
-    const containerW = container.clientWidth;
-    const containerH = container.clientHeight;
-    if (containerW === 0 || containerH === 0) return;
-
-    // Available space for the image (container minus padding on all sides)
-    const availW = containerW - PAD * 2;
-    const availH = containerH - PAD * 2;
-
-    // object-contain: scale to fit within available space while maintaining aspect ratio
-    const scale = Math.min(availW / imageSize.w, availH / imageSize.h);
-    const displayW = imageSize.w * scale;
-    const displayH = imageSize.h * scale;
-
-    // Center the image within the available space
-    const offsetX = PAD + (availW - displayW) / 2;
-    const offsetY = PAD + (availH - displayH) / 2;
-
-    imageLayoutRef.current = { offsetX, offsetY, displayW, displayH };
-  }, [imageSize]);
-
-  // Recompute layout on resize using ResizeObserver on the CONTAINER
+  // Auto-load slide when navigated from Home quick-slide launcher
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container || !imageSize) return;
+    const state = location.state as { slidePath?: string } | null;
+    if (state?.slidePath) {
+      loadImageByPath(state.slidePath);
+    }
+  }, [location.state, loadImageByPath]);
 
-    computeLayout();
-    cancelAnimationFrame(rafRef.current);
-    rafRef.current = requestAnimationFrame(() => drawCanvas());
-
-    const observer = new ResizeObserver(() => {
-      computeLayout();
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = requestAnimationFrame(() => drawCanvas());
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [computeLayout, drawCanvas, imageSize]);
-
-  // Staggered reveal
+  // Tauri native drag-and-drop file handler
   useEffect(() => {
-    if (animationPhase === "revealing" && revealedCount < visibleDetections.length) {
-      const t = setTimeout(() => setRevealedCount(c => c + 1), 60);
-      return () => clearTimeout(t);
-    }
-    if (animationPhase === "revealing" && revealedCount >= visibleDetections.length) {
-      setTimeout(() => setAnimationPhase("idle"), 200);
-    }
-  }, [animationPhase, revealedCount, visibleDetections.length]);
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
 
-  // Canvas click
-  const handleCanvasClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    const layout = imageLayoutRef.current;
-    if (!canvas || !layout || !imageSize) return;
+    getCurrentWebviewWindow()
+      .onDragDropEvent((event) => {
+        if (!mounted) return;
+        if (event.payload.type === "over") {
+          setIsDragOver(true);
+        } else if (event.payload.type === "leave") {
+          setIsDragOver(false);
+        } else if (event.payload.type === "drop") {
+          setIsDragOver(false);
+          const firstPath = event.payload.paths?.[0];
+          if (firstPath) {
+            const ext = firstPath.split(".").pop()?.toLowerCase() || "";
+            if (SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) {
+              loadImageByPath(firstPath);
+            } else {
+              notif.error(`Unsupported file type ".${ext}" for Detection`);
+            }
+          }
+        }
+      })
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {
+        // Ignore if running outside full Tauri webview context
+      });
 
-    const canvasRect = canvas.getBoundingClientRect();
-    const clickX = e.clientX - canvasRect.left;
-    const clickY = e.clientY - canvasRect.top;
-
-    const { offsetX, offsetY, displayW, displayH } = layout;
-    const scaleX = displayW / imageSize.w;
-    const scaleY = displayH / imageSize.h;
-
-    for (let i = visibleDetections.length - 1; i >= 0; i--) {
-      const box = visibleDetections[i].original_box;
-      const orig = modelToOriginal(box);
-      const bx = orig.x * scaleX + offsetX;
-      const by = orig.y * scaleY + offsetY;
-      const bw = orig.width * scaleX;
-      const bh = orig.height * scaleY;
-
-      if (clickX >= bx && clickX <= bx + bw && clickY >= by && clickY <= by + bh) {
-        setSelectedDetection(visibleDetections[i].index);
-        setFocusTarget(box);
-        return;
-      }
-    }
-
-    setSelectedDetection(null);
-    setFocusTarget(null);
-    setFocusMode(false);
-  }, [visibleDetections, imageSize, modelToOriginal]);
-
-  const loadModels = async () => {
-    try {
-      const dir = await invoke<string>("get_models_directory");
-      setModelsDir(dir);
-      const result = await invoke<string[]>("list_models_in_directory", { directory: dir });
-      setModels(result);
-      if (result.length > 0) setSelectedModel(result[0]);
-    } catch (e) {
-      console.error("Failed to load models:", e);
-      setModels([]);
-    }
-  };
+    return () => {
+      mounted = false;
+      if (unlisten) unlisten();
+    };
+  }, [loadImageByPath, notif]);
 
   const handleSelectImage = async () => {
     try {
       setError(null);
       const selected = await open({
         multiple: false,
-        filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "gif", "bmp"] }],
+        filters: [
+          {
+            name: "Pathology & Standard Images",
+            extensions: SUPPORTED_IMAGE_EXTENSIONS,
+          },
+        ],
       });
-
       if (selected && typeof selected === "string") {
-        setSelectedImage(selected);
-        setDetections([]);
-        setSelectedDetection(null);
-        setFocusMode(false);
-        setFocusTarget(null);
-        setAnimationPhase("idle");
-        setRevealedCount(0);
-        setThumbnails(new Map());
-
-        try {
-          const fileUrl = await fileToImageUrl(selected);
-          setImagePreview(fileUrl);
-
-          const img = new window.Image();
-          await new Promise<void>((resolve, reject) => {
-            img.onload = () => {
-              setImageSize({ w: img.naturalWidth, h: img.naturalHeight });
-              resolve();
-            };
-            img.onerror = () => reject(new Error("Image decoder failed on selected file"));
-            img.src = fileUrl;
-          });
-        } catch (e: any) {
-          const errMsg = e?.message || (typeof e === "string" ? e : "Error decoding image");
-          setError(`Failed to load image: ${errMsg}`);
-          notif.error(`Failed to load image: ${errMsg}`);
-        }
+        await loadImageByPath(selected);
       }
     } catch (e) {
       setError(`Failed to open file dialog: ${e}`);
@@ -471,8 +284,16 @@ export default function Detection() {
     }
   };
 
+  const handleDropFilesFallback = (files: FileList) => {
+    setIsDragOver(false);
+    const file = files[0] as File & { path?: string };
+    if (file?.path) {
+      loadImageByPath(file.path);
+    }
+  };
+
   const handleStartDetection = async () => {
-    if (!selectedImage || !selectedModel) {
+    if (!imageInfo || !selectedModel) {
       setError("Please select an image and a model first");
       return;
     }
@@ -481,30 +302,43 @@ export default function Detection() {
     setError(null);
     setAnimationPhase("detecting");
     setRevealedCount(0);
+    setSelectedDetection(null);
+    setFocusMode(false);
+    setFocusTarget(null);
 
     try {
-      const modelPath = `${modelsDir}\\${selectedModel}`;
-      const result = await invoke<DetectionResult>("run_detection", {
-        imagePath: selectedImage,
-        modelPath: modelPath,
-        confidenceThreshold: confidenceThreshold / 100,
-        nmsThreshold: nmsThreshold / 100,
+      const result = await invoke<AdvancedDetectionResult>("run_detection_advanced", {
+        params: {
+          imagePath: imageInfo.file_path,
+          modelsDir,
+          modelName: selectedModel,
+          confidenceThreshold: confidenceThreshold / 100,
+          nmsThreshold: nmsThreshold / 100,
+          executionProvider: settings.execution_provider || "cpu",
+          tiledEnabled,
+          tileSize,
+          tileOverlap,
+        },
       });
 
-      const infoList: DetectionInfo[] = result.detections
-        .sort((a, b) => b.confidence - a.confidence)
-        .map((det, idx) => ({
-          index: idx + 1,
-          label: det.class_name,
-          confidence: det.confidence,
-          original_box: det,
-        }));
-
+      const infoList = toDetectionInfoList(result.detections);
       setDetections(infoList);
+      setRawCandidateCount(result.raw_candidate_count);
+      setHasRunAnalysis(true);
       setProcessingTime(result.processing_time_ms);
+      setLastRunMeta({
+        provider: result.execution_provider,
+        tiled: result.tiled,
+        tilesProcessed: result.tiles_processed,
+      });
       setAnimationPhase("revealing");
       setRevealedCount(0);
-      notif.success(`Detection complete: ${infoList.length} objects found in ${(result.processing_time_ms / 1000).toFixed(2)}s`);
+
+      notif.success(
+        `Detected ${infoList.length} objects (${(result.processing_time_ms / 1000).toFixed(2)}s${
+          result.tiled ? `, ${result.tiles_processed} tiles` : ""
+        })`
+      );
     } catch (e) {
       setError(`Detection failed: ${e}`);
       notif.error(`Detection failed: ${e}`);
@@ -514,34 +348,97 @@ export default function Detection() {
     }
   };
 
-  const handleExportCsv = async () => {
-    if (!selectedImage || detections.length === 0) return;
-    try {
-      const boxes = visibleDetections.map((d) => d.original_box);
-      const csv = await invoke<string>("export_detection_csv", {
-        imagePath: selectedImage,
-        detections: boxes,
-        processingTimeMs: processingTime,
-      });
-      const blob = new Blob([csv], { type: "text/csv" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `detection_results_${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      notif.success("CSV exported successfully");
-    } catch (e) {
-      notif.error("Failed to export CSV");
+  // Instant live re-filtering when Confidence / NMS sliders move after an analysis run
+  useEffect(() => {
+    if (!hasRunAnalysis || isProcessing) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await invoke<RefilterResult>("refilter_detection_results", {
+          confidenceThreshold: confidenceThreshold / 100,
+          nmsThreshold: nmsThreshold / 100,
+        });
+        if (!cancelled) {
+          setDetections(toDetectionInfoList(res.detections));
+          setRawCandidateCount(res.raw_candidate_count);
+          setSelectedDetection(null);
+          setFocusMode(false);
+          setFocusTarget(null);
+          setAnimationPhase("idle");
+        }
+      } catch {
+        // Ignore if session not cached yet
+      }
+    }, 35);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [confidenceThreshold, nmsThreshold, hasRunAnalysis, isProcessing]);
+
+  const uniqueClasses = useMemo(
+    () =>
+      [...new Map(detections.map((d) => [d.original_box.class_id, d.original_box.class_name])).entries()],
+    [detections]
+  );
+
+  const visibleDetections = useMemo(
+    () => detections.filter((d) => !hiddenClasses.has(d.original_box.class_id)),
+    [detections, hiddenClasses]
+  );
+
+  const avgConfidence = useMemo(() => {
+    if (visibleDetections.length === 0) return 0;
+    return (
+      (visibleDetections.reduce((s, d) => s + d.confidence, 0) / visibleDetections.length) * 100
+    );
+  }, [visibleDetections]);
+
+  const densityPerMm2 = useMemo(() => {
+    if (!imageInfo?.is_calibrated || imageInfo.mpp_x <= 0 || imageInfo.mpp_y <= 0) return null;
+    const areaMm2 =
+      ((imageInfo.width * imageInfo.mpp_x) / 1000) * ((imageInfo.height * imageInfo.mpp_y) / 1000);
+    if (areaMm2 <= 0) return null;
+    return visibleDetections.length / areaMm2;
+  }, [imageInfo, visibleDetections.length]);
+
+  // Staggered reveal animation (capped step speed for large detection counts)
+  useEffect(() => {
+    if (animationPhase === "revealing" && revealedCount < visibleDetections.length) {
+      const step = Math.max(1, Math.ceil(visibleDetections.length / 25));
+      const t = setTimeout(() => setRevealedCount((c) => Math.min(visibleDetections.length, c + step)), 35);
+      return () => clearTimeout(t);
     }
-  };
+    if (animationPhase === "revealing" && revealedCount >= visibleDetections.length) {
+      const t = setTimeout(() => setAnimationPhase("idle"), 150);
+      return () => clearTimeout(t);
+    }
+  }, [animationPhase, revealedCount, visibleDetections.length]);
+
+  const handleSelectDetection = useCallback((det: DetectionInfo | null) => {
+    if (!det) {
+      setSelectedDetection(null);
+      setFocusTarget(null);
+      setFocusMode(false);
+      return;
+    }
+    setSelectedDetection(det.index);
+    setFocusTarget(det.original_box);
+  }, []);
+
+  const handleZoomToDetection = useCallback((det: DetectionInfo) => {
+    setSelectedDetection(det.index);
+    setFocusTarget(det.original_box);
+    viewportRef.current?.zoomToBox(det.original_box);
+  }, []);
 
   const handleFocusToggle = () => {
     if (focusMode) {
       setFocusMode(false);
       setFocusTarget(null);
     } else if (selectedDetection !== null) {
-      const det = visibleDetections.find(d => d.index === selectedDetection);
+      const det = visibleDetections.find((d) => d.index === selectedDetection);
       if (det) {
         setFocusMode(true);
         setFocusTarget(det.original_box);
@@ -554,10 +451,11 @@ export default function Detection() {
     setFocusMode(false);
     setFocusTarget(null);
     setHiddenClasses(new Set());
+    viewportRef.current?.resetViewport();
   };
 
   const toggleClassVisibility = (classId: number) => {
-    setHiddenClasses(prev => {
+    setHiddenClasses((prev) => {
       const next = new Set(prev);
       if (next.has(classId)) next.delete(classId);
       else next.add(classId);
@@ -565,321 +463,567 @@ export default function Detection() {
     });
   };
 
-  const fileName = selectedImage ? selectedImage.split("\\").pop()?.split("/").pop() : null;
+  const handleExportFormats = async () => {
+    if (!imageInfo || visibleDetections.length === 0) return;
+    const extMap: Record<DetectionExportFormat, string> = {
+      csv: "csv",
+      json: "json",
+      coco: "json",
+      yolo: "txt",
+      geojson: "geojson",
+    };
+    const ext = extMap[exportFormat];
+    const baseName =
+      imageInfo.file_path.split("\\").pop()?.split("/").pop()?.replace(/\.[^/.]+$/, "") ||
+      "detections";
+
+    try {
+      const targetPath = await save({
+        defaultPath: `${baseName}_${exportFormat}.${ext}`,
+        filters: [{ name: exportFormat.toUpperCase(), extensions: [ext] }],
+      });
+      if (!targetPath) return;
+
+      setIsExporting(true);
+      await invoke<string>("export_detection_formats", {
+        imagePath: imageInfo.file_path,
+        detections: visibleDetections.map((d) => d.original_box),
+        imageWidth: imageInfo.width,
+        imageHeight: imageInfo.height,
+        processingTimeMs: processingTime,
+        format: exportFormat,
+        savePath: targetPath,
+        mppX: imageInfo.is_calibrated ? imageInfo.mpp_x : null,
+        mppY: imageInfo.is_calibrated ? imageInfo.mpp_y : null,
+      });
+      notif.success(`Exported ${visibleDetections.length} detections as ${exportFormat.toUpperCase()}`);
+    } catch (e) {
+      notif.error(`Export failed: ${e}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportAnnotatedPng = async () => {
+    if (!imageInfo || visibleDetections.length === 0) return;
+    const baseName =
+      imageInfo.file_path.split("\\").pop()?.split("/").pop()?.replace(/\.[^/.]+$/, "") ||
+      "annotated";
+
+    try {
+      const targetPath = await save({
+        defaultPath: `${baseName}_annotated.png`,
+        filters: [{ name: "PNG Image", extensions: ["png"] }],
+      });
+      if (!targetPath) return;
+
+      setIsExporting(true);
+      await invoke<string>("export_annotated_image", {
+        imagePath: imageInfo.file_path,
+        boxes: visibleDetections.map((d) => d.original_box),
+        savePath: targetPath,
+        showLabels: true,
+        showConfidence: true,
+      });
+      notif.success("Annotated PNG saved successfully");
+    } catch (e) {
+      notif.error(`Failed to export annotated PNG: ${e}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleSendToRois = async () => {
+    if (!imageInfo || visibleDetections.length === 0) return;
+    setIsSendingRois(true);
+    try {
+      const count = await invoke<number>("send_detections_to_rois", {
+        imagePath: imageInfo.file_path,
+        detections: visibleDetections.map((d) => d.original_box),
+        slideId: null,
+        mppX: imageInfo.is_calibrated ? imageInfo.mpp_x : null,
+        mppY: imageInfo.is_calibrated ? imageInfo.mpp_y : null,
+      });
+      notif.success(`Added ${count} detections to ROI Manager`);
+    } catch (e) {
+      notif.error(`Failed to send to ROI Manager: ${e}`);
+    } finally {
+      setIsSendingRois(false);
+    }
+  };
+
+  const fileName = imageInfo
+    ? imageInfo.file_path.split("\\").pop()?.split("/").pop()
+    : null;
+  const isLargeImage = imageInfo ? Math.max(imageInfo.width, imageInfo.height) > 1600 : false;
 
   return (
     <div className="flex h-full gap-3 p-3">
-      {/* Left Panel - IMAGE INPUT */}
-      <div className="w-[260px] shrink-0 glass-panel p-4 flex flex-col gap-4 overflow-y-auto">
-        <div>
-          <h2 style={{ color: "var(--text-1)" }} className="text-[13px] font-bold tracking-wider uppercase">Image Input</h2>
+      {/* Left Panel - IMAGE INPUT & MODEL CONFIGURATION */}
+      <div className="w-[272px] shrink-0 glass-panel p-4 flex flex-col gap-3.5 overflow-y-auto">
+        <div className="flex items-center justify-between">
+          <h2
+            style={{ color: "var(--text-1)" }}
+            className="text-[13px] font-bold tracking-wider uppercase"
+          >
+            Object Detection
+          </h2>
+          {modelMeta && (
+            <span
+              className="text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1"
+              style={{
+                background: "rgba(50, 213, 232, 0.12)",
+                color: "#32D5E8",
+                border: "1px solid rgba(50, 213, 232, 0.25)",
+              }}
+              title="Active ONNX Runtime Execution Provider"
+            >
+              <Cpu size={10} />
+              {modelMeta.execution_provider}
+            </span>
+          )}
         </div>
 
         {/* Image preview card */}
         <div className="glass-card p-2.5">
           <div className="flex items-center gap-3">
-            {imagePreview ? (
-              <img src={imagePreview} alt="" className="w-14 h-14 rounded-lg object-cover shrink-0"
-                style={{ border: "1px solid var(--border-2)" }} />
+            {imageInfo ? (
+              <img
+                src={imageInfo.preview_data_url}
+                alt=""
+                className="w-14 h-14 rounded-lg object-cover shrink-0"
+                style={{ border: "1px solid var(--border-2)" }}
+              />
             ) : (
-              <div className="w-14 h-14 rounded-lg flex items-center justify-center shrink-0"
-                style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}>
-                <Image size={18} style={{ color: "var(--text-5)" }} />
+              <div
+                className="w-14 h-14 rounded-lg flex items-center justify-center shrink-0"
+                style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}
+              >
+                <ImageIcon size={18} style={{ color: "var(--text-5)" }} />
               </div>
             )}
             <div className="flex-1 min-w-0">
               <p style={{ color: "var(--text-1)" }} className="text-[11px] font-semibold truncate">
-                {fileName || "No image"}
+                {isLoadingImage ? "Loading image..." : fileName || "No image"}
               </p>
-              {imageSize && (
-                <p style={{ color: "var(--text-4)" }} className="text-[9px] mt-0.5">
-                  {imageSize.w} × {imageSize.h}
+              {imageInfo && (
+                <p style={{ color: "var(--text-4)" }} className="text-[9px] mt-0.5 tabular-nums">
+                  {imageInfo.width} × {imageInfo.height} • {imageInfo.format}
+                  {imageInfo.is_calibrated && imageInfo.mpp_x > 0
+                    ? ` • ${imageInfo.mpp_x.toFixed(2)} µm/px`
+                    : ""}
                 </p>
               )}
-              <button onClick={handleSelectImage}
-                className="mt-1.5 text-[9px] font-semibold px-2.5 py-1 rounded-md transition-all"
-                style={{ color: "#32D5E8", background: "rgba(50, 213, 232, 0.1)", border: "1px solid rgba(50, 213, 232, 0.25)" }}>
-                Change Image
+              <button
+                onClick={handleSelectImage}
+                className="mt-1.5 text-[9px] font-semibold px-2.5 py-1 rounded-md transition-all flex items-center gap-1"
+                style={{
+                  color: "#32D5E8",
+                  background: "rgba(50, 213, 232, 0.1)",
+                  border: "1px solid rgba(50, 213, 232, 0.25)",
+                }}
+              >
+                <Microscope size={10} />
+                {imageInfo ? "Change Image" : "Select Image"}
               </button>
             </div>
           </div>
         </div>
 
-        {/* Model */}
+        {/* Model Selection & Inspection */}
         <div>
-          <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase mb-2 block">Model</span>
-          <select value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)} className="glass-input text-[11px]">
+          <div className="flex items-center justify-between mb-1.5">
+            <span
+              style={{ color: "var(--text-4)" }}
+              className="text-[10px] font-bold tracking-widest uppercase"
+            >
+              ONNX Model
+            </span>
+            <button
+              onClick={() => loadModels()}
+              className="p-1 rounded hover:bg-white/10 transition-colors"
+              style={{ color: "var(--text-3)" }}
+              title="Refresh models folder"
+            >
+              <RefreshCw size={11} />
+            </button>
+          </div>
+          <select
+            value={selectedModel}
+            onChange={(e) => setSelectedModel(e.target.value)}
+            className="glass-input text-[11px] w-full"
+          >
             <option value="">No Model</option>
             {models.map((m) => (
-              <option key={m} value={m}>{m.replace(/_/g, " ").replace(/-/g, " ").replace(/\.[^/.]+$/, "")}</option>
+              <option key={m} value={m}>
+                {m.replace(/_/g, " ").replace(/-/g, " ").replace(/\.[^/.]+$/, "")}
+              </option>
             ))}
           </select>
-        </div>
 
-        <button onClick={handleSelectImage}
-          className="btn-glass flex items-center justify-center gap-2 text-[11px] py-2">
-          <Microscope size={13} /> Select Image
-        </button>
+          {isInspectingModel && (
+            <p className="text-[9px] mt-1.5" style={{ color: "var(--text-4)" }}>
+              Inspecting model metadata...
+            </p>
+          )}
+          {modelMeta && !isInspectingModel && (
+            <div
+              className="mt-2 p-2 rounded-lg text-[9.5px] space-y-1"
+              style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}
+            >
+              <div className="flex items-center justify-between" style={{ color: "var(--text-3)" }}>
+                <span>
+                  Input: <strong style={{ color: "var(--text-1)" }}>{modelMeta.input_width}×{modelMeta.input_height}</strong>
+                </span>
+                <span>
+                  Classes: <strong style={{ color: "#32D5E8" }}>{modelMeta.class_count}</strong>
+                </span>
+                <span>
+                  {(modelMeta.file_size_bytes / (1024 * 1024)).toFixed(1)} MB
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {modelMeta.class_names.slice(0, 6).map((cname, idx) => (
+                  <span
+                    key={`${cname}-${idx}`}
+                    className="px-1.5 py-0.5 rounded text-[8.5px] font-medium"
+                    style={{
+                      background: `${getClassColor(idx)}1A`,
+                      color: getClassColor(idx),
+                    }}
+                  >
+                    {cname}
+                  </span>
+                ))}
+                {modelMeta.class_names.length > 6 && (
+                  <span className="text-[8.5px]" style={{ color: "var(--text-4)" }}>
+                    +{modelMeta.class_names.length - 6} more
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
 
-        {/* Sliders */}
+        {/* Live Threshold Sliders */}
         <div className="space-y-3">
           <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase">Confidence</span>
-              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{confidenceThreshold}%</span>
+            <div className="flex items-center justify-between mb-1">
+              <span
+                style={{ color: "var(--text-4)" }}
+                className="text-[10px] font-bold tracking-widest uppercase flex items-center gap-1"
+              >
+                Confidence
+                {hasRunAnalysis && (
+                  <span className="text-[8px] font-semibold text-[#20C997] normal-case tracking-normal">
+                    (Live)
+                  </span>
+                )}
+              </span>
+              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold tabular-nums">
+                {confidenceThreshold}%
+              </span>
             </div>
-            <input type="range" min="0" max="100" value={confidenceThreshold}
-              onChange={(e) => setConfidenceThreshold(Number(e.target.value))} />
+            <input
+              type="range"
+              min="5"
+              max="95"
+              value={confidenceThreshold}
+              onChange={(e) => {
+                settingsTouchedRef.current = true;
+                setConfidenceThreshold(Number(e.target.value));
+              }}
+            />
           </div>
           <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase">NMS Threshold</span>
-              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold">{nmsThreshold}%</span>
+            <div className="flex items-center justify-between mb-1">
+              <span
+                style={{ color: "var(--text-4)" }}
+                className="text-[10px] font-bold tracking-widest uppercase flex items-center gap-1"
+              >
+                NMS IoU
+                {hasRunAnalysis && (
+                  <span className="text-[8px] font-semibold text-[#20C997] normal-case tracking-normal">
+                    (Live)
+                  </span>
+                )}
+              </span>
+              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold tabular-nums">
+                {nmsThreshold}%
+              </span>
             </div>
-            <input type="range" min="0" max="100" value={nmsThreshold}
-              onChange={(e) => setNmsThreshold(Number(e.target.value))} />
+            <input
+              type="range"
+              min="5"
+              max="95"
+              value={nmsThreshold}
+              onChange={(e) => {
+                settingsTouchedRef.current = true;
+                setNmsThreshold(Number(e.target.value));
+              }}
+            />
           </div>
         </div>
 
         <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
+
+        {/* Tiled Inference Configuration */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={tiledEnabled}
+                onChange={(e) => setTiledEnabled(e.target.checked)}
+                className="accent-[#32D5E8]"
+              />
+              <span
+                style={{ color: "var(--text-2)" }}
+                className="text-[10.5px] font-semibold flex items-center gap-1"
+              >
+                <Grid size={11} style={{ color: "#32D5E8" }} />
+                Tiled Inference
+              </span>
+            </label>
+            {isLargeImage && (
+              <span
+                className="text-[8px] font-semibold px-1.5 py-0.5 rounded flex items-center gap-0.5"
+                style={{ background: "rgba(32, 201, 151, 0.14)", color: "#20C997" }}
+                title="High-resolution slide detected — tiling preserves small cell features"
+              >
+                <Sparkles size={8} /> Hi-Res
+              </span>
+            )}
+          </div>
+
+          {tiledEnabled && (
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <div>
+                <span className="text-[9px] block mb-1" style={{ color: "var(--text-4)" }}>
+                  Tile Size
+                </span>
+                <select
+                  value={tileSize}
+                  onChange={(e) => setTileSize(Number(e.target.value))}
+                  className="glass-input text-[10px] py-1 w-full"
+                >
+                  <option value={512}>512 px</option>
+                  <option value={640}>640 px</option>
+                  <option value={1024}>1024 px</option>
+                  <option value={1280}>1280 px</option>
+                </select>
+              </div>
+              <div>
+                <span className="text-[9px] block mb-1" style={{ color: "var(--text-4)" }}>
+                  Overlap
+                </span>
+                <select
+                  value={tileOverlap}
+                  onChange={(e) => setTileOverlap(Number(e.target.value))}
+                  className="glass-input text-[10px] py-1 w-full"
+                >
+                  <option value={64}>64 px</option>
+                  <option value={96}>96 px</option>
+                  <option value={128}>128 px</option>
+                  <option value={192}>192 px</option>
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Class filter */}
         {uniqueClasses.length > 0 && (
-          <div>
-            <button onClick={() => setClassFilterOpen(!classFilterOpen)} className="w-full flex items-center justify-between py-1">
-              <span style={{ color: "var(--text-4)" }} className="text-[10px] font-bold tracking-widest uppercase">
-                Class Filter ({uniqueClasses.length})
-              </span>
-              {classFilterOpen ? <ChevronUp size={12} style={{ color: "var(--text-4)" }} /> : <ChevronDown size={12} style={{ color: "var(--text-4)" }} />}
-            </button>
-            {classFilterOpen && (
-              <div className="space-y-1 mt-2">
-                {uniqueClasses.map(([id, name]) => {
-                  const isHidden = hiddenClasses.has(id);
-                  const count = detections.filter(d => d.original_box.class_id === id).length;
-                  return (
-                    <button key={id} onClick={() => toggleClassVisibility(id)}
-                      className="w-full flex items-center gap-2 p-1.5 rounded-lg transition-all text-[11px]"
-                      style={{
-                        background: isHidden ? "transparent" : "rgba(50, 213, 232, 0.08)",
-                        border: `1px solid ${isHidden ? "rgba(255, 255, 255, 0.07)" : "rgba(50, 213, 232, 0.25)"}`,
-                        color: isHidden ? "var(--text-5)" : "var(--text-2)",
-                      }}>
-                      <div className="w-2.5 h-2.5 rounded-sm shrink-0"
-                        style={{ background: isHidden ? "var(--text-5)" : BOX_COLOR }} />
-                      <span className="flex-1 text-left">{name}</span>
-                      <span className="text-[9px]" style={{ color: "var(--text-5)" }}>{count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <>
+            <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
+            <div>
+              <button
+                onClick={() => setClassFilterOpen(!classFilterOpen)}
+                className="w-full flex items-center justify-between py-1"
+              >
+                <span
+                  style={{ color: "var(--text-4)" }}
+                  className="text-[10px] font-bold tracking-widest uppercase"
+                >
+                  Class Filter ({uniqueClasses.length})
+                </span>
+                {classFilterOpen ? (
+                  <ChevronUp size={12} style={{ color: "var(--text-4)" }} />
+                ) : (
+                  <ChevronDown size={12} style={{ color: "var(--text-4)" }} />
+                )}
+              </button>
+              {classFilterOpen && (
+                <div className="space-y-1 mt-1.5">
+                  {uniqueClasses.map(([id, name]) => {
+                    const isHidden = hiddenClasses.has(id);
+                    const color = getClassColor(id);
+                    const count = detections.filter((d) => d.original_box.class_id === id).length;
+                    return (
+                      <button
+                        key={id}
+                        onClick={() => toggleClassVisibility(id)}
+                        className="w-full flex items-center gap-2 p-1.5 rounded-lg transition-all text-[11px]"
+                        style={{
+                          background: isHidden ? "transparent" : `${color}14`,
+                          border: `1px solid ${isHidden ? "var(--border-1)" : `${color}45`}`,
+                          color: isHidden ? "var(--text-5)" : "var(--text-1)",
+                        }}
+                      >
+                        <div
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          style={{ background: isHidden ? "var(--text-5)" : color }}
+                        />
+                        <span className="flex-1 text-left truncate">{name}</span>
+                        <span className="text-[9px] tabular-nums" style={{ color: "var(--text-4)" }}>
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
         )}
 
-        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
         {/* Action buttons */}
-        <div className="mt-auto space-y-2.5">
-          <button onClick={handleStartDetection}
-            disabled={!selectedImage || !selectedModel || isProcessing}
-            className="btn-accent w-full flex items-center justify-center gap-2.5 text-[12px] font-bold py-3 rounded-xl"
-            style={{ letterSpacing: "0.05em" }}>
+        <div className="mt-auto space-y-2 pt-2">
+          <button
+            onClick={handleStartDetection}
+            disabled={!imageInfo || !selectedModel || isProcessing}
+            className="btn-accent w-full flex items-center justify-center gap-2 text-[12px] font-bold py-2.5 rounded-xl"
+            style={{ letterSpacing: "0.04em" }}
+          >
             {isProcessing ? (
-              <><div className="spinner" /> Processing...</>
+              <>
+                <div className="spinner" /> Processing...
+              </>
             ) : (
-              <><Play size={15} fill="currentColor" /> START ANALYSIS</>
+              <>
+                <Play size={14} fill="currentColor" /> START ANALYSIS
+              </>
             )}
           </button>
           <div className="flex gap-2">
-            <button onClick={handleResetView}
-              className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2">
+            <button
+              onClick={handleResetView}
+              className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2"
+            >
               <RotateCcw size={12} /> RESET
             </button>
-            <button onClick={handleFocusToggle} disabled={selectedDetection === null}
-              className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2">
+            <button
+              onClick={handleFocusToggle}
+              disabled={selectedDetection === null}
+              className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2"
+            >
               <Crosshair size={12} /> FOCUS
             </button>
           </div>
         </div>
       </div>
 
-      {/* Center + Right */}
+      {/* Center Viewport + Status Bar */}
       <div className="flex-1 flex flex-col gap-3 min-w-0">
-        {/* Viewport */}
-        <div className="flex-1 glass-panel p-3 flex flex-col min-h-0">
-          {error && (
-            <div className="mb-2 p-2.5 rounded-xl flex items-center gap-2 text-[11px]"
-              style={{ background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)", color: "rgba(239,68,68,0.9)" }}>
-              <AlertCircle size={13} />{error}
-            </div>
-          )}
+        <DetectionViewport
+          ref={viewportRef}
+          imageInfo={imageInfo}
+          detections={detections}
+          visibleDetections={visibleDetections}
+          selectedDetection={selectedDetection}
+          focusMode={focusMode}
+          focusTarget={focusTarget}
+          isProcessing={isProcessing}
+          isDragOver={isDragOver}
+          error={error}
+          animationPhase={animationPhase}
+          revealedCount={revealedCount}
+          showBoxes={showBoxes}
+          showLabels={showLabels}
+          onToggleShowBoxes={() => setShowBoxes((v) => !v)}
+          onToggleShowLabels={() => setShowLabels((v) => !v)}
+          onToggleFocusMode={handleFocusToggle}
+          onSelectDetection={handleSelectDetection}
+          onPickImage={handleSelectImage}
+          onDropFiles={handleDropFilesFallback}
+        />
 
-          <div className="flex-1 relative rounded-xl overflow-hidden flex items-center justify-center min-h-0"
-            style={{ background: "rgba(0,0,0,0.35)" }}>
-
-            {imagePreview ? (
-              <div ref={containerRef} className="relative w-full h-full flex items-center justify-center p-4">
-                <img
-                  ref={imgRef}
-                  src={imagePreview}
-                  alt="Selected"
-                  className="max-w-full max-h-full object-contain animate-fade-in"
-                  style={{ display: "block" }}
-                />
-                <canvas
-                  ref={canvasRef}
-                  onClick={handleCanvasClick}
-                  className="absolute inset-0 w-full h-full cursor-crosshair"
-                  style={{
-                    pointerEvents: detections.length > 0 ? "auto" : "none",
-                  }}
-                />
-              </div>
-            ) : (
-              <div className="text-center" style={{ color: "var(--text-4)" }}>
-                <div className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-3"
-                  style={{ background: "var(--bg-1)", border: "1px solid var(--border-2)" }}>
-                  <Target size={28} className="opacity-20" />
-                </div>
-                <p className="text-[12px] font-semibold">Select an image to begin</p>
-                <p style={{ color: "var(--text-5)" }} className="text-[10px] mt-1">Click a detected box to inspect</p>
-              </div>
-            )}
-
-            {/* Processing overlay */}
-            {isProcessing && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 animate-fade-in"
-                style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(6px)" }}>
-                <div className="spinner-lg" />
-                <p style={{ color: "var(--text-2)" }} className="text-[13px] font-semibold">Analyzing tissue...</p>
-                <p style={{ color: "var(--text-4)" }} className="text-[10px]">Running YOLO inference</p>
-              </div>
-            )}
-
-            {/* Circular count indicator - top right */}
-            {detections.length > 0 && !isProcessing && (
-              <div className="absolute top-4 right-4 animate-fade-in">
-                <div className="relative w-16 h-16 flex items-center justify-center">
-                  <svg className="absolute inset-0 w-full h-full" viewBox="0 0 64 64">
-                    <circle cx="32" cy="32" r="28" fill="none" stroke="rgba(50, 213, 232, 0.15)" strokeWidth="3" />
-                    <circle cx="32" cy="32" r="28" fill="none" stroke="#32D5E8" strokeWidth="3"
-                      strokeDasharray={`${(visibleDetections.length / Math.max(detections.length, 1)) * 175.9} 175.9`}
-                      strokeLinecap="round"
-                      transform="rotate(-90 32 32)"
-                      style={{ transition: "stroke-dasharray 0.6s ease" }} />
-                  </svg>
-                  <div className="text-center leading-none">
-                    <p className="text-[13px] font-bold text-white">
-                      {visibleDetections.length}/{detections.length}
-                    </p>
-                    <p className="text-[7px] font-semibold tracking-wider uppercase text-[#8998AE]">
-                      objects
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Bottom status bar */}
-        {detections.length > 0 && (
-          <div className="glass-panel px-4 py-2 flex items-center justify-center gap-4 text-[11px] animate-slide-up">
+        {/* Bottom Status Bar */}
+        {hasRunAnalysis && (
+          <div className="glass-panel px-4 py-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] animate-slide-up">
             <span style={{ color: "var(--text-3)" }}>
-              Total time: <span className="font-semibold" style={{ color: "var(--text-1)" }}>{(processingTime / 1000).toFixed(2)}s</span>
+              Time:{" "}
+              <span className="font-semibold tabular-nums" style={{ color: "var(--text-1)" }}>
+                {(processingTime / 1000).toFixed(2)}s
+              </span>
             </span>
             <span style={{ color: "var(--text-5)" }}>|</span>
             <span style={{ color: "var(--text-3)" }}>
-              Objects: <span className="font-semibold" style={{ color: "var(--text-1)" }}>{detections.length}</span>
+              Shown:{" "}
+              <span className="font-semibold tabular-nums" style={{ color: "var(--text-1)" }}>
+                {visibleDetections.length}/{detections.length}
+              </span>
+              {rawCandidateCount > detections.length && (
+                <span className="text-[9.5px] ml-1" style={{ color: "var(--text-4)" }}>
+                  ({rawCandidateCount} raw)
+                </span>
+              )}
             </span>
             <span style={{ color: "var(--text-5)" }}>|</span>
             <span style={{ color: "var(--text-3)" }}>
-              Confidence: <span className="font-semibold text-[#32D5E8]">{avgConfidence.toFixed(1)}%</span>
+              Avg Conf:{" "}
+              <span className="font-semibold text-[#32D5E8] tabular-nums">
+                {avgConfidence.toFixed(1)}%
+              </span>
             </span>
+            {densityPerMm2 !== null && (
+              <>
+                <span style={{ color: "var(--text-5)" }}>|</span>
+                <span style={{ color: "var(--text-3)" }}>
+                  Density:{" "}
+                  <span className="font-semibold text-[#20C997] tabular-nums">
+                    {densityPerMm2.toFixed(1)} obj/mm²
+                  </span>
+                </span>
+              </>
+            )}
+            {lastRunMeta && (
+              <>
+                <span style={{ color: "var(--text-5)" }}>|</span>
+                <span style={{ color: "var(--text-3)" }}>
+                  Mode:{" "}
+                  <span className="font-semibold" style={{ color: "var(--text-1)" }}>
+                    {lastRunMeta.tiled ? `Tiled (${lastRunMeta.tilesProcessed})` : "Full-Frame"} •{" "}
+                    {lastRunMeta.provider}
+                  </span>
+                </span>
+              </>
+            )}
           </div>
         )}
       </div>
 
-      {/* Right Panel - DETECTION RESULTS */}
-      {detections.length > 0 && (
-        <div className="w-[280px] shrink-0 glass-panel p-3 flex flex-col overflow-hidden animate-scale-in">
-          <div className="flex items-center justify-between mb-3">
-            <h2 style={{ color: "var(--text-1)" }} className="text-[13px] font-bold tracking-wider uppercase">Detection Results</h2>
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full text-[#32D5E8] bg-[#32D5E8]/10">
-              {visibleDetections.length}
-            </span>
-          </div>
-
-          {/* Table header */}
-          <div className="flex items-center gap-2 px-2 py-1.5 mb-1 text-[9px] font-bold tracking-widest uppercase border-b border-white/[0.07] text-[#8998AE]">
-            <span className="w-6 text-center">ID</span>
-            <span className="flex-1">Class</span>
-            <span className="w-14 text-right">Conf.</span>
-            <span className="w-16 text-right">Dim</span>
-          </div>
-
-          {/* Scrollable results list */}
-          <div className="flex-1 overflow-y-auto space-y-1 pr-1 min-h-0">
-            {visibleDetections.map((det) => {
-              const isSelected = selectedDetection === det.index;
-              const thumb = thumbnails.get(det.index);
-              return (
-                <div key={det.index}
-                  onClick={() => { setSelectedDetection(det.index); setFocusTarget(det.original_box); }}
-                  className="flex items-center gap-2 p-1.5 rounded-lg cursor-pointer transition-all duration-150"
-                  style={{
-                    background: isSelected ? "rgba(50, 213, 232, 0.08)" : "transparent",
-                    border: `1px solid ${isSelected ? "rgba(50, 213, 232, 0.25)" : "transparent"}`,
-                  }}>
-                  {/* Thumbnail */}
-                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-white/[0.07] bg-[#101827]">
-                    {thumb ? (
-                      <img src={thumb} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center">
-                        <Image size={12} style={{ color: "var(--text-5)" }} />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Info */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold" style={{ color: "var(--text-1)" }}>
-                        {det.index}
-                      </span>
-                      <span className="text-[10px] font-semibold truncate" style={{ color: "var(--text-2)" }}>
-                        {det.label}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 mt-0.5">
-                      <span className="text-[9px] font-bold text-[#32D5E8]">
-                        {(det.confidence * 100).toFixed(1)}%
-                      </span>
-                      <span className="text-[9px]" style={{ color: "var(--text-5)" }}>
-                        {(() => {
-                          const orig = modelToOriginal(det.original_box);
-                          return `${orig.width.toFixed(0)}×${orig.height.toFixed(0)}`;
-                        })()}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Export button */}
-          <div className="mt-3 pt-3" style={{ borderTop: "1px solid var(--border-2)" }}>
-            <button onClick={handleExportCsv}
-              className="btn-glass w-full flex items-center justify-center gap-2 text-[11px] font-semibold py-2">
-              <Download size={12} /> EXPORT DETECTIONS (CSV)
-            </button>
-          </div>
-        </div>
+      {/* Right Panel - RESULTS & EXPORT */}
+      {hasRunAnalysis && (
+        <DetectionResultsPanel
+          imageInfo={imageInfo}
+          detections={detections}
+          visibleDetections={visibleDetections}
+          selectedDetection={selectedDetection}
+          hiddenClasses={hiddenClasses}
+          exportFormat={exportFormat}
+          isExporting={isExporting}
+          isSendingRois={isSendingRois}
+          onChangeExportFormat={setExportFormat}
+          onSelectDetection={handleSelectDetection}
+          onZoomToDetection={handleZoomToDetection}
+          onToggleClassVisibility={toggleClassVisibility}
+          onExportFormats={handleExportFormats}
+          onExportAnnotatedPng={handleExportAnnotatedPng}
+          onSendToRois={handleSendToRois}
+        />
       )}
     </div>
   );

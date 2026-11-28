@@ -46,10 +46,14 @@ export class HistoryManager {
     this.redoStack = [];
   }
 
+  getEntries(): LayerHistoryEntry[] {
+    return this.history;
+  }
+
   getHistoryLength(): number {
     return this.history.length;
   }
-  
+
   getHistoryIndex(): number {
     return this.history.length;
   }
@@ -57,42 +61,43 @@ export class HistoryManager {
   getRedoLength(): number {
     return this.redoStack.length;
   }
-
-  getCurrent(): LayerHistoryEntry | null {
-    return this.history.length > 0 ? this.history[this.history.length - 1] : null;
-  }
 }
 
 export function saveMultiLayerToHistory(
   layers: Layer[],
   activeLayerId: string,
+  canvasWidth: number,
+  canvasHeight: number,
   getCanvasForLayer: (id: string) => HTMLCanvasElement | null,
   historyManager: HistoryManager,
-  label: string = "State change"
+  label: string = "Canvas edit"
 ): void {
   const snapshots: LayerSnapshot[] = [];
-  
+
   for (const layer of layers) {
     const canvas = getCanvasForLayer(layer.id);
-    if (!canvas) continue;
-    
+    if (!canvas || canvas.width === 0 || canvas.height === 0) continue;
+
     const ctx = canvas.getContext("2d");
     if (!ctx) continue;
-    
-    // We clone the image data so it's fully isolated in memory
+
     const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     snapshots.push({
       id: layer.id,
       imageData,
       width: canvas.width,
-      height: canvas.height
+      height: canvas.height,
     });
   }
-  
+
   historyManager.push({
     layers: snapshots,
+    layerMeta: layers.map((l) => ({ ...l })),
     activeLayerId,
-    label
+    width: canvasWidth,
+    height: canvasHeight,
+    label,
+    timestamp: new Date().toLocaleTimeString(),
   });
 }
 
@@ -103,10 +108,10 @@ export function restoreMultiLayerFromHistory(
   for (const snapshot of entry.layers) {
     const canvas = getCanvasForLayer(snapshot.id);
     if (!canvas || !snapshot.imageData) continue;
-    
+
     const ctx = canvas.getContext("2d");
     if (!ctx) continue;
-    
+
     canvas.width = snapshot.width;
     canvas.height = snapshot.height;
     ctx.putImageData(snapshot.imageData, 0, 0);

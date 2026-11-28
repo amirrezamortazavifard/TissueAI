@@ -18,6 +18,7 @@ import {
   CheckCircle,
   Eye,
   Download,
+  Loader2,
   RefreshCw,
   FolderOpen,
   Package,
@@ -213,29 +214,27 @@ function FallbackProgress({ steps, total }: { steps: FallbackStep[]; total: numb
           return (
             <div key={i} className="relative z-10 flex flex-col items-center gap-1.5">
               <div
-                className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold border-2 transition-all duration-300 ${
-                  status === "success"
-                    ? "bg-emerald-500 border-emerald-400 text-white shadow-[0_0_8px_rgba(34,197,94,0.5)]"
-                    : status === "failed"
-                      ? "bg-red-500 border-red-400 text-white shadow-[0_0_8px_rgba(239,68,68,0.4)]"
-                      : status === "active"
-                        ? "bg-blue-500 border-blue-400 text-white shadow-[0_0_10px_rgba(59,130,246,0.6)] animate-pulse"
-                        : ""
-                }`}
+                className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold border-2 transition-all duration-300 ${status === "success"
+                  ? "bg-emerald-500 border-emerald-400 text-white shadow-[0_0_8px_rgba(34,197,94,0.5)]"
+                  : status === "failed"
+                    ? "bg-red-500 border-red-400 text-white shadow-[0_0_8px_rgba(239,68,68,0.4)]"
+                    : status === "active"
+                      ? "bg-blue-500 border-blue-400 text-white shadow-[0_0_10px_rgba(59,130,246,0.6)] animate-pulse"
+                      : ""
+                  }`}
                 style={status === "pending" ? { background: "var(--bg-1)", borderColor: "var(--border-3)", color: "var(--text-5)" } : undefined}
               >
                 {status === "success" ? "\u2713" : status === "failed" ? "\u2717" : i + 1}
               </div>
               <span
-                className={`text-[9px] font-medium whitespace-nowrap ${
-                  status === "success"
-                    ? "text-emerald-400"
-                    : status === "failed"
-                      ? "text-red-400"
-                      : status === "active"
-                        ? "text-blue-400"
-                        : ""
-                }`}
+                className={`text-[9px] font-medium whitespace-nowrap ${status === "success"
+                  ? "text-emerald-400"
+                  : status === "failed"
+                    ? "text-red-400"
+                    : status === "active"
+                      ? "text-blue-400"
+                      : ""
+                  }`}
                 style={status === "pending" ? { color: "var(--text-4)" } : undefined}
               >
                 {status === "active" ? step?.desc ?? `Level ${i + 1}` : status === "success" ? "OK" : status === "failed" ? "Failed" : `Level ${i + 1}`}
@@ -427,9 +426,11 @@ function loadSessionStatus(): ServerStatus {
 const TABS = ["Context", "Hardware", "Sampling", "Server", "Chat", "Advanced"] as const;
 type Tab = (typeof TABS)[number];
 
-interface LocalTabProps {}
+interface LocalTabProps {
+  onNavigateToBrowse?: () => void;
+}
 
-export default function LocalTab(_props: LocalTabProps) {
+export default function LocalTab({ onNavigateToBrowse }: LocalTabProps) {
   const navigate = useNavigate();
 
   // Shared State
@@ -555,7 +556,7 @@ export default function LocalTab(_props: LocalTabProps) {
       invoke<ModelInfo[]>("llm_list_installed_models").catch(() => []),
       invoke<ServerStatus>("llm_get_server_status").catch(() => ({ type: "stopped" as const })),
       invoke<{ favorite_models: string[]; selected_model: string | null; model_presets: Record<string, string> }>(
-        "get_config"
+        "llm_get_config"
       ).catch(() => ({ favorite_models: [] as string[], selected_model: null, model_presets: {} as Record<string, string> })),
     ]);
     setFavorites(cfg.favorite_models);
@@ -587,21 +588,21 @@ export default function LocalTab(_props: LocalTabProps) {
     if (!loadSessionConfig()) loadDefaults();
     invoke<string[]>("llm_get_server_logs").then((existing) => {
       if (existing.length > 0) { setLogs(existing); setShowLogs(true); }
-    }).catch(() => {});
-    invoke<string>("llm_get_lan_ip").then(setLanIp).catch(() => {});
+    }).catch(() => { });
+    invoke<string>("llm_get_lan_ip").then(setLanIp).catch(() => { });
     invoke<{ running: boolean; port: number | null }>("llm_get_web_server_status").then((ws) => {
       setWebRunning(ws.running);
       if (ws.port) setWebPort(ws.port);
-    }).catch(() => {});
-    invoke<ApiProvidersConfig>("llm_get_api_providers").then(setApiProviders).catch(() => {});
-    invoke<ApiProviderPreset[]>("llm_get_provider_presets").then(setApiPresets).catch(() => {});
+    }).catch(() => { });
+    invoke<ApiProvidersConfig>("llm_get_api_providers").then(setApiProviders).catch(() => { });
+    invoke<ApiProviderPreset[]>("llm_get_provider_presets").then(setApiPresets).catch(() => { });
     const unlistenLog = listen<string>("server_log", (e) => { addLog(e.payload); });
     const interval = setInterval(async () => {
       try {
         const s = await invoke<ServerStatus>("llm_get_server_status");
         setServerStatus(s);
         setStatusRaw(s);
-      } catch {}
+      } catch { }
     }, 2000);
     return () => {
       unlistenLog.then((f) => f());
@@ -631,7 +632,7 @@ export default function LocalTab(_props: LocalTabProps) {
       try {
         const defaults = await invoke<ServerConfig>("llm_load_server_preset", { name: "__default__" });
         cfg = { ...suggested, ...defaults, model_path: suggested.model_path, mmproj_path: suggested.mmproj_path };
-      } catch {}
+      } catch { }
       await invoke("llm_start_server", { config: cfg });
     } catch (e) { setError(String(e)); } finally { setLaunching(false); }
   };
@@ -799,7 +800,7 @@ export default function LocalTab(_props: LocalTabProps) {
     });
   };
 
-  const refreshPresets = async () => { try { setPresets(await invoke<string[]>("llm_list_server_presets")); } catch {} };
+  const refreshPresets = async () => { try { setPresets(await invoke<string[]>("llm_list_server_presets")); } catch { } };
 
   const savePreset = async (name: string) => {
     if (!name.trim()) return;
@@ -817,7 +818,7 @@ export default function LocalTab(_props: LocalTabProps) {
       setConfig((prev) => ({ ...loaded, model_path: prev.model_path, mmproj_path: prev.mmproj_path }));
       setActivePreset(name); setShowPresetMenu(false);
       const pathToSave = modelPath ?? config.model_path;
-      if (pathToSave) await invoke("llm_set_model_preset", { modelPath: pathToSave, presetName: name }).catch(() => {});
+      if (pathToSave) await invoke("llm_set_model_preset", { modelPath: pathToSave, presetName: name }).catch(() => { });
     } catch (e) { setError(String(e)); }
   };
 
@@ -834,7 +835,7 @@ export default function LocalTab(_props: LocalTabProps) {
   };
 
   const resetDefaults = async () => {
-    try { await invoke("llm_delete_server_preset", { name: "__default__" }); } catch {}
+    try { await invoke("llm_delete_server_preset", { name: "__default__" }); } catch { }
     const modelPath = config.model_path; const mmproj = config.mmproj_path;
     setConfig({ ...DEFAULT_CONFIG, model_path: modelPath, mmproj_path: mmproj });
     setActivePreset(null); setShowPresetMenu(false);
@@ -845,7 +846,7 @@ export default function LocalTab(_props: LocalTabProps) {
       const loaded = await invoke<ServerConfig>("llm_load_server_preset", { name: "__default__" });
       if (loaded.extra_params) loaded.extra_params = migrateExtraParams(loaded.extra_params);
       setConfig((prev) => ({ ...loaded, model_path: prev.model_path, mmproj_path: prev.mmproj_path }));
-    } catch {}
+    } catch { }
   };
 
   const resetToDefault = () => { loadDefaults().then(() => { setActivePreset(null); setShowPresetMenu(false); }); };
@@ -871,7 +872,7 @@ export default function LocalTab(_props: LocalTabProps) {
         modelPath, modelSizeMb: Math.round(model.size_bytes / (1024 * 1024)),
       });
       setConfig((prev) => ({ ...prev, n_ctx: suggested.n_ctx, n_gpu_layers: suggested.n_gpu_layers }));
-    } catch {}
+    } catch { }
   };
 
   const handleModelChange = async (m: ModelInfo) => {
@@ -879,7 +880,7 @@ export default function LocalTab(_props: LocalTabProps) {
     try {
       const savedPreset = await invoke<string | null>("llm_get_model_preset", { modelPath: m.path });
       if (savedPreset) { await loadPreset(savedPreset, m.path); return; }
-    } catch {}
+    } catch { }
     await applyModelConfig(m.path);
   };
 
@@ -888,7 +889,7 @@ export default function LocalTab(_props: LocalTabProps) {
     setError(null); setLogs([]); setShowLogs(true); setFallbackSteps([]);
     try {
       await invoke("llm_start_server", { config });
-      if (activePreset && config.model_path) await invoke("llm_set_model_preset", { modelPath: config.model_path, presetName: activePreset }).catch(() => {});
+      if (activePreset && config.model_path) await invoke("llm_set_model_preset", { modelPath: config.model_path, presetName: activePreset }).catch(() => { });
     } catch (e) { setError(String(e)); }
   };
 
@@ -974,7 +975,7 @@ export default function LocalTab(_props: LocalTabProps) {
             <div className="flex items-center gap-3">
               {isDashboardRunning ? (
                 <>
-                  {serverStatus.type === "running" && <button className="btn-glass" onClick={() => navigate("/llm/chat")}>Chat</button>}
+                  {serverStatus.type === "running" && <button className="btn-glass" onClick={() => navigate("/agent-workspace")}>Chat</button>}
                   <button className="btn-danger" onClick={quickStop} disabled={stopping}><Square size={13} /> Stop</button>
                 </>
               ) : (
@@ -1048,7 +1049,14 @@ export default function LocalTab(_props: LocalTabProps) {
             <div className="flex items-center justify-between">
               <p className="text-sm text-hint">No runtime configured</p>
               <div className="flex gap-2">
-                <button className="btn-accent flex items-center gap-1.5 px-4 py-2 text-[11px]"><Download size={12} /> Download</button>
+                <button
+                  className="btn-accent flex items-center gap-1.5 px-4 py-2 text-[11px] disabled:opacity-50"
+                  onClick={startUpdate}
+                  disabled={updating}
+                >
+                  {updating ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                  {updating ? "Downloading..." : "Download"}
+                </button>
                 <button className="btn-glass flex items-center gap-1.5 px-3 py-2 text-[11px]" onClick={browseCustom}><FolderOpen size={12} /> Custom</button>
               </div>
             </div>
@@ -1097,8 +1105,13 @@ export default function LocalTab(_props: LocalTabProps) {
                   Auto-delete old
                 </label>
               )}
-              <button className="btn-glass flex items-center gap-1.5 px-3 py-1.5 text-[11px]">
-                <Download size={12} /> {managed.length > 0 ? "New version" : "Download"}
+              <button
+                className="btn-glass flex items-center gap-1.5 px-3 py-1.5 text-[11px] disabled:opacity-50"
+                onClick={startUpdate}
+                disabled={updating}
+              >
+                {updating ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                {updating ? "Downloading..." : managed.length > 0 ? "New version" : "Download"}
               </button>
             </div>
           </div>
@@ -1381,7 +1394,7 @@ export default function LocalTab(_props: LocalTabProps) {
           </div>
         </div>
 
-{/* Pre-launch summary */}
+        {/* Pre-launch summary */}
         {!isServerRunning && config.model_path && (
           <div className="glass-card-static p-5">
             <div className="flex items-center gap-2 mb-3">
@@ -1392,18 +1405,18 @@ export default function LocalTab(_props: LocalTabProps) {
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full" style={{ background: config.n_gpu_layers === 0 ? "rgba(96,165,250,0.8)" : "rgba(74,222,128,0.8)" }} />
                 <div>
-                    <p className="text-[10px] uppercase text-hint">Model</p>
+                  <p className="text-[10px] uppercase text-hint">Model</p>
                   <p className="text-xs font-medium" style={{ color: config.n_gpu_layers === 0 ? "rgba(91,168,245,0.9)" : "rgba(74,222,128,0.9)" }}>
                     {config.n_gpu_layers === 0 ? "CPU Only" : config.n_gpu_layers === -1 ? "Full GPU" : `${config.n_gpu_layers} GPU Layers`}
                   </p>
                 </div>
               </div>
               {config.mmproj_path && (
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full" style={{ background: config.no_mmproj_offload ? "rgba(91,168,245,0.8)" : "rgba(251,191,36,0.8)" }} />
                   <div>
                     <p className="text-[10px] uppercase text-hint">Vision Encoder</p>
-                  <p className="text-xs font-medium" style={{ color: config.no_mmproj_offload ? "rgba(91,168,245,0.9)" : "rgba(251,191,36,0.9)" }}>
+                    <p className="text-xs font-medium" style={{ color: config.no_mmproj_offload ? "rgba(91,168,245,0.9)" : "rgba(251,191,36,0.9)" }}>
                       {config.no_mmproj_offload ? "CPU (Safe)" : "GPU (May Crash)"}
                     </p>
                   </div>
@@ -1412,7 +1425,7 @@ export default function LocalTab(_props: LocalTabProps) {
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full" style={{ background: "var(--text-5)" }} />
                 <div>
-                    <p className="text-[10px] uppercase text-hint">Context</p>
+                  <p className="text-[10px] uppercase text-hint">Context</p>
                   <p className="text-xs font-medium" style={{ color: "var(--text-2)" }}>
                     {config.n_ctx === 0 ? "Auto" : config.n_ctx >= 1024 ? `${(config.n_ctx / 1024).toFixed(0)}K` : config.n_ctx}
                   </p>
@@ -1421,7 +1434,7 @@ export default function LocalTab(_props: LocalTabProps) {
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full" style={{ background: config.flash_attn === "off" ? "var(--text-5)" : "rgba(74,222,128,0.8)" }} />
                 <div>
-                    <p className="text-[10px] uppercase text-hint">Flash Attn</p>
+                  <p className="text-[10px] uppercase text-hint">Flash Attn</p>
                   <p className="text-xs font-medium" style={{ color: config.flash_attn === "off" ? "var(--text-4)" : "rgba(74,222,128,0.9)" }}>
                     {config.flash_attn === "off" ? "Off" : config.flash_attn === "on" ? "On" : "Auto"}
                   </p>
@@ -1430,14 +1443,14 @@ export default function LocalTab(_props: LocalTabProps) {
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full" style={{ background: "var(--text-5)" }} />
                 <div>
-                    <p className="text-[10px] uppercase text-hint">Batch</p>
+                  <p className="text-[10px] uppercase text-hint">Batch</p>
                   <p className="text-xs font-medium" style={{ color: "var(--text-2)" }}>{config.n_batch} / {config.n_ubatch}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full" style={{ background: config.parallel > 1 ? "rgba(74,222,128,0.8)" : "var(--text-5)" }} />
                 <div>
-                    <p className="text-[10px] uppercase text-hint">Slots</p>
+                  <p className="text-[10px] uppercase text-hint">Slots</p>
                   <p className="text-xs font-medium" style={{ color: config.parallel > 1 ? "rgba(74,222,128,0.9)" : "var(--text-2)" }}>
                     {config.parallel} {config.parallel > 1 ? "(parallel)" : "(serial)"}
                   </p>
@@ -1446,14 +1459,14 @@ export default function LocalTab(_props: LocalTabProps) {
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full" style={{ background: "var(--text-5)" }} />
                 <div>
-                    <p className="text-[10px] uppercase text-hint">KV Cache</p>
+                  <p className="text-[10px] uppercase text-hint">KV Cache</p>
                   <p className="text-xs font-medium" style={{ color: "var(--text-2)" }}>{config.cache_type_k} / {config.cache_type_v}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full" style={{ background: "var(--text-5)" }} />
                 <div>
-                    <p className="text-[10px] uppercase text-hint">Port</p>
+                  <p className="text-[10px] uppercase text-hint">Port</p>
                   <p className="text-xs font-medium" style={{ color: "var(--text-2)" }}>{config.port}</p>
                 </div>
               </div>
@@ -1468,19 +1481,23 @@ export default function LocalTab(_props: LocalTabProps) {
           </div>
         )}
 
-          {/* Model selection */}
-          <div className="glass-card-static p-5">
+        {/* Model selection */}
+        <div className="glass-card-static p-5">
           {models.length === 0 ? (
             <>
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: "rgba(91,168,245,0.1)", border: "1px solid rgba(91,168,245,0.15)" }}>
-                    <HardDrive size={16} style={{ color: "rgba(91,168,245,0.8)" }} />
-                  </div>
-                  <span className="text-primary-label">Model</span>
+              <div className="flex items-center gap-3 mb-3">
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: "rgba(91,168,245,0.1)", border: "1px solid rgba(91,168,245,0.15)" }}>
+                  <HardDrive size={16} style={{ color: "rgba(91,168,245,0.8)" }} />
                 </div>
-                <p className="text-sm text-secondary">
-                  No models installed.{" "}
-                  <button className="transition-all duration-200 hover:scale-105" style={{ color: "rgba(91,168,245,0.9)" }} onClick={() => navigate("/llm/models")}>
+                <span className="text-primary-label">Model</span>
+              </div>
+              <p className="text-sm text-secondary">
+                No models installed.{" "}
+                <button
+                  className="transition-all duration-200 hover:scale-105"
+                  style={{ color: "rgba(91,168,245,0.9)" }}
+                  onClick={() => (onNavigateToBrowse ? onNavigateToBrowse() : navigate("/llm?tab=browse"))}
+                >
                   Download one first.
                 </button>
               </p>
@@ -2122,9 +2139,9 @@ export default function LocalTab(_props: LocalTabProps) {
                 onChange={(v) => setEp("spec-draft-model", v)} />
               <SelectInput label="Spec Type" hint="draft-* types use the draft model; ngram-* types do not" value={getEp("spec-type") || ""}
                 options={[{ value: "", label: "None" },
-                  { value: "draft-simple", label: "Draft Simple" }, { value: "draft-eagle3", label: "Draft EAGLE3" }, { value: "draft-mtp", label: "Draft MTP" },
-                  { value: "ngram-cache", label: "N-gram Cache" }, { value: "ngram-simple", label: "N-gram Simple" },
-                  { value: "ngram-map-k", label: "N-gram Map K" }, { value: "ngram-map-k4v", label: "N-gram Map K4V" }, { value: "ngram-mod", label: "N-gram Mod" }]}
+                { value: "draft-simple", label: "Draft Simple" }, { value: "draft-eagle3", label: "Draft EAGLE3" }, { value: "draft-mtp", label: "Draft MTP" },
+                { value: "ngram-cache", label: "N-gram Cache" }, { value: "ngram-simple", label: "N-gram Simple" },
+                { value: "ngram-map-k", label: "N-gram Map K" }, { value: "ngram-map-k4v", label: "N-gram Map K4V" }, { value: "ngram-mod", label: "N-gram Mod" }]}
                 onChange={(v) => setEp("spec-type", v)} />
               <NumberInput label="Draft Max" hint="Max draft tokens (default: 16)" value={getEpNum("spec-draft-n-max")} min={1}
                 onChange={(v) => setEpNum("spec-draft-n-max", v)} />

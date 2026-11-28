@@ -48,12 +48,11 @@
 /* Aurora Canvas Background */
 .ed-canvas-wrapper {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   position: relative;
   overflow: hidden;
   background-color: var(--ed-bg-color);
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .ed-aurora-bg {
@@ -189,46 +188,43 @@
   text-shadow: 0 0 8px var(--ed-accent-glow);
 }
 
-/* Left Toolbar (Floating) */
+/* Left Toolbar (Docked Workstation Rail) */
 .ed-left-toolbar {
-  position: absolute;
-  left: 16px;
-  top: 16px;
-  bottom: 16px;
-  width: 44px;
+  width: 78px;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 10px 0;
+  padding: 8px 6px;
   gap: 6px;
-  border-radius: 16px;
+  background: var(--ed-glass-bg);
+  backdrop-filter: blur(20px);
+  border-right: 1px solid var(--ed-glass-border);
   z-index: 20;
-}
-
-.ed-toolbar-divider {
-  width: 24px;
-  height: 1px;
-  background: var(--ed-glass-border);
-  margin: 4px 0;
   flex-shrink: 0;
 }
 
-/* Right Bento Panel (Floating) */
-.ed-right-panel {
-  position: absolute;
-  right: 16px;
-  top: 16px;
-  bottom: 16px;
-  width: 280px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  pointer-events: none;
-  z-index: 20;
+.ed-toolbar-divider {
+  width: 100%;
+  height: 1px;
+  background: var(--ed-glass-border);
+  margin: 3px 0;
+  flex-shrink: 0;
 }
 
-.ed-right-panel > * {
-  pointer-events: auto;
+/* Right Bento Panel (Docked Workstation Inspector) */
+.ed-right-panel {
+  width: 276px;
+  height: 100%;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(11, 18, 32, 0.72);
+  border-left: 1px solid var(--ed-glass-border);
+  z-index: 20;
+  flex-shrink: 0;
+  overflow: hidden;
 }
 
 /* Bento Cards */
@@ -302,8 +298,7 @@
 
 /* Custom Sliders */
 .ed-slider,
-.ed-contextbar input[type="range"],
-.ed-right-panel input[type="range"] {
+.ed-contextbar input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
   width: 72px !important;
@@ -319,8 +314,7 @@
 }
 
 .ed-slider::-webkit-slider-thumb,
-.ed-contextbar input[type="range"]::-webkit-slider-thumb,
-.ed-right-panel input[type="range"]::-webkit-slider-thumb {
+.ed-contextbar input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 12px;
@@ -333,8 +327,7 @@
 }
 
 .ed-slider::-webkit-slider-thumb:hover,
-.ed-contextbar input[type="range"]::-webkit-slider-thumb:hover,
-.ed-right-panel input[type="range"]::-webkit-slider-thumb:hover {
+.ed-contextbar input[type="range"]::-webkit-slider-thumb:hover {
   transform: scale(1.25);
 }
 

@@ -1,9 +1,13 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::export::Exporter;
 use crate::workflow::{
     PathologyReportInput, ResearchReportGenerator, WorkflowManager, WorkflowPipeline, WorkflowStep,
 };
-use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tauri::State;
 
 pub struct WorkflowState {
     pub manager: Arc<WorkflowManager>,
@@ -50,3 +54,18 @@ pub fn workflow_generate_report(
     Ok(ResearchReportGenerator::generate_markdown(&input, &pipeline))
 }
 
+#[tauri::command]
+pub fn workflow_generate_html_report(
+    state: State<'_, WorkflowState>,
+    input: PathologyReportInput,
+) -> Result<String, String> {
+    let pipeline = state.manager.get_pipeline();
+    Ok(ResearchReportGenerator::generate_html(&input, &pipeline))
+}
+
+#[tauri::command]
+pub async fn workflow_save_text_file(file_path: String, content: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || Exporter::save_atomic(&PathBuf::from(&file_path), &content))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}

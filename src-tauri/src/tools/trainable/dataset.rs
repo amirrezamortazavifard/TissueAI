@@ -10,7 +10,6 @@ pub struct BBoxAnnotation {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct DetectionItem {
     pub image_path: String,
     pub image_width: u32,
@@ -23,7 +22,6 @@ pub struct DetectionDataset {
     items: Vec<DetectionItem>,
 }
 
-#[allow(dead_code)]
 impl DetectionDataset {
     pub fn new() -> Self {
         Self { items: Vec::new() }
@@ -45,6 +43,7 @@ impl DetectionDataset {
         self.items.len()
     }
 
+    #[allow(dead_code)]
     pub fn from_yolo_dir(
         images_dir: &str,
         labels_dir: &str,
@@ -61,7 +60,11 @@ impl DetectionDataset {
         for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
 
             if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "bmp") {
                 continue;
@@ -112,26 +115,46 @@ impl DetectionDataset {
         Ok(dataset)
     }
 
-    pub fn split(
+    /// Shuffled Train/Val/Test split with guarantees that non-empty small datasets still produce a valid train split.
+    pub fn split_shuffled(
         &self,
-        train_ratio: f32,
         val_ratio: f32,
+        test_ratio: f32,
     ) -> (DetectionDataset, DetectionDataset, DetectionDataset) {
+        use rand::seq::SliceRandom;
+        use rand::SeedableRng;
+
         let total = self.items.len();
-        let train_end = (total as f32 * train_ratio) as usize;
-        let val_end = train_end + (total as f32 * val_ratio) as usize;
+        if total <= 2 || val_ratio <= 0.0 {
+            return (self.clone(), DetectionDataset::new(), DetectionDataset::new());
+        }
+
+        let mut indices: Vec<usize> = (0..total).collect();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        indices.shuffle(&mut rng);
+
+        let val_count = ((total as f32 * val_ratio.clamp(0.0, 0.5)).round() as usize)
+            .max(1)
+            .min(total - 1);
+        let test_count = if test_ratio > 0.0 && total > val_count + 1 {
+            ((total as f32 * test_ratio.clamp(0.0, 0.3)).round() as usize)
+                .min(total - val_count - 1)
+        } else {
+            0
+        };
+        let train_count = total - val_count - test_count;
 
         let mut train = DetectionDataset::new();
         let mut val = DetectionDataset::new();
         let mut test = DetectionDataset::new();
 
-        for (i, item) in self.items.iter().enumerate() {
-            if i < train_end {
-                train.add_item(item.clone());
-            } else if i < val_end {
-                val.add_item(item.clone());
+        for (pos, &idx) in indices.iter().enumerate() {
+            if pos < train_count {
+                train.add_item(self.items[idx].clone());
+            } else if pos < train_count + val_count {
+                val.add_item(self.items[idx].clone());
             } else {
-                test.add_item(item.clone());
+                test.add_item(self.items[idx].clone());
             }
         }
 

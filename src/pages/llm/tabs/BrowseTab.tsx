@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Search,
@@ -157,11 +157,16 @@ export default function BrowseTab({
     }
   };
 
+  const downloadMetaRef = useRef<
+    Record<string, { repoId: string; file: HfFile; companionModel?: string }>
+  >({});
+
   const startDownload = async (
     repoId: string,
     file: HfFile,
     companionModel?: string
   ) => {
+    downloadMetaRef.current[file.filename] = { repoId, file, companionModel };
     onStartDownload(repoId, file);
     try {
       await invoke("llm_download_model", {
@@ -199,16 +204,22 @@ export default function BrowseTab({
     }
   };
 
-  const resumeDownload = async (filename: string) => {
+  const resumeDownload = async (filename: string, repoIdHint?: string, fileHint?: HfFile) => {
+    const cached = downloadMetaRef.current[filename];
+    const effectiveRepoId = repoIdHint ?? cached?.repoId ?? null;
+    const effectiveFile = fileHint ?? cached?.file;
     onResumeDownload(filename);
     try {
       await invoke("llm_download_model", {
-        repoId: null,
+        repoId: effectiveRepoId,
         filename,
-        downloadUrl: null,
-        sizeBytes: 0,
-        splitParts: null,
-        companionModel: null,
+        downloadUrl: effectiveFile?.download_url ?? null,
+        sizeBytes: effectiveFile?.size_bytes ?? 0,
+        splitParts:
+          effectiveFile?.is_split && effectiveFile.split_parts.length > 0
+            ? effectiveFile.split_parts
+            : null,
+        companionModel: cached?.companionModel ?? null,
       });
     } catch (e) {
       if (!String(e).includes("failed after")) {
@@ -327,7 +338,7 @@ export default function BrowseTab({
               {dl.status === "paused" ? (
                 <>
                   <span className="text-[10px]" style={{ color: "rgba(245,158,11,0.9)" }}>Paused {dl.percent.toFixed(0)}%</span>
-                  <button className="text-[10px] font-medium px-2 py-0.5 rounded-lg transition-all duration-200 hover:scale-105" style={{ background: "rgba(59,130,246,0.15)", color: "rgba(96,165,250,0.9)" }} onClick={() => resumeDownload(f.filename)}>Resume</button>
+                  <button className="text-[10px] font-medium px-2 py-0.5 rounded-lg transition-all duration-200 hover:scale-105" style={{ background: "rgba(59,130,246,0.15)", color: "rgba(96,165,250,0.9)" }} onClick={() => resumeDownload(f.filename, repoId, f)}>Resume</button>
                   <button className="text-[10px] font-medium px-2 py-0.5 rounded-lg transition-all duration-200 hover:scale-105" style={{ background: "rgba(239,68,68,0.1)", color: "rgba(239,68,68,0.9)" }} onClick={() => abortDownload(f.filename)}>Abort</button>
                 </>
               ) : (
@@ -382,6 +393,7 @@ export default function BrowseTab({
                     {dl.status === "paused" ? (
                       <>
                         <span className="text-[10px]" style={{ color: "rgba(245,158,11,0.9)" }}>Paused</span>
+                        <button className="text-[10px] font-medium px-2 py-0.5 rounded-lg transition-all duration-200 hover:scale-105" style={{ background: "rgba(59,130,246,0.15)", color: "rgba(96,165,250,0.9)" }} onClick={() => resumeDownload(filename)}>Resume</button>
                         <button className="text-[10px] font-medium px-2 py-0.5 rounded-lg transition-all duration-200 hover:scale-105" style={{ background: "rgba(239,68,68,0.1)", color: "rgba(239,68,68,0.9)" }} onClick={() => abortDownload(filename)}>Abort</button>
                       </>
                     ) : (

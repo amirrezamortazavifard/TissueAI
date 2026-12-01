@@ -84,11 +84,24 @@ const setDefaultAssistantId = (assistantId: string) => {
 }
 
 const getInitialAssistantState = () => {
+  let stored: Assistant[] = []
+  try {
+    const raw = localStorage.getItem('tissueai_assistants')
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) stored = parsed
+    }
+  } catch {
+    stored = []
+  }
+  const merged = stored.some((a) => a.id === defaultAssistant.id)
+    ? stored
+    : [defaultAssistant, ...stored]
   return {
-    assistants: [defaultAssistant],
+    assistants: merged,
     currentAssistant: defaultAssistant,
     defaultAssistantId: '',
-    loading: true,
+    loading: false,
   }
 }
 

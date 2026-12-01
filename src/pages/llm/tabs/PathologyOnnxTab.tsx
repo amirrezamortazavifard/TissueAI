@@ -15,6 +15,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useAppSettings } from "@/hooks/useAppSettings";
+import OnnxDynamicCatalogPanel from "@/components/pathology/OnnxDynamicCatalogPanel";
 import { formatSize } from "../format";
 
 export interface OnnxModelMetadata {
@@ -130,6 +131,7 @@ export default function PathologyOnnxTab({ onCountChange }: PathologyOnnxTabProp
 
   return (
     <div className="space-y-4">
+      <OnnxDynamicCatalogPanel onModelInstalled={() => loadDirectoryModels()} />
       {error && (
         <div
           className="glass-card-static p-3.5 flex items-center justify-between gap-3"

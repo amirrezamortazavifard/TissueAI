@@ -1,16 +1,40 @@
-import { useEffect, useRef } from "react";
-import { Outlet } from "react-router-dom";
+import { useEffect, useRef, type ReactElement } from "react";
+import { useLocation, useOutlet } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
 import BottomStatusJobs from "./BottomStatusJobs";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useNotification } from "../../contexts/NotificationContext";
+import CaseContextBanner from "../pathology/CaseContextBanner";
 
 export default function MainLayout() {
+  const location = useLocation();
+  const outlet = useOutlet();
+  const cachedOutletsRef = useRef<Map<string, ReactElement>>(new Map());
+  const routeKey = location.pathname.startsWith("/agent-workspace")
+    ? "/agent-workspace"
+    : location.pathname;
+
+  if (outlet && !cachedOutletsRef.current.has(routeKey)) {
+    cachedOutletsRef.current.set(routeKey, outlet);
+  }
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [routeKey]);
+
   const settings = useAppSettings((s) => s.settings);
   const notif = useNotification();
   const checkedUpdatesRef = useRef(false);
+  const showCaseBanner =
+    !location.pathname.startsWith("/cases/") &&
+    location.pathname !== "/worklist" &&
+    location.pathname !== "/knowledge" &&
+    location.pathname !== "/ai-apps";
 
   // Project auto-save timer honoring settings.auto_save_interval_sec
   useEffect(() => {
@@ -67,8 +91,22 @@ export default function MainLayout() {
       {/* Workstation Inner Stage with Docked Sidebar & Workspace Canvas */}
       <div className="app-layout-inner flex flex-1 min-h-0 overflow-hidden">
         <Sidebar />
-        <main className="app-main page-enter flex-1 min-w-0 min-h-0 overflow-hidden relative">
-          <Outlet />
+        <main className="app-main page-enter flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col">
+          {showCaseBanner && <CaseContextBanner moduleName="TissueAI" />}
+          <div className="flex-1 min-h-0 overflow-hidden relative">
+            {Array.from(cachedOutletsRef.current.entries()).map(([key, element]) => {
+              const isActive = key === routeKey;
+              return (
+                <div
+                  key={key}
+                  className={isActive ? "h-full w-full" : "hidden"}
+                  aria-hidden={!isActive}
+                >
+                  {element}
+                </div>
+              );
+            })}
+          </div>
         </main>
       </div>
 

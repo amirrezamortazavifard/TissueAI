@@ -1,6 +1,4 @@
-use tissueai_lib::workflow::{
-    PathologyReportInput, ResearchReportGenerator, WorkflowManager,
-};
+use tissueai_lib::workflow::{PathologyReportInput, ResearchReportGenerator, WorkflowManager};
 
 #[test]
 fn test_workflow_step_recording_and_pipeline() {
@@ -59,6 +57,14 @@ fn test_research_report_generation() {
         mean_nuclear_area_um2: 48.6,
         mean_circularity: 0.84,
         positive_fraction: 0.325,
+        area_std_um2: None,
+        median_area_um2: None,
+        object_density_per_mm2: None,
+        skeleton_branches: None,
+        skeleton_total_length_um: None,
+        skeleton_junctions: None,
+        mean_tortuosity: None,
+        notes: None,
     };
 
     let report_md = ResearchReportGenerator::generate_markdown(&input, &pipeline);
@@ -72,4 +78,3 @@ fn test_research_report_generation() {
     assert!(report_md.contains("wsi_open_slide"));
     assert!(report_md.contains("ai_stardist_decode"));
 }
-

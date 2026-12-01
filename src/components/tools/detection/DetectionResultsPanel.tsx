@@ -6,6 +6,7 @@ import {
   ZoomIn,
   Layers,
   ImageDown,
+  FileCode2,
 } from "lucide-react";
 import {
   BoundingBox,
@@ -31,6 +32,7 @@ interface DetectionResultsPanelProps {
   onZoomToDetection: (det: DetectionInfo) => void;
   onToggleClassVisibility: (classId: number) => void;
   onExportFormats: () => void;
+  onExportHtmlReport: () => void;
   onExportAnnotatedPng: () => void;
   onSendToRois: () => void;
 }
@@ -137,6 +139,7 @@ export default function DetectionResultsPanel({
   onZoomToDetection,
   onToggleClassVisibility,
   onExportFormats,
+  onExportHtmlReport,
   onExportAnnotatedPng,
   onSendToRois,
 }: DetectionResultsPanelProps) {
@@ -373,6 +376,7 @@ export default function DetectionResultsPanel({
             <option value="coco">COCO</option>
             <option value="yolo">YOLO</option>
             <option value="geojson">GeoJSON</option>
+            <option value="html">HTML Report</option>
           </select>
           <button
             onClick={onExportFormats}
@@ -382,6 +386,15 @@ export default function DetectionResultsPanel({
             <Download size={12} /> Export {exportFormat.toUpperCase()}
           </button>
         </div>
+
+        <button
+          onClick={onExportHtmlReport}
+          disabled={visibleDetections.length === 0 || isExporting}
+          className="btn-glass w-full flex items-center justify-center gap-1.5 text-[10px] font-semibold py-1.5 text-[#32D5E8] border-[#32D5E8]/30 hover:bg-[#32D5E8]/10 disabled:opacity-40"
+          title="Export self-contained interactive HTML report with charts, zoom viewport & live filters"
+        >
+          <FileCode2 size={12} /> Interactive HTML Report
+        </button>
 
         <div className="flex gap-1.5">
           <button

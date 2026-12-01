@@ -15,11 +15,12 @@ pub mod registration;
 pub mod spatial_analysis;
 pub mod skeleton;
 pub mod workflow;
+pub mod pathology;
 pub use llm::open_webui;
 
 use commands::detection::{
     DetectionState, load_detection_model, inspect_detection_model, run_detection,
-    run_detection_advanced, refilter_detection_results, load_detection_image_info,
+    run_detection_advanced, run_exemplar_detection, refilter_detection_results, load_detection_image_info,
     draw_bounding_boxes, export_annotated_image, get_detection_results,
     export_detection_csv, export_detection_formats, send_detections_to_rois,
     list_models_in_directory, get_models_directory, read_file_bytes,
@@ -31,6 +32,7 @@ use commands::color_analysis::{
     color_undo, color_redo, color_reset_to_original, color_inspect_pixel,
     color_count_objects, color_generate_heatmap, color_send_to_rois,
     color_export_report, color_export_image,
+    color_compute_histogram, color_merge_clusters, color_cluster_mask, color_compare_rois,
     load_color_image, analyze_dominant_colors, analyze_region,
     analyze_with_seed_color, replace_color, remove_color, apply_isolation,
     undo_action, get_color_at_pixel, find_cluster_for_pixel,
@@ -131,6 +133,22 @@ use commands::settings::{
     settings_get, settings_set, settings_remove, app_settings_get, app_settings_set,
     app_get_diagnostics,
 };
+use commands::pathology::{
+    PathologyState, case_list, case_create, case_get, case_update_meta, case_archive,
+    case_add_specimen, case_add_block, case_add_slide, case_attach_image_ref,
+    case_add_observation, case_add_ancillary_test, case_update_ancillary_status,
+    case_link_roi_ref, case_record_ai_run, case_save_report_draft,
+    case_transition_report_status, pathology_get_knowledge_sources, pathology_get_ai_registry,
+    case_add_qc_review, case_evaluate_and_save_ihc, case_add_molecular_result,
+    case_add_clinical_lab_result, case_add_cytology_assessment, case_add_consultation,
+    case_export_fhir_bundle, case_export_report_markdown, case_export_consultation_package,
+    pathology_get_synoptic_templates, pathology_list_local_knowledge_docs,
+    pathology_add_local_knowledge_doc, pathology_search_knowledge,
+};
+use commands::onnx_manager::{
+    OnnxDownloadState, onnx_install_from_file, onnx_fetch_release_catalog,
+    onnx_download_and_install, onnx_cancel_download,
+};
 
 use llm::config::AppConfig as LlmAppConfig;
 use llm::hardware;
@@ -153,16 +171,27 @@ pub struct LlmWebServerHandle {
     pub state: Option<Arc<web_server::WebServerState>>,
 }
 
+#[derive(Clone)]
+pub struct SavedDownloadMeta {
+    pub repo_id: String,
+    pub download_url: String,
+    pub size_bytes: u64,
+    pub split_parts: Option<Vec<huggingface::HfFilePart>>,
+    pub companion_model: Option<String>,
+}
+
 pub struct LlmAppState {
     pub config: Mutex<LlmAppConfig>,
     pub server: server::SharedServerState,
     pub http_client: reqwest::Client,
     pub downloads: Mutex<HashMap<String, bool>>,
+    pub download_meta: Mutex<HashMap<String, SavedDownloadMeta>>,
     pub web_server: Mutex<Option<LlmWebServerHandle>>,
 }
 
 pub struct OpenWebUIState {
     pub manager: tokio::sync::Mutex<open_webui::OpenWebUIManager>,
+    pub pause_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 // ── LLM Tauri Commands ──────────────────────────────────────────────────────
@@ -393,22 +422,54 @@ async fn llm_get_hf_repo_files(repo_id: String, state: tauri::State<'_, LlmAppSt
 #[tauri::command]
 async fn llm_download_model(
     app: tauri::AppHandle,
-    repo_id: String,
+    repo_id: Option<String>,
     filename: String,
-    download_url: String,
+    download_url: Option<String>,
     size_bytes: u64,
     split_parts: Option<Vec<huggingface::HfFilePart>>,
     companion_model: Option<String>,
     state: tauri::State<'_, LlmAppState>,
 ) -> Result<String, String> {
     let config = state.config.lock().unwrap().clone();
-    let (is_split, parts) = match split_parts { Some(parts) if !parts.is_empty() => (true, parts), _ => (false, vec![]) };
+    let cached_meta = state.download_meta.lock().unwrap().get(&filename).cloned();
+
+    let resolved_repo_id = repo_id
+        .filter(|s| !s.is_empty())
+        .or_else(|| cached_meta.as_ref().map(|m| m.repo_id.clone()))
+        .ok_or_else(|| format!("Cannot resume '{}': original repository metadata unavailable", filename))?;
+    let resolved_url = download_url
+        .filter(|s| !s.is_empty())
+        .or_else(|| cached_meta.as_ref().map(|m| m.download_url.clone()))
+        .ok_or_else(|| format!("Cannot resume '{}': original download URL unavailable", filename))?;
+    let resolved_size = if size_bytes > 0 {
+        size_bytes
+    } else {
+        cached_meta.as_ref().map(|m| m.size_bytes).unwrap_or(0)
+    };
+    let resolved_parts = split_parts.or_else(|| cached_meta.as_ref().and_then(|m| m.split_parts.clone()));
+    let resolved_companion = companion_model.or_else(|| cached_meta.as_ref().and_then(|m| m.companion_model.clone()));
+
+    state.download_meta.lock().unwrap().insert(
+        filename.clone(),
+        SavedDownloadMeta {
+            repo_id: resolved_repo_id.clone(),
+            download_url: resolved_url.clone(),
+            size_bytes: resolved_size,
+            split_parts: resolved_parts.clone(),
+            companion_model: resolved_companion.clone(),
+        },
+    );
+
+    let (is_split, parts) = match resolved_parts { Some(parts) if !parts.is_empty() => (true, parts), _ => (false, vec![]) };
     let is_mmproj = huggingface::is_mmproj_file(&filename);
-    let save_filename = if is_mmproj { if let Some(ref model_name) = companion_model { models::prefixed_mmproj_filename(model_name, &filename) } else { filename.clone() } } else { filename.clone() };
-    let file = huggingface::HfFile { filename: save_filename.clone(), size_bytes, quant: huggingface::extract_quant(&filename), download_url, is_split, split_parts: parts, is_mmproj };
+    let save_filename = if is_mmproj { if let Some(ref model_name) = resolved_companion { models::prefixed_mmproj_filename(model_name, &filename) } else { filename.clone() } } else { filename.clone() };
+    let file = huggingface::HfFile { filename: save_filename.clone(), size_bytes: resolved_size, quant: huggingface::extract_quant(&filename), download_url: resolved_url, is_split, split_parts: parts, is_mmproj };
     state.downloads.lock().unwrap().insert(filename.clone(), false);
-    let result = models::download_model(&state.http_client, &repo_id, &file, &config, move |progress| { let _ = app.emit("download_progress", &progress); }).await;
+    let result = models::download_model(&state.http_client, &resolved_repo_id, &file, &config, move |progress| { let _ = app.emit("download_progress", &progress); }).await;
     state.downloads.lock().unwrap().remove(&filename);
+    if result.is_ok() {
+        state.download_meta.lock().unwrap().remove(&filename);
+    }
     result.map(|p| p.to_string_lossy().to_string()).map_err(|e| e.to_string())
 }
 
@@ -602,6 +663,19 @@ async fn write_text_file(path: String, content: String) -> Result<(), String> {
         }
     }
     std::fs::write(&target, content).map_err(|e| format!("Failed to write '{}': {}", path, e))
+}
+
+#[tauri::command]
+async fn read_text_file(path: String) -> Result<String, String> {
+    let target = std::path::PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("File not found: {}", path));
+    }
+    let meta = std::fs::metadata(&target).map_err(|e| e.to_string())?;
+    if meta.len() > 25 * 1024 * 1024 {
+        return Err("File exceeds 25 MB text read limit".to_string());
+    }
+    std::fs::read_to_string(&target).map_err(|e| format!("Failed to read '{}': {}", path, e))
 }
 
 #[tauri::command]
@@ -1206,8 +1280,17 @@ async fn llm_check_open_webui(state: tauri::State<'_, OpenWebUIState>) -> Result
 }
 
 #[tauri::command]
-async fn llm_install_full(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<(), String> {
-    state.manager.lock().await.install_full(app).await
+async fn llm_install_full(
+    app: tauri::AppHandle,
+    version: Option<String>,
+    download_url: Option<String>,
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<(), String> {
+    let mut mgr = state.manager.lock().await;
+    if version.is_some() || download_url.is_some() {
+        mgr.set_selected_version(version, download_url);
+    }
+    mgr.install_full(app).await
 }
 
 #[tauri::command]
@@ -1262,12 +1345,20 @@ async fn llm_validate_prereqs(app: tauri::AppHandle, state: tauri::State<'_, Ope
 
 #[tauri::command]
 async fn llm_pause_installation(state: tauri::State<'_, OpenWebUIState>) -> Result<(), String> {
-    state.manager.lock().await.pause().await
+    state.pause_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut guard) = state.manager.try_lock() {
+        let _ = guard.pause().await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 async fn llm_resume_installation(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<(), String> {
-    state.manager.lock().await.resume(app).await
+    state.pause_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut guard) = state.manager.try_lock() {
+        let _ = guard.resume(app).await;
+    }
+    Ok(())
 }
 
 // ── Window Controls ──────────────────────────────────────────────────────────
@@ -1325,6 +1416,8 @@ pub fn run() {
         .manage(wsi_state)
         .manage(RoiState::default())
         .manage(ProjectState::default())
+        .manage(PathologyState::default())
+        .manage(OnnxDownloadState::default())
         .manage(JobManagerState::default())
         .manage(TrainableState::default())
         .manage(LlmAppState {
@@ -1332,10 +1425,16 @@ pub fn run() {
             server: server::new_server_state(),
             http_client,
             downloads: Mutex::new(HashMap::new()),
+            download_meta: Mutex::new(HashMap::new()),
             web_server: Mutex::new(None),
         })
-        .manage(OpenWebUIState {
-            manager: tokio::sync::Mutex::new(open_webui::OpenWebUIManager::new()),
+        .manage({
+            let mgr = open_webui::OpenWebUIManager::new();
+            let pause_flag = std::sync::Arc::clone(&mgr.pause_flag);
+            OpenWebUIState {
+                manager: tokio::sync::Mutex::new(mgr),
+                pause_flag,
+            }
         })
         .manage(llm::mcp::MCPState::new())
         .manage(llm::remote_providers::ProviderState::default())
@@ -1434,6 +1533,7 @@ pub fn run() {
             inspect_detection_model,
             run_detection,
             run_detection_advanced,
+            run_exemplar_detection,
             refilter_detection_results,
             load_detection_image_info,
             draw_bounding_boxes,
@@ -1462,6 +1562,10 @@ pub fn run() {
             color_send_to_rois,
             color_export_report,
             color_export_image,
+            color_compute_histogram,
+            color_merge_clusters,
+            color_cluster_mask,
+            color_compare_rois,
             load_color_image,
             analyze_dominant_colors,
             analyze_region,
@@ -1663,6 +1767,7 @@ pub fn run() {
             llm_admin_delete_session,
             llm_get_server_metrics,
             write_text_file,
+            read_text_file,
             // LLM - API Providers
             llm_get_provider_presets,
             llm_get_api_providers,
@@ -1721,6 +1826,44 @@ pub fn run() {
             app_settings_get,
             app_settings_set,
             app_get_diagnostics,
+            // Pathologist Workstation (Phase 1)
+            case_list,
+            case_create,
+            case_get,
+            case_update_meta,
+            case_archive,
+            case_add_specimen,
+            case_add_block,
+            case_add_slide,
+            case_attach_image_ref,
+            case_add_observation,
+            case_add_ancillary_test,
+            case_update_ancillary_status,
+            case_link_roi_ref,
+            case_record_ai_run,
+            case_save_report_draft,
+            case_transition_report_status,
+            pathology_get_knowledge_sources,
+            pathology_get_ai_registry,
+            // Pathologist Workstation (Phases 2-6)
+            case_add_qc_review,
+            case_evaluate_and_save_ihc,
+            case_add_molecular_result,
+            case_add_clinical_lab_result,
+            case_add_cytology_assessment,
+            case_add_consultation,
+            case_export_fhir_bundle,
+            case_export_report_markdown,
+            case_export_consultation_package,
+            pathology_get_synoptic_templates,
+            pathology_list_local_knowledge_docs,
+            pathology_add_local_knowledge_doc,
+            pathology_search_knowledge,
+            // Dynamic ONNX Model Installer & Release Downloader
+            onnx_install_from_file,
+            onnx_fetch_release_catalog,
+            onnx_download_and_install,
+            onnx_cancel_download,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

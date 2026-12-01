@@ -28,6 +28,9 @@ import {
   Layers,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { useCaseContextStore } from "../../stores/case-context-store";
+import { defaultExportPath } from "../../lib/exportPath";
 import SegmentationViewport, { SegmentationViewportHandle } from "./segmentation/SegmentationViewport";
 import SegmentationResultsPanel from "./segmentation/SegmentationResultsPanel";
 import {
@@ -115,6 +118,7 @@ function HistogramChart({
 
 export default function Segmentation() {
   const notif = useNotification();
+  const appSettings = useAppSettings((s) => s.settings);
   const viewportRef = useRef<SegmentationViewportHandle>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveSegTab>("threshold");
@@ -174,6 +178,19 @@ export default function Segmentation() {
   const [manualPolygons, setManualPolygons] = useState<ManualPolygonData[]>([]);
   const [selectedPolygonId, setSelectedPolygonId] = useState<string | null>(null);
   const [manualMeasurements, setManualMeasurements] = useState<ManualMeasurement[]>([]);
+
+  // AI StarDist & WSI Tiling state
+  const [tileWidth, setTileWidth] = useState(512);
+  const [tileHeight, setTileHeight] = useState(512);
+  const [tileOverlap, setTileOverlap] = useState(64);
+  const [plannedTiles, setPlannedTiles] = useState<
+    Array<{ tile_x: number; tile_y: number; x: number; y: number; width: number; height: number }>
+  >([]);
+  const [sdProbThresh, setSdProbThresh] = useState(0.5);
+  const [sdNmsThresh, setSdNmsThresh] = useState(0.4);
+  const [sdPolygons, setSdPolygons] = useState<
+    Array<{ id: number; center_x: number; center_y: number; prob: number; vertices: Point2D[] }>
+  >([]);
 
   // Shared Analysis / Overlay / Export state
   const [isProcessing, setIsProcessing] = useState(false);
@@ -253,6 +270,16 @@ export default function Segmentation() {
             pixels_per_unit: 1 / info.mpp_x,
             unit_name: "um",
           });
+        } else if (appSettings.default_um_per_px > 0) {
+          const fallbackScale = {
+            pixels_per_unit: 1 / appSettings.default_um_per_px,
+            unit_name: "um",
+          };
+          setCalibration(fallbackScale);
+          invoke("calibrate_scale", {
+            pixelsPerUnit: fallbackScale.pixels_per_unit,
+            unitName: "um",
+          }).catch(() => {});
         } else {
           const curCal = await invoke<ScaleCalibrationInfo>("get_current_calibration").catch(
             () => ({ pixels_per_unit: 1, unit_name: "px" })
@@ -269,6 +296,18 @@ export default function Segmentation() {
     },
     [notif]
   );
+
+  const activeCaseContext = useCaseContextStore((s) => s.activeContext);
+  const lastLoadedCaseImageRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      activeCaseContext?.imagePath &&
+      lastLoadedCaseImageRef.current !== activeCaseContext.imagePath
+    ) {
+      lastLoadedCaseImageRef.current = activeCaseContext.imagePath;
+      loadImageByPath(activeCaseContext.imagePath);
+    }
+  }, [activeCaseContext?.imagePath, loadImageByPath]);
 
   // Tauri Drag & Drop
   useEffect(() => {
@@ -638,7 +677,7 @@ export default function Segmentation() {
 
     try {
       const targetPath = await save({
-        defaultPath: `${baseName}_${exportFormat}.${ext}`,
+        defaultPath: defaultExportPath(appSettings.reports_dir, `${baseName}_${exportFormat}.${ext}`),
         filters: [{ name: exportFormat.toUpperCase(), extensions: [ext] }],
       });
       if (!targetPath) return;
@@ -675,6 +714,15 @@ export default function Segmentation() {
         slideId: null,
       });
       notif.success(`Sent ${count} ROI(s) to ROI Manager`);
+      if (activeCaseContext?.caseId && count > 0) {
+        invoke("case_link_roi_ref", {
+          caseId: activeCaseContext.caseId,
+          slideId: activeCaseContext.slideId || "unassigned",
+          roiId: `seg-${Date.now()}`,
+          label: `${count} ${mode} segmentation ROI(s)`,
+          sourceModule: "Segmentation",
+        }).catch(() => {});
+      }
     } catch (e) {
       notif.error(`Failed to send to ROI Manager: ${e}`);
     } finally {
@@ -724,6 +772,7 @@ export default function Segmentation() {
     { id: "threshold", label: "Threshold", icon: <SlidersHorizontal size={16} /> },
     { id: "smart", label: "Smart AI", icon: <Brain size={16} /> },
     { id: "manual", label: "Manual", icon: <PenTool size={16} /> },
+    { id: "ai", label: "StarDist & WSI Tiles", icon: <Layers size={16} /> },
   ];
 
   const fileName = imageInfo
@@ -1443,7 +1492,7 @@ export default function Segmentation() {
                   if (manualPolygons.length === 0) return;
                   try {
                     const target = await save({
-                      defaultPath: "manual_polygons.csv",
+                      defaultPath: defaultExportPath(appSettings.reports_dir, "manual_polygons.csv"),
                       filters: [{ name: "CSV", extensions: ["csv"] }],
                     });
                     if (!target) return;
@@ -1464,6 +1513,182 @@ export default function Segmentation() {
                 className="btn-glass flex items-center justify-center gap-2 text-[10.5px] py-1.5 w-full"
               >
                 <Download size={12} /> Export Manual CSV
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ===================== AI STARDIST & WSI TILING ===================== */}
+        {activeTab === "ai" && (
+          <div className="space-y-3">
+            <div className="glass-card p-2.5 space-y-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#5BA8F5]">
+                WSI Tiling Planner
+              </span>
+              <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                <label>
+                  <span style={{ color: "var(--text-4)" }}>Tile W</span>
+                  <input
+                    type="number"
+                    value={tileWidth}
+                    onChange={(e) => setTileWidth(Math.max(64, Number(e.target.value)))}
+                    className="glass-input w-full text-[11px] mt-0.5"
+                  />
+                </label>
+                <label>
+                  <span style={{ color: "var(--text-4)" }}>Tile H</span>
+                  <input
+                    type="number"
+                    value={tileHeight}
+                    onChange={(e) => setTileHeight(Math.max(64, Number(e.target.value)))}
+                    className="glass-input w-full text-[11px] mt-0.5"
+                  />
+                </label>
+                <label>
+                  <span style={{ color: "var(--text-4)" }}>Overlap</span>
+                  <input
+                    type="number"
+                    value={tileOverlap}
+                    onChange={(e) => setTileOverlap(Math.max(0, Number(e.target.value)))}
+                    className="glass-input w-full text-[11px] mt-0.5"
+                  />
+                </label>
+              </div>
+              <button
+                onClick={async () => {
+                  const w = imageInfo?.width ?? 4096;
+                  const h = imageInfo?.height ?? 4096;
+                  try {
+                    const tiles = await invoke<
+                      Array<{ tile_x: number; tile_y: number; x: number; y: number; width: number; height: number }>
+                    >("ai_wsi_plan_tiles", {
+                      params: {
+                        image_width: w,
+                        image_height: h,
+                        tile_width: tileWidth,
+                        tile_height: tileHeight,
+                        overlap: tileOverlap,
+                      },
+                    });
+                    setPlannedTiles(tiles);
+                    notif.success(`Planned ${tiles.length} overlapping WSI tiles (${w}×${h}).`);
+                  } catch (e) {
+                    notif.error(`Tile planning failed: ${e}`);
+                  }
+                }}
+                className="btn-glass w-full py-1.5 text-[11px] font-semibold"
+              >
+                Plan WSI Tiles ({imageInfo ? `${imageInfo.width}×${imageInfo.height}` : "4096×4096"})
+              </button>
+              {plannedTiles.length > 0 && (
+                <div className="max-h-24 overflow-y-auto text-[10px] font-mono p-1.5 rounded bg-black/30 text-[var(--text-3)] space-y-0.5">
+                  <div>Total tiles: {plannedTiles.length}</div>
+                  {plannedTiles.slice(0, 6).map((t, i) => (
+                    <div key={i}>
+                      [{t.tile_x},{t.tile_y}] ({t.x},{t.y}) {t.width}×{t.height}
+                    </div>
+                  ))}
+                  {plannedTiles.length > 6 && <div>… +{plannedTiles.length - 6} more</div>}
+                </div>
+              )}
+            </div>
+
+            <div className="glass-card p-2.5 space-y-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#20C997]">
+                StarDist Polygonal Nuclei
+              </span>
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <label>
+                  <span style={{ color: "var(--text-4)" }}>Prob Thr</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.05}
+                    max={0.99}
+                    value={sdProbThresh}
+                    onChange={(e) => setSdProbThresh(Number(e.target.value))}
+                    className="glass-input w-full text-[11px] mt-0.5"
+                  />
+                </label>
+                <label>
+                  <span style={{ color: "var(--text-4)" }}>NMS Thr</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.05}
+                    max={0.99}
+                    value={sdNmsThresh}
+                    onChange={(e) => setSdNmsThresh(Number(e.target.value))}
+                    className="glass-input w-full text-[11px] mt-0.5"
+                  />
+                </label>
+              </div>
+              <button
+                onClick={async () => {
+                  try {
+                    const sel = await open({
+                      multiple: false,
+                      filters: [{ name: "StarDist Tensor JSON", extensions: ["json"] }],
+                    });
+                    if (!sel || typeof sel !== "string") return;
+                    const raw = await invoke<string>("read_text_file", { path: sel });
+                    const parsed = JSON.parse(raw) as {
+                      prob: number[];
+                      distances: number[];
+                      width: number;
+                      height: number;
+                      n_rays?: number;
+                    };
+                    const polys = await invoke<
+                      Array<{ id: number; center_x: number; center_y: number; prob: number; vertices: Point2D[] }>
+                    >("ai_stardist_decode", {
+                      params: {
+                        prob: parsed.prob,
+                        distances: parsed.distances,
+                        width: parsed.width,
+                        height: parsed.height,
+                        n_rays: parsed.n_rays ?? 32,
+                        prob_threshold: sdProbThresh,
+                        nms_threshold: sdNmsThresh,
+                      },
+                    });
+                    setSdPolygons(polys);
+                    notif.success(`Decoded ${polys.length} StarDist nuclei polygons.`);
+                  } catch (e) {
+                    notif.error(`StarDist decode failed: ${e}`);
+                  }
+                }}
+                className="btn-accent w-full py-1.5 text-[11px] font-semibold"
+              >
+                Import & Decode StarDist Tensor (.json)
+              </button>
+              <button
+                onClick={async () => {
+                  if (sdPolygons.length === 0) return;
+                  try {
+                    const pxUm =
+                      calibration.unit_name === "um" && calibration.pixels_per_unit > 0
+                        ? 1 / calibration.pixels_per_unit
+                        : appSettings.default_um_per_px || 0.5;
+                    const rois = await invoke<unknown[]>("ai_stardist_to_rois", {
+                      params: {
+                        polygons: sdPolygons,
+                        slide_id: imageInfo?.file_path || "stardist_slide",
+                        pixel_size_um: pxUm,
+                      },
+                    });
+                    for (const item of rois) {
+                      await invoke("roi_add", { item, calibration: null });
+                    }
+                    notif.success(`Added ${rois.length} StarDist nuclei to ROI Manager.`);
+                  } catch (e) {
+                    notif.error(`Convert to ROIs failed: ${e}`);
+                  }
+                }}
+                disabled={sdPolygons.length === 0}
+                className="btn-glass w-full py-1.5 text-[11px] disabled:opacity-40"
+              >
+                Convert {sdPolygons.length} Polygons → ROIs
               </button>
             </div>
           </div>

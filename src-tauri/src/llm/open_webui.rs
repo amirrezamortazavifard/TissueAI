@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
@@ -359,6 +361,7 @@ pub struct OpenWebUIManager {
     retry_count: u32,
     max_retries: u32,
     paused: bool,
+    pub pause_flag: Arc<AtomicBool>,
     version_cache: Vec<PythonVersion>,
     cache_timestamp: Option<Instant>,
     selected_version_url: Option<String>,
@@ -407,10 +410,18 @@ impl OpenWebUIManager {
             retry_count: 0,
             max_retries: 3,
             paused: false,
+            pause_flag: Arc::new(AtomicBool::new(false)),
             version_cache: Vec::new(),
             cache_timestamp: None,
             selected_version_url: None,
             event_counter: 0,
+        }
+    }
+
+    pub fn set_selected_version(&mut self, version: Option<String>, download_url: Option<String>) {
+        self.status.selected_version = version;
+        if download_url.is_some() {
+            self.selected_version_url = download_url;
         }
     }
 
@@ -1178,6 +1189,7 @@ impl OpenWebUIManager {
             return Err("No installation in progress".into());
         }
         self.paused = true;
+        self.pause_flag.store(true, Ordering::Relaxed);
         self.status.paused = true;
         let phase = self.phase_to_string();
         let sub = self.get_sub_phase();
@@ -1193,11 +1205,12 @@ impl OpenWebUIManager {
         Ok(())
     }
 
-    pub async fn resume(&mut self, app: tauri::AppHandle) -> Result<(), String> {
-        if !self.paused {
+    pub async fn resume(&mut self, _app: tauri::AppHandle) -> Result<(), String> {
+        if !self.paused && !self.pause_flag.load(Ordering::Relaxed) {
             return Err("Installation is not paused".into());
         }
         self.paused = false;
+        self.pause_flag.store(false, Ordering::Relaxed);
         self.status.paused = false;
         self.add_log_categorized("Installation resumed by user", "info", "user_action", Some("play".into()), false);
         // Restore phase - the install_full loop will pick up from here
@@ -1376,6 +1389,7 @@ impl OpenWebUIManager {
         self.speed_samples.clear();
         self.retry_count = 0;
         self.paused = false;
+        self.pause_flag.store(false, Ordering::Relaxed);
         self.status.installing = true;
         self.status.paused = false;
         self.status.error = None;
@@ -1520,6 +1534,11 @@ impl OpenWebUIManager {
 
         // Sub-phase: downloading
         while let Some(chunk) = stream.next().await {
+            while self.pause_flag.load(Ordering::Relaxed) {
+                self.status.paused = true;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            self.status.paused = false;
             let chunk = chunk.map_err(|e| format!("Download error: {e}"))?;
             file.write_all(&chunk).map_err(|e| e.to_string())?;
             downloaded += chunk.len() as u64;

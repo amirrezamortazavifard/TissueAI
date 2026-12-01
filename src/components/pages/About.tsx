@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import Logo from "../ui/Logo";
 import { useAppSettings } from "../../hooks/useAppSettings";
+import { useAppUpdater } from "../../hooks/useAppUpdater";
 import { useNotification } from "../../contexts/NotificationContext";
 
 const TECH_STACK = [
@@ -93,33 +94,40 @@ export default function About() {
     }
   };
 
+  const { checkForUpdate, updateState } = useAppUpdater();
+
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
     setUpdateMsg(null);
     try {
-      const [rt, rel] = await Promise.all([
+      const [appHasUpdate, rt, rel] = await Promise.all([
+        checkForUpdate(true).catch(() => false),
         invoke<{ installed: boolean; runtime_type?: string; build?: number | null }>("llm_get_runtime_info"),
         invoke<{ build_number: number }>("llm_check_latest_release"),
       ]);
+      const appBanner =
+        appHasUpdate && updateState.updateInfo
+          ? `New TissueAI v${updateState.updateInfo.version} available! `
+          : "";
       if (rt?.installed && rt.runtime_type === "managed" && rt.build) {
         if (rel.build_number > rt.build) {
           setUpdateMsg(
             lang === "en"
-              ? `Runtime update available: llama.cpp b${rel.build_number} (installed b${rt.build}).`
-              : `به‌روزرسانی موتور موجود است: llama.cpp b${rel.build_number} (فعلی b${rt.build}).`
+              ? `${appBanner}Runtime update available: llama.cpp b${rel.build_number} (installed b${rt.build}).`
+              : `${appBanner}به‌روزرسانی موتور موجود است: llama.cpp b${rel.build_number} (فعلی b${rt.build}).`
           );
         } else {
           setUpdateMsg(
             lang === "en"
-              ? `Up to date: TissueAI v${appVersion} • llama.cpp b${rt.build}.`
-              : `به‌روز است: TissueAI v${appVersion} • llama.cpp b${rt.build}.`
+              ? `${appBanner ? appBanner : `Up to date: TissueAI v${appVersion} • `}llama.cpp b${rt.build}.`
+              : `${appBanner ? appBanner : `به‌روز است: TissueAI v${appVersion} • `}llama.cpp b${rt.build}.`
           );
         }
       } else {
         setUpdateMsg(
           lang === "en"
-            ? `TissueAI v${appVersion} • Latest llama.cpp release: b${rel.build_number}.`
-            : `TissueAI v${appVersion} • آخرین نسخه llama.cpp: b${rel.build_number}.`
+            ? `${appBanner}TissueAI v${appVersion} • Latest llama.cpp release: b${rel.build_number}.`
+            : `${appBanner}TissueAI v${appVersion} • آخرین نسخه llama.cpp: b${rel.build_number}.`
         );
       }
     } catch {

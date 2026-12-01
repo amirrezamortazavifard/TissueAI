@@ -776,28 +776,61 @@ pub async fn editor_apply_filter(
     .map_err(|e| format!("Filter task failed: {}", e))?
 }
 
-fn stain_vectors_for_preset(preset: &str) -> (StainVector, StainVector, StainVector) {
+fn stain_vectors_for_preset(
+    preset: &str,
+    custom_stains: Option<&[StainVector]>,
+) -> Result<(StainVector, StainVector, StainVector), String> {
     match preset.to_lowercase().as_str() {
-        "dab" => (
+        "custom" => {
+            let stains = custom_stains.ok_or_else(|| {
+                "Custom deconvolution selected but no custom stain vectors were provided".to_string()
+            })?;
+            if stains.len() < 2 {
+                return Err("Custom deconvolution requires at least 2 stain vectors".to_string());
+            }
+            let s0 = stains[0].normalized();
+            let s1 = stains[1].normalized();
+            let s2 = if stains.len() >= 3 {
+                stains[2].normalized()
+            } else {
+                let cx = s0.g * s1.b - s0.b * s1.g;
+                let cy = s0.b * s1.r - s0.r * s1.b;
+                let cz = s0.r * s1.g - s0.g * s1.r;
+                StainVector {
+                    name: "Residual".into(),
+                    r: cx,
+                    g: cy,
+                    b: cz,
+                }
+                .normalized()
+            };
+            Ok((s0, s1, s2))
+        }
+        "dab" => Ok((
             StainVector { name: "Hematoxylin".into(), r: 0.650, g: 0.704, b: 0.286 },
             StainVector { name: "DAB".into(), r: 0.268, g: 0.570, b: 0.776 },
             StainVector { name: "Residual".into(), r: 0.711, g: 0.424, b: 0.562 },
-        ),
-        "masson" => (
+        )),
+        "masson" => Ok((
             StainVector { name: "Methyl Blue".into(), r: 0.799, g: 0.591, b: 0.105 },
             StainVector { name: "Acid Fuchsin".into(), r: 0.100, g: 0.737, b: 0.668 },
             StainVector { name: "Residual".into(), r: 0.592, g: 0.326, b: 0.736 },
-        ),
-        "pas" => (
+        )),
+        "pas" => Ok((
             StainVector { name: "Hematoxylin".into(), r: 0.644, g: 0.716, b: 0.267 },
             StainVector { name: "PAS Magenta".into(), r: 0.175, g: 0.972, b: 0.154 },
             StainVector { name: "Residual".into(), r: 0.744, g: -0.075, b: 0.664 },
-        ),
-        _ => (
+        )),
+        "giemsa" => Ok((
+            StainVector { name: "Giemsa Eosin".into(), r: 0.140, g: 0.960, b: 0.244 },
+            StainVector { name: "Giemsa Methylene Blue".into(), r: 0.834, g: 0.510, b: 0.209 },
+            StainVector { name: "Residual".into(), r: 0.534, g: -0.170, b: 0.828 },
+        )),
+        _ => Ok((
             StainVector { name: "Hematoxylin (Nuclei)".into(), r: 0.644, g: 0.716, b: 0.267 },
             StainVector { name: "Eosin (Cytoplasm)".into(), r: 0.093, g: 0.954, b: 0.283 },
             StainVector { name: "Residual".into(), r: 0.759, g: -0.170, b: 0.628 },
-        ),
+        )),
     }
 }
 
@@ -809,6 +842,7 @@ pub async fn editor_analyze_stain_region(
     width: u32,
     height: u32,
     preset: String,
+    custom_stains: Option<Vec<StainVector>>,
 ) -> Result<EditorStainAnalysisResult, String> {
     tokio::task::spawn_blocking(move || {
         let rgba = decode_base64_to_rgba(&base64_data)?;
@@ -825,7 +859,7 @@ pub async fn editor_analyze_stain_region(
         let rgb = dyn_img.to_rgb8();
         let rgb_bytes = rgb.as_raw();
 
-        let (s1, s2, s3) = stain_vectors_for_preset(&preset);
+        let (s1, s2, s3) = stain_vectors_for_preset(&preset, custom_stains.as_deref())?;
         let deconv = HistologyAnalysis::deconvolve(
             rgb_bytes,
             cw as usize,
@@ -988,11 +1022,28 @@ mod tests {
             .unwrap();
         assert_eq!(blurred.width, 32);
 
-        let stain = editor_analyze_stain_region(b64, 4, 4, 20, 20, "he".into())
+        let stain = editor_analyze_stain_region(b64.clone(), 4, 4, 20, 20, "he".into(), None)
             .await
             .unwrap();
         assert_eq!(stain.area_px, 400);
         assert!((stain.stain_1_pct + stain.stain_2_pct - 100.0).abs() < 1e-3);
         assert!(stain.mean_optical_density > 0.0);
+
+        let custom_stain = editor_analyze_stain_region(
+            b64,
+            4,
+            4,
+            20,
+            20,
+            "custom".into(),
+            Some(vec![
+                StainVector { name: "Custom A".into(), r: 0.65, g: 0.70, b: 0.29 },
+                StainVector { name: "Custom B".into(), r: 0.27, g: 0.57, b: 0.78 },
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(custom_stain.stain_1_name, "Custom A");
+        assert_eq!(custom_stain.stain_2_name, "Custom B");
     }
 }

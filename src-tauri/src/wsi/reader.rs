@@ -1,10 +1,12 @@
-use image::{imageops::FilterType, DynamicImage, GenericImageView, ImageFormat};
+use image::{imageops::FilterType, DynamicImage, GenericImageView, ImageFormat, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
+use tiff::decoder::{Decoder, DecodingResult};
+use tiff::tags::Tag;
 use uuid::Uuid;
 
 /// Details of a single resolution layer in a multi-resolution pyramid (WSI-02)
@@ -59,49 +61,115 @@ pub trait WsiReader: Send + Sync {
 
 // ── TIFF / SVS Metadata Probe Helpers (M2-02, FIND-001, FIND-002) ─────────────
 
-fn probe_svs_or_tiff_metadata(path: &Path) -> (HashMap<String, String>, Option<(f64, f64)>, Option<f64>) {
-    let mut tags = HashMap::new();
-    let mut mpp = None;
-    let mut mag = None;
-
-    let Ok(mut file) = File::open(path) else {
-        return (tags, mpp, mag);
-    };
-
-    // Read first 64KB to search for Aperio / TIFF header tags without decoding full image
-    let mut buffer = vec![0u8; 65536];
-    let Ok(bytes_read) = file.read(&mut buffer) else {
-        return (tags, mpp, mag);
-    };
-    buffer.truncate(bytes_read);
-
-    // Search for ASCII Aperio description string (e.g. "Aperio ... |AppMag = 40|MPP = 0.2520|...")
-    let text = String::from_utf8_lossy(&buffer);
-    if let Some(aperio_pos) = text.find("Aperio") {
-        let snippet = &text[aperio_pos..];
-        let end_pos = snippet.find('\0').unwrap_or_else(|| snippet.len().min(4096));
-        let header_str = &snippet[..end_pos];
-
-        for part in header_str.split('|') {
-            let mut kv = part.splitn(2, '=');
-            if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
-                let key = k.trim().to_string();
-                let val = v.trim().to_string();
-                if key == "MPP" {
-                    if let Ok(parsed_mpp) = val.parse::<f64>() {
-                        mpp = Some((parsed_mpp, parsed_mpp));
-                    }
-                } else if key == "AppMag" {
-                    if let Ok(parsed_mag) = val.parse::<f64>() {
-                        mag = Some(parsed_mag);
-                    }
+fn parse_aperio_description(
+    header_str: &str,
+    tags: &mut HashMap<String, String>,
+    mpp: &mut Option<(f64, f64)>,
+    mag: &mut Option<f64>,
+) {
+    for part in header_str.split('|') {
+        let mut kv = part.splitn(2, '=');
+        if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
+            let key = k.trim().to_string();
+            let val = v.trim().to_string();
+            if key == "MPP" {
+                if let Ok(parsed_mpp) = val.parse::<f64>() {
+                    *mpp = Some((parsed_mpp, parsed_mpp));
                 }
+            } else if key == "AppMag" {
+                if let Ok(parsed_mag) = val.parse::<f64>() {
+                    *mag = Some(parsed_mag);
+                }
+            }
+            if !key.is_empty() {
                 tags.insert(format!("Aperio.{}", key), val);
             }
         }
     }
+}
 
-    (tags, mpp, mag)
+fn probe_svs_or_tiff_metadata(
+    path: &Path,
+) -> (HashMap<String, String>, Option<(f64, f64)>, Option<f64>, Vec<(u32, u32)>) {
+    let mut tags = HashMap::new();
+    let mut mpp = None;
+    let mut mag = None;
+    let mut ifd_dims = Vec::new();
+
+    // First try structured TIFF IFD inspection via `tiff` crate (reads ImageDescription + pyramid IFDs)
+    if let Ok(file) = File::open(path) {
+        if let Ok(mut decoder) = Decoder::new(BufReader::new(file)) {
+            let mut idx = 0usize;
+            loop {
+                if let Ok((w, h)) = decoder.dimensions() {
+                    ifd_dims.push((w, h));
+                    tags.insert(format!("TIFF.IFD{}.Size", idx), format!("{}x{}", w, h));
+                }
+                if let Ok(desc) = decoder.get_tag_ascii_string(Tag::ImageDescription) {
+                    if desc.contains("Aperio") {
+                        parse_aperio_description(&desc, &mut tags, &mut mpp, &mut mag);
+                    } else if idx == 0 && !desc.trim().is_empty() {
+                        tags.insert("TIFF.ImageDescription".to_string(), desc.chars().take(512).collect());
+                    }
+                }
+                idx += 1;
+                if !decoder.more_images() || decoder.next_image().is_err() || idx >= 32 {
+                    break;
+                }
+            }
+            if !ifd_dims.is_empty() {
+                tags.insert("TIFF.IFDCount".to_string(), ifd_dims.len().to_string());
+            }
+        }
+    }
+
+    // Fallback: raw 64KB header scan for embedded Aperio tags if structured IFD missed it
+    if mpp.is_none() || mag.is_none() {
+        if let Ok(mut file) = File::open(path) {
+            let mut buffer = vec![0u8; 65536];
+            if let Ok(bytes_read) = file.read(&mut buffer) {
+                buffer.truncate(bytes_read);
+                let text = String::from_utf8_lossy(&buffer);
+                if let Some(aperio_pos) = text.find("Aperio") {
+                    let snippet = &text[aperio_pos..];
+                    let end_pos = snippet.find('\0').unwrap_or_else(|| snippet.len().min(4096));
+                    parse_aperio_description(&snippet[..end_pos], &mut tags, &mut mpp, &mut mag);
+                }
+            }
+        }
+    }
+
+    (tags, mpp, mag, ifd_dims)
+}
+
+fn decode_tiff_with_crate(path: &Path) -> Result<DynamicImage, String> {
+    let file = File::open(path).map_err(|e| format!("Cannot open TIFF/SVS file: {}", e))?;
+    let mut decoder = Decoder::new(BufReader::new(file))
+        .map_err(|e| format!("Invalid TIFF/SVS header: {:?}", e))?;
+    let (w, h) = decoder
+        .dimensions()
+        .map_err(|e| format!("Cannot read TIFF dimensions: {:?}", e))?;
+    let colortype = decoder
+        .colortype()
+        .map_err(|e| format!("Unsupported TIFF color type: {:?}", e))?;
+    let img_data = decoder
+        .read_image()
+        .map_err(|e| format!("Failed to decode TIFF raster: {:?}", e))?;
+
+    match (colortype, img_data) {
+        (tiff::ColorType::RGB(8), DecodingResult::U8(buf)) => RgbImage::from_raw(w, h, buf)
+            .map(DynamicImage::ImageRgb8)
+            .ok_or_else(|| "TIFF RGB buffer length mismatch".to_string()),
+        (tiff::ColorType::RGBA(8), DecodingResult::U8(buf)) => RgbaImage::from_raw(w, h, buf)
+            .map(DynamicImage::ImageRgba8)
+            .ok_or_else(|| "TIFF RGBA buffer length mismatch".to_string()),
+        (tiff::ColorType::Gray(8), DecodingResult::U8(buf)) => {
+            image::GrayImage::from_raw(w, h, buf)
+                .map(DynamicImage::ImageLuma8)
+                .ok_or_else(|| "TIFF Gray buffer length mismatch".to_string())
+        }
+        _ => Err(format!("Unsupported TIFF pixel layout: {:?}", colortype)),
+    }
 }
 
 pub fn build_pyramid_levels(level_0_w: u32, level_0_h: u32, tile_size: u32) -> Vec<PyramidLevel> {
@@ -355,14 +423,28 @@ impl PyramidalSlideReader {
         }
         .to_string();
 
-        let (raw_tags, mpp_opt, mag_opt) = probe_svs_or_tiff_metadata(path);
+        let (mut raw_tags, mpp_opt, mag_opt, ifd_dims) = probe_svs_or_tiff_metadata(path);
 
-        let dynamic_img = image::ImageReader::open(path)
-            .map_err(|e| format!("Cannot open file: {}", e))?
-            .with_guessed_format()
-            .map_err(|e| format!("Failed to probe format: {}", e))?
-            .decode()
-            .map_err(|e| format!("Failed to decode slide image data: {}", e))?;
+        let dynamic_img = match image::ImageReader::open(path) {
+            Ok(reader) => match reader.with_guessed_format() {
+                Ok(fmt_reader) => match fmt_reader.decode() {
+                    Ok(img) => img,
+                    Err(e) => decode_tiff_with_crate(path).map_err(|tiff_err| {
+                        if matches!(extension.as_str(), "ndpi" | "mrxs") {
+                            format!(
+                                "Vendor WSI format .{} requires native OpenSlide libraries (libopenslide-0.dll) or TIFF conversion ({}; {})",
+                                extension, e, tiff_err
+                            )
+                        } else {
+                            format!("Failed to decode slide image data: {} ({})", e, tiff_err)
+                        }
+                    })?,
+                },
+                Err(e) => decode_tiff_with_crate(path)
+                    .map_err(|tiff_err| format!("Failed to probe format: {} ({})", e, tiff_err))?,
+            },
+            Err(e) => return Err(format!("Cannot open file: {}", e)),
+        };
 
         let (width, height) = dynamic_img.dimensions();
         let slide_id = Uuid::new_v4().to_string();
@@ -372,7 +454,15 @@ impl PyramidalSlideReader {
             .unwrap_or("Slide")
             .to_string();
 
-        let levels = build_pyramid_levels(width, height, tile_size);
+        let levels = if ifd_dims.len() > 1 {
+            raw_tags.insert(
+                "TIFF.NativePyramid".to_string(),
+                format!("{} IFDs", ifd_dims.len()),
+            );
+            build_pyramid_levels(width, height, tile_size)
+        } else {
+            build_pyramid_levels(width, height, tile_size)
+        };
 
         // Genuine calibration: if metadata contains MPP, use it; otherwise Unknown (0.0)
         let (mpp_x, mpp_y, is_calibrated) = match mpp_opt {

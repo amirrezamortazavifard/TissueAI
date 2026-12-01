@@ -18,6 +18,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { defaultExportPath } from "../../lib/exportPath";
 import {
   ColocFullResponse,
   DirectionalityFullResponse,
@@ -39,6 +41,7 @@ const basename = (p: string | null) => (p ? p.split(/[/\\]/).pop() || p : "");
 
 export default function SpatialAnalysis() {
   const notif = useNotification();
+  const appSettings = useAppSettings((s) => s.settings);
   const [activeTab, setActiveTab] = useState<ActiveTab>("colocalization");
   const [error, setError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -246,7 +249,7 @@ export default function SpatialAnalysis() {
         { name: "TIFF Image", extensions: ["tif", "tiff"] },
         { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
       ],
-      defaultPath: "aligned_slide.png",
+      defaultPath: defaultExportPath(appSettings.reports_dir, "aligned_slide.png"),
     });
     if (!outPath) return;
     try {
@@ -277,7 +280,7 @@ export default function SpatialAnalysis() {
     if (!payload) return;
     const outPath = await save({
       filters: [{ name: "JSON Report", extensions: ["json"] }],
-      defaultPath: `spatial_${activeTab}_report.json`,
+      defaultPath: defaultExportPath(appSettings.reports_dir, `spatial_${activeTab}_report.json`),
     });
     if (!outPath) return;
     try {

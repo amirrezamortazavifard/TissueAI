@@ -5,6 +5,8 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Upload, Scale, Trash2, ArrowUpRight, Sparkles } from "lucide-react";
 
 import { useNotification } from "../../contexts/NotificationContext";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { defaultExportPath } from "../../lib/exportPath";
 import {
   Tool,
   BrushType,
@@ -15,6 +17,7 @@ import {
   DEFAULT_ADJUSTMENTS,
   MeasureUnit,
   StainPreset,
+  CustomStainVector,
   BlendMode,
   LayerHistoryEntry,
 } from "./Editor/Utils/types";
@@ -94,9 +97,15 @@ export default function Editor() {
   const [fontItalic, setFontItalic] = useState(false);
   const [floodFillTolerance, setFloodFillTolerance] = useState(28);
   const [roundedRectRadius, setRoundedRectRadius] = useState(10);
+  const appSettings = useAppSettings((s) => s.settings);
   const [measureUnit, setMeasureUnit] = useState<MeasureUnit>("px");
-  const [umPerPx, setUmPerPx] = useState(0.5);
+  const [umPerPx, setUmPerPx] = useState(() => appSettings.default_um_per_px || 0.5);
   const [stainPreset, setStainPreset] = useState<StainPreset>("he");
+  const [customStains, setCustomStains] = useState<CustomStainVector[]>([
+    { name: "Stain 1 (Nuclei)", r: 0.644, g: 0.716, b: 0.267 },
+    { name: "Stain 2 (Marker)", r: 0.268, g: 0.570, b: 0.776 },
+  ]);
+  const [showCustomStainDialog, setShowCustomStainDialog] = useState(false);
 
   // Interactive Drawing / Shape / Selection State
   const [isDrawing, setIsDrawing] = useState(false);
@@ -343,7 +352,7 @@ export default function Editor() {
         { name: "PNG Image", extensions: ["png"] },
         { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
       ],
-      defaultPath: "tissue_editor_export.png",
+      defaultPath: defaultExportPath(appSettings.reports_dir, "tissue_editor_export.png"),
     });
     if (!path) return;
 
@@ -354,7 +363,7 @@ export default function Editor() {
     } catch (err) {
       notif.error(`Save failed: ${String(err)}`);
     }
-  }, [notif]);
+  }, [appSettings.reports_dir, notif]);
 
   const handleNewCanvas = useCallback(
     async (w: number, h: number, bg: string) => {
@@ -533,6 +542,7 @@ export default function Editor() {
           width: Math.max(2, Math.round(rw)),
           height: Math.max(2, Math.round(rh)),
           preset: stainPreset,
+          customStains: stainPreset === "custom" ? customStains : null,
         });
         notif.success(
           `${res.stain_1_name}: ${res.stain_1_pct.toFixed(1)}% (OD ${res.stain_1_mean_od.toFixed(2)}) • ${res.stain_2_name}: ${res.stain_2_pct.toFixed(1)}% (OD ${res.stain_2_mean_od.toFixed(2)}) • Area ${res.area_px.toLocaleString()} px²`
@@ -541,7 +551,7 @@ export default function Editor() {
         notif.error(`Stain analysis failed: ${String(e)}`);
       }
     },
-    [stainPreset, notif]
+    [stainPreset, customStains, notif]
   );
 
   const handleApplyScaleBar = useCallback(async () => {
@@ -1626,7 +1636,11 @@ export default function Editor() {
         onBrushHardnessChange={setBrushHardness}
         onBrushOpacityChange={setBrushOpacity}
         onMeasureUnitChange={setMeasureUnit}
-        onStainPresetChange={setStainPreset}
+        onStainPresetChange={(next) => {
+          setStainPreset(next);
+          if (next === "custom") setShowCustomStainDialog(true);
+        }}
+        onConfigureCustomStain={() => setShowCustomStainDialog(true)}
         systemFonts={systemFonts}
         imageLoaded={imageLoaded}
         onZoomFit={() => fitCanvasToViewport(canvasWidth, canvasHeight)}
@@ -1937,6 +1951,89 @@ export default function Editor() {
                 className="btn-accent px-3 py-1.5 rounded-lg text-xs font-bold"
               >
                 Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCustomStainDialog && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <div className="glass-panel rounded-xl p-5 w-[420px] border border-white/10 bg-[#151F30] space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#E8EEF8]">
+                <Sparkles size={15} className="text-[#32D5E8]" /> Custom Stain Deconvolution Vectors
+              </div>
+              <span className="text-[10px] text-[#8998AE]">Beer-Lambert OD</span>
+            </div>
+            <div className="space-y-2.5">
+              {customStains.map((stain, idx) => (
+                <div key={idx} className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.08] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <input
+                      type="text"
+                      value={stain.name}
+                      onChange={(e) =>
+                        setCustomStains((prev) =>
+                          prev.map((s, i) => (i === idx ? { ...s, name: e.target.value } : s))
+                        )
+                      }
+                      className="glass-input text-xs flex-1 py-1"
+                      placeholder={`Stain ${idx + 1} name`}
+                    />
+                    <input
+                      type="color"
+                      title="Derive optical density vector from picked stain color"
+                      onChange={(e) => {
+                        const hex = e.target.value.replace("#", "");
+                        const rr = parseInt(hex.slice(0, 2), 16);
+                        const gg = parseInt(hex.slice(2, 4), 16);
+                        const bb = parseInt(hex.slice(4, 6), 16);
+                        const odr = -Math.log((Math.max(1, rr) + 1) / 256);
+                        const odg = -Math.log((Math.max(1, gg) + 1) / 256);
+                        const odb = -Math.log((Math.max(1, bb) + 1) / 256);
+                        const norm = Math.hypot(odr, odg, odb) || 1;
+                        setCustomStains((prev) =>
+                          prev.map((s, i) =>
+                            i === idx
+                              ? {
+                                  ...s,
+                                  r: Number((odr / norm).toFixed(3)),
+                                  g: Number((odg / norm).toFixed(3)),
+                                  b: Number((odb / norm).toFixed(3)),
+                                }
+                              : s
+                          )
+                        );
+                      }}
+                      className="w-7 h-7 rounded border border-white/15 bg-transparent cursor-pointer"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    {(["r", "g", "b"] as const).map((ch) => (
+                      <label key={ch} className="flex items-center gap-1 text-[#8998AE]">
+                        <span className="uppercase font-mono">{ch}</span>
+                        <input
+                          type="number"
+                          step={0.01}
+                          value={stain[ch]}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value) || 0;
+                            setCustomStains((prev) =>
+                              prev.map((s, i) => (i === idx ? { ...s, [ch]: val } : s))
+                            );
+                          }}
+                          className="glass-input w-full text-xs py-1 font-mono"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button onClick={() => setShowCustomStainDialog(false)} className="btn-accent px-3 py-1.5 rounded-lg text-xs font-bold">
+                Apply Vectors
               </button>
             </div>
           </div>

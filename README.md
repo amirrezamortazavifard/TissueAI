@@ -4,9 +4,9 @@
 
 # TissueAI
 
-**Digital Pathology, Whole Slide Imaging (WSI), Quantitative Morphometry & Multimodal AI Workstation**
+**Offline-First Pathologist Workstation, Whole Slide Imaging (WSI), Quantitative Morphometry & Multimodal AI Platform**
 
-[![Release](https://img.shields.io/badge/release-v1.0.1-32D5E8.svg?style=flat-square)](https://github.com/amirrezamortazavifard/TissueAI/releases)
+[![Release](https://img.shields.io/badge/release-v2.0.0-32D5E8.svg?style=flat-square)](https://github.com/amirrezamortazavifard/TissueAI/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-v2-FFC107.svg?style=flat-square&logo=tauri)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-Native%20Core-DEA584.svg?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-CPU%20%2F%20DirectML-8B5CF6.svg?style=flat-square)](https://onnxruntime.ai/)
@@ -14,8 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6.svg?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
 [![License](https://img.shields.io/badge/Research%20%26%20Educational-Use-blue.svg?style=flat-square)](#research-use--privacy)
 
-[Overview](#overview) • [Key Modules](#key-modules) • [Bundled AI Model](#bundled-ai-model) • [Architecture](#architecture) • [Keyboard Shortcuts](#keyboard-shortcuts) • [Installation & Build](#installation--build)
-
+[Overview](#overview) • [What's New in v2.0.0](#whats-new-in-v200) • [Key Modules](#key-modules) • [ONNX Models](#dynamic--bundled-onnx-models) • [Documentation](#documentation) • [Installation & Build](#installation--build)
 
 <br />
 
@@ -27,73 +26,66 @@
 
 ## Overview
 
-**TissueAI** is an offline-first desktop workstation engineered in **Rust**, **Tauri 2**, and **React 19** for pathologists, histology researchers, and biomedical laboratories. It unifies pyramidal Whole Slide Imaging (WSI), ONNX neural detection, stain deconvolution, quantitative morphometry, on-device model training (`Burn ML`), interactive 3D cellular visualization, and an integrated local/cloud AI Pathology Copilot (`llama.cpp` + MCP) inside a single reproducible workspace.
+**TissueAI v2.0.0** is an offline-first desktop workstation engineered in **Rust**, **Tauri 2**, and **React 19** for pathologists, histology researchers, and biomedical laboratories. It unifies case-centric pathology workflows, pyramidal Whole Slide Imaging (WSI), dynamic ONNX neural detection, stain deconvolution, quantitative morphometry, on-device `Burn ML` training, interactive 3D cellular visualization, and an integrated local/cloud Pathology Copilot (`llama.cpp` + MCP) inside a single persistent workspace.
 
-Sensitive patient slides, ROI annotations, and API credentials stay strictly local — ONNX models run locally (CPU or GPU/DirectML), while cloud API keys are stored encrypted inside your **OS Keyring**.
+Sensitive patient slides, case records, ROI annotations, and API credentials stay strictly local — ONNX models run locally (CPU or GPU/DirectML), while cloud API keys are stored encrypted inside your **OS Keyring**.
+
+---
+
+## What's New in v2.0.0
+
+- **Pathologist Worklist (`/worklist`)**: Organize cases across 8 operational views (`All`, `My / Recent`, `Received / Unassigned`, `In Review`, `Awaiting Tests / Stains`, `Draft Reports`, `Ready for Sign-out`, `Signed Out / Archived`), search, filter, sort, create synthetic demo cases, and archive non-destructively.
+- **Case Workspace (`/cases/:caseId`)**: Manage the full `PatientReference → Encounter → Case → Specimen → Part → Block → Slide → ImageAsset` hierarchy (zero-copy file references), track observations and ancillary studies, and launch any slide directly into existing analysis tools via the **Case Context Bridge**.
+- **Specialist & Biomarker Workflows**:
+  - **IHC & Biomarkers**: Marker-specific, versioned scoring rules (`ER`, `PR`, `HER2`, `Ki-67`, `PD-L1`) separating pixel-level DAB+ quantification from cell counts and pathologist interpretation.
+  - **Molecular & Clinical Lab**: Structured tracking for NGS/PCR/FISH variants (`HGVS`, `VAF%`) and distinct clinical lab streams (`CBC`, `Flow Cytometry`, `Cytogenetics`, `Chemistry`).
+  - **Cytopathology**: Specimen-specific reporting systems (`Bethesda Thyroid 2023`, `Bethesda Cervical`, `Paris Urine`, `Serous Fluid`).
+  - **Structured Synoptic Reports & Human Sign-Out**: Versioned report drafts with synoptic templates, Markdown/HTML/HL7 FHIR Bundle exports, and mandatory human confirmation before sign-out.
+  - **AI Output QC & Consultations**: Accept/Reject AI runs with audit provenance and record Second Opinion / Peer Review / Tumor Board consultations.
+- **Pathology Knowledge Library (`/knowledge`)**: Official reference registry (WHO/IARC, CAP, ICCR, DICOM WSI, HL7 FHIR, IHE AP, OpenSlide, OME) plus local offline document indexing & search.
+- **Dynamic ONNX Model Installer & Release Downloader (`/ai-apps`, `/llm?tab=pathology`)**: Install `.onnx` models directly from disk or scan and stream-download official assets from GitHub Releases (`onnx-models-v1`) with live progress and auto-installation.
+- **Keep-Alive Persistent Tabs**: Switch freely between any modules (e.g., start a Multi-Slide batch run and work in Detection or Case Workspace) without losing UI state or interrupting background listeners.
 
 ---
 
 ## Key Modules
 
-### 🔬 1. Cell Object Detection & Multi-Slide Batch Processing
-- **Bundled Neural Model Ready Out-of-the-Box**: Ships with `brain_cerebellum_purkinje_v1.onnx` pre-packaged inside the desktop installer and automatically seeded into your models workspace on first launch.
-- **ONNX Runtime Acceleration**: Supports Universal CPU and GPU/DirectML execution providers with configurable Confidence & NMS IoU thresholds, tiled inference for large fields, and direct sync to the central ROI Manager.
-- **Multi-Slide Cohort Batch (`/multi-slide`)**: Queue whole directories of histology slides, monitor live ETA/progress per slide, compare cohort metrics in the Batch Dashboard, and export CSV/JSON reports.
-
-### 🤖 2. Agent Workspace & Multimodal AI Chat (`/agent-workspace`)
-- **Split-View WSI + AI Copilot**: Pan and zoom WSI slides alongside persistent multi-session AI conversations (switchable between Split, Full Chat, and Full Slide layouts).
-- **Direct ROI Cropping to AI**: Spotlight individual cellular detections or send ROI crops straight into the prompt for AI-assisted morphological analysis.
-- **Local & Cloud Flexibility**: Run quantized GGUF models locally via `llama.cpp` or connect 21+ cloud providers (OpenAI, Google Gemini, Anthropic, Groq, Mistral, xAI, OpenRouter, Azure OpenAI, custom OpenAI-compatible endpoints) with live connection testing.
-- **Model & MCP Manager (`/llm`)**: Unified hub for Cloud Providers, Local GGUF Hub (HuggingFace search & download), Pathology ONNX Inspector, MCP Servers (stdio/HTTP + JSON import), and LAN/Usage Monitoring (`/llm/monitoring`).
-
-### 🧬 3. Tissue Segmentation & Stain Color Analysis
-- **Segmentation (`/segmentation`)**: Automatic Otsu thresholding, manual HSV/intensity slicing, Smart Seeds foreground/background growing, manual polygon drawing, morphological Open/Close/Erode/Dilate, and calibrated `µm/px` object measurements.
-- **Color & Stain Deconvolution (`/color-analysis`)**: Ruifrok-Johnston matrix separation (`H&E`, `Masson's Trichrome`, `PAS`, `Giemsa`), K-Means color clustering, elliptical Region ROI analysis, centroid heatmaps, and mean-value artifact inpainting.
-
-### 🖌️ 4. Medical Image Editor (`/editor`)
-- **27 Interactive Canvas & Pathology Tools**: Multi-layer compositing with blend modes, brushes, lasso/magic wand, clone stamp, filters (`Gaussian`, `Unsharp`, `Sobel`, `Median`), calibrated distance measurement (`µm`/`mm`), manual Cell Counter, Annotation Pins, Stain OD region analysis, and Scale Bar burning.
-
-### 📐 5. Spatial Analysis, Registration & Morphometry
-- **Spatial Analysis (`/spatial-analysis`)**: Channel colocalization (`Pearson PCC`, `Manders M1/M2`, `Costes threshold`, Cytofluorogram), stromal fiber directionality (`Rose Plot` & anisotropy), and affine multi-image registration with checkerboard/difference inspection.
-- **Morphometry & Reports (`/morphometry`)**: Medial-axis branch skeletonization (length, junctions, tortuosity), Watershed nuclear morphometry (area `µm²`, circularity, cell density/mm²), and audit-trailed Markdown / HTML / OME-XML / CSV report generation.
-
-### 🧪 6. Trainable Classifier Studio (`/trainable`)
-- **Native Rust Training**: Interactive LabelMe polygon/box annotation studio paired with on-device **Burn ML 0.21** training (`YOLOX` / `SSD`), live loss curves, and instant validation inference.
-
-### 🧊 7. 3D Cellular Viewer & Anatomy Atelier (`/three` & `/anatomy`)
-- **3D Cellular Workbench**: WebGL2 procedural organelles & cells (Erythrocyte, Neuron, Hepatocyte, Myocyte, etc.) + custom `OBJ`/`STL`/`glTF` import, Transform Gizmo (`Move`/`Rotate`/`Scale`), X/Y/Z Cross-Section clipping plane, 3D `µm` Distance Ruler, and 3D annotation pins.
-- **Anatomy Atelier**: Interactive 3D human organs library with bookmarks, microscopic tissue cards, dynamic per-organ histology quizzes, and persistent study notes.
-
-### ⚙️ 8. Unified Settings, System Diagnostics & Bilingual Help
-- **Global Command Palette (`Ctrl+P`)**: Instant navigation across all modules, Model Manager tabs, and recent projects.
-- **Unified Settings & Diagnostics (`/settings`)**: Live theme, accent color, font scale, default slide calibration (`µm/px`), dynamic WSI pyramidal tile cache budget & hit-rate telemetry (`Clear Cache`), background case auto-save interval, JSON config import/export, and subsystem health checks.
+1. **Pathologist Workstation (`/worklist`, `/cases/:caseId`, `/knowledge`, `/ai-apps`)**: Case-centric workflow, specimens, reporting, IHC, molecular/lab, cytology, QC, and FHIR interoperability.
+2. **Cell Object Detection & Multi-Slide Batch (`/detection`, `/multi-slide`)**: Bundled & downloadable ONNX models, Exemplar Cell Finder, tiled WSI inference, ROI sync, and cohort batch processing with CSV/JSON/HTML exports.
+3. **Agent Workspace & Pathology Copilot (`/agent-workspace`)**: Split/Full-Chat/Full-Slide WSI viewer + multimodal AI chat with grounded Case Context insertion, ROI crop-to-prompt, local GGUF (`llama.cpp`), 21+ cloud providers, and MCP servers (`/llm`, `/llm/monitoring`).
+4. **Tissue Segmentation & Stain/Color Analysis (`/segmentation`, `/color-analysis`)**: Otsu/Triangle/HSV thresholding, Smart Seeds, manual polygons, morphology, Ruifrok-Johnston stain deconvolution (`H&E`, `Masson's Trichrome`, `PAS`, `Giemsa`), K-Means clustering, heatmaps, and artifact inpainting.
+5. **Medical Image Editor (`/editor`)**: 27 interactive canvas tools, layers, blend modes, filters, calibrated measurement (`µm`/`mm`), Cell Counter, annotation pins, stain OD, and scale bars.
+6. **Spatial Analysis, Registration & Morphometry (`/spatial-analysis`, `/morphometry`)**: Colocalization (`Pearson PCC`, `Manders M1/M2`), fiber directionality (`Rose Plot`), affine registration, Zhang-Suen skeletonization, watershed nuclear morphometry, and OME-XML / CSV / HTML reports.
+7. **Trainable Classifier Studio (`/trainable`)**: LabelMe annotation studio paired with on-device **Burn ML** (`YOLOX` / `SSD`) training and validation inference.
+8. **3D Cellular Viewer & Anatomy Atelier (`/three`, `/anatomy`)**: WebGL2 cellular models, `OBJ`/`STL`/`glTF` import, transform gizmo, cross-section clipping, 3D `µm` ruler, and interactive 3D organ atlas with histology quizzes.
+9. **Settings, Diagnostics & Global Palette (`/settings`, `Ctrl+P`, `Ctrl+K`, `Ctrl+S`)**: Live themes, calibration, WSI tile cache telemetry, auto-save, and subsystem diagnostics.
 
 ---
 
-## Bundled & Standalone ONNX Models
+## Dynamic & Bundled ONNX Models
 
-Starting with **v1.0.1**, the desktop installers (**Windows** `.exe`/`.msi`, **macOS Apple Silicon** `.dmg`, and **Linux** `.AppImage`/`.deb`/`.rpm`) include the pre-trained cerebellum histology detector inside `models/detect/`.
+TissueAI v2.0.0 includes `brain_cerebellum_purkinje_v1.onnx` pre-packaged inside the installer and automatically seeded into `<AppData>/TissueAI/models/detect/` on startup.
 
-You can also download standalone ONNX model weights directly from the dedicated **[ONNX Vision Models Release (`onnx-models-v1`)](https://github.com/amirrezamortazavifard/TissueAI/releases/tag/onnx-models-v1)**:
+You can also **scan and auto-install** additional models directly inside TissueAI from the **[ONNX Vision Models Release (`onnx-models-v1`)](https://github.com/amirrezamortazavifard/TissueAI/releases/tag/onnx-models-v1)** or install any local `.onnx` file from your computer.
 
 | Model Filename | Size | SHA-256 | Default Destination |
 | :--- | :---: | :--- | :--- |
 | `brain_cerebellum_purkinje_v1.onnx` | ~96.76 MiB (`101,457,998` bytes) | `7643766B7ED66548957BDA90916A8989E106B18191AB6945DA9C0E89ABB07D55` | `<AppData>/TissueAI/models/detect/` |
 
-On first startup, TissueAI automatically detects and seeds bundled `.onnx` weights into your writable application data `models/detect/` folder (Windows: `%APPDATA%\TissueAI\models\detect\`, macOS: `~/Library/Application Support/TissueAI/models/detect/`, Linux: `~/.local/share/TissueAI/models/detect/`) so **Cell Detection**, **Multi-Slide Batch**, and **Pathology ONNX Inspector** work immediately after installation.
-
 ---
 
 ## Architecture
 
-```
+```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │                   Frontend (React 19 + TypeScript)                   │
-│   Tailwind CSS • Zustand • Radix UI • Three.js / R3F • Vercel AI SDK │
+│   Keep-Alive Workspace • Tailwind • Zustand • Radix • Three.js/R3F   │
 └─────────────────────────────────┬────────────────────────────────────┘
                                   │ Tauri 2 Typed IPC Commands & Events
 ┌─────────────────────────────────▼────────────────────────────────────┐
 │                       Native Backend (Rust)                          │
+│  ├── Pathology Case Store, IHC Rules, Synoptic Reports & FHIR Export │
+│  ├── Dynamic ONNX Release Downloader & Local Model Installer         │
 │  ├── WSI Pyramidal Engine & LRU Cache    ├── ONNX Runtime (CPU/DML)  │
 │  ├── Burn ML 0.21 Trainer (YOLOX/SSD)    ├── Ruifrok Stain & Color   │
 │  ├── Spatial Colocalization & Registration├── Skeleton & Watershed   │
@@ -104,24 +96,21 @@ On first startup, TissueAI automatically detects and seeds bundled `.onnx` weigh
 
 ---
 
-## Keyboard Shortcuts
+## Documentation
 
-| Context | Shortcut | Action |
-| :--- | :--- | :--- |
-| Global | `Ctrl + P` | Open Command Palette |
-| Global | `Ctrl + K` | Quick Palette (or Chat History Search in Agent Workspace) |
-| Global | `Ctrl + S` | Save Active Case / Editor Document |
-| Image Editor | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |
-| Image Editor | `Ctrl + Shift + N` / `J` / `E` | New / Duplicate / Merge Layer |
-| 3D Viewer | `W A S D` / `Q E` / `1–6` / `F` | Move Object / Vertical / Camera Views / Frame Selection |
+Complete user documentation is available in the `docs/` directory:
+
+- [Getting Started & Keyboard Shortcuts](docs/GETTING_STARTED.md)
+- [Pathologist Workstation Guide (Cases, IHC, Molecular, Cytology, Reports, Knowledge)](docs/PATHOLOGIST_WORKSTATION_GUIDE.md)
+- [Image Analysis, WSI, Editor & 3D Tools Guide](docs/IMAGE_ANALYSIS_AND_TOOLS_GUIDE.md)
+- [AI Models, Dynamic ONNX Downloader & Pathology Copilot Guide](docs/AI_MODELS_AND_COPILOT_GUIDE.md)
 
 ---
 
 ## Installation & Build
 
-### End Users (Windows Setup)
-1. Download `TissueAI_1.0.1_x64-setup.exe` (or `.msi`) from the [Releases](https://github.com/amirrezamortazavifard/TissueAI/releases) page.
-2. Run the installer — the bundled `.onnx` vision model is packaged directly inside the setup and automatically ready on launch.
+### End Users
+Download the latest `v2.0.0` installer for **Windows** (`.exe`/`.msi`), **macOS Apple Silicon** (`.dmg`), or **Linux** (`.AppImage`/`.deb`) from the [Releases](https://github.com/amirrezamortazavifard/TissueAI/releases) page.
 
 ### Developers (Build from Source)
 Prerequisites: **Rust 1.78+**, **Node.js 20+**, **pnpm 9+**, **Git LFS** (for `.onnx` weights), and platform native build tools (VS 2022 C++ Build Tools on Windows).
@@ -139,18 +128,9 @@ pnpm tauri build    # Production installer (.exe / .msi / .dmg / .AppImage)
 
 ---
 
-## Documentation
-
-- [Implementation Report](docs/IMPLEMENTATION_REPORT.md)
-- [Competitive Feature Matrix](docs/COMPETITIVE_FEATURE_STATUS.md)
-- [Architecture Status](docs/ARCHITECTURE_STATUS.md)
-- [Remaining Work & Roadmap](docs/REMAINING_WORK.md)
-
----
-
 ## Research Use & Privacy
 
-TissueAI is built strictly for **offline-first academic research, education, and computational histology prototyping**. All AI detections and LLM outputs should be independently verified by a qualified pathologist prior to any clinical decision.
+TissueAI is built strictly for **offline-first academic research, education, and computational histology prototyping**. All AI detections, IHC rules, and LLM outputs are **Research Use Only (RUO)** and must be independently verified by a qualified pathologist prior to any clinical decision.
 
 ---
 

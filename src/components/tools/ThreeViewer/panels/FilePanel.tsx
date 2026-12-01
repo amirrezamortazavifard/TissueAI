@@ -5,9 +5,12 @@ import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { Save, Upload, Trash2, Download, Camera, FileBox, AlertCircle } from "lucide-react";
 import { useSceneStore, SceneObject, BiologicalModelType } from "@/stores/sceneStore";
+import { useAppSettings } from "@/hooks/useAppSettings";
+import { defaultExportPath } from "@/lib/exportPath";
 import { createBiologicalModel } from "../BiologicalModels";
 
 export default function FilePanel() {
+  const reportsDir = useAppSettings((s) => s.settings.reports_dir);
   const objects = useSceneStore((s) => s.objects);
   const loadScene = useSceneStore((s) => s.loadScene);
   const clearScene = useSceneStore((s) => s.clearScene);
@@ -25,7 +28,7 @@ export default function FilePanel() {
     try {
       const path = await save({
         filters: [{ name: "TissueAI 3D Scene", extensions: ["tissue3d"] }],
-        defaultPath: "tissue-scene.tissue3d",
+        defaultPath: defaultExportPath(reportsDir, "tissue-scene.tissue3d"),
       });
       if (!path) return;
 

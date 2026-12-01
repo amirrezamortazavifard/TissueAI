@@ -1,6 +1,66 @@
-export type ToolMode = "select" | "roi" | "eyedropper" | "eraser";
+export type ToolMode = "select" | "roi" | "polygon" | "eyedropper" | "eraser" | "stain_pick";
 
-export type ColorReportFormat = "csv" | "json";
+export type ColorSpace = "rgb" | "lab" | "hsv";
+
+export type ColorReportFormat = "csv" | "json" | "html";
+
+export interface ColorRoiItem {
+  id: string;
+  name: string;
+  kind: "ellipse" | "polygon";
+  center_x?: number;
+  center_y?: number;
+  radius_x?: number;
+  radius_y?: number;
+  points?: [number, number][];
+}
+
+export interface IhcThresholds {
+  weak: number;
+  moderate: number;
+  strong: number;
+}
+
+export interface CustomStainVectorsInput {
+  stain1_name: string;
+  stain1_rgb: [number, number, number];
+  stain2_name: string;
+  stain2_rgb: [number, number, number];
+  bg_rgb: [number, number, number];
+}
+
+export interface ColorHistogramData {
+  r: number[];
+  g: number[];
+  b: number[];
+  od: number[];
+  bins: number;
+}
+
+export interface ColorRoiComparisonItem {
+  name: string;
+  area_px: number;
+  area_um2: number | null;
+  tissue_coverage_pct: number;
+  dominant_hex: string;
+  dominant_pct: number;
+  positive_area_pct: number | null;
+  h_score: number | null;
+  allred_total: number | null;
+}
+
+export interface ColorAnalysisProfile {
+  id: string;
+  name: string;
+  colorSpace: ColorSpace;
+  clusterCount: number;
+  excludeBackground: boolean;
+  colorThreshold: number;
+  stainType: string;
+  ihcThresholds: IhcThresholds;
+  heatmapRadius: number;
+  heatmapOpacity: number;
+}
 
 export interface DominantColor {
   r: number;
@@ -56,6 +116,10 @@ export interface ColorDeconvChannelSummary {
   moderate_pct: number;
   strong_pct: number;
   h_score: number;
+  allred_proportion?: number;
+  allred_intensity?: number;
+  allred_total?: number;
+  ihc_overlay_url?: string | null;
 }
 
 export interface ColorObjectSummary {

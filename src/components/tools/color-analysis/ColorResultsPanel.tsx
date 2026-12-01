@@ -1,9 +1,10 @@
-import { Download, ImageDown, Layers, ZoomIn } from "lucide-react";
+import { Download, FileCode2, ImageDown, Layers, ZoomIn } from "lucide-react";
 import {
   ColorDeconvChannelSummary,
   ColorObjectCountResponse,
   ColorObjectSummary,
   ColorReportFormat,
+  ColorRoiComparisonItem,
 } from "./types";
 
 interface ColorResultsPanelProps {
@@ -12,6 +13,7 @@ interface ColorResultsPanelProps {
   objectResult: ColorObjectCountResponse | null;
   selectedObjectId: number | null;
   quantResults: { pixel_count: number; percentage: number } | null;
+  roiComparisons: ColorRoiComparisonItem[];
   reportFormat: ColorReportFormat;
   isExporting: boolean;
   isSendingRois: boolean;
@@ -21,6 +23,7 @@ interface ColorResultsPanelProps {
   onZoomToObject: (obj: ColorObjectSummary) => void;
   onChangeReportFormat: (fmt: ColorReportFormat) => void;
   onExportReport: () => void;
+  onExportHtmlReport: () => void;
   onExportPng: () => void;
   onSendToRois: () => void;
 }
@@ -31,6 +34,7 @@ export default function ColorResultsPanel({
   objectResult,
   selectedObjectId,
   quantResults,
+  roiComparisons,
   reportFormat,
   isExporting,
   isSendingRois,
@@ -40,15 +44,25 @@ export default function ColorResultsPanel({
   onZoomToObject,
   onChangeReportFormat,
   onExportReport,
+  onExportHtmlReport,
   onExportPng,
   onSendToRois,
 }: ColorResultsPanelProps) {
   const hasContent =
-    deconvChannels.length > 0 || objectResult !== null || quantResults !== null || hasColors;
+    deconvChannels.length > 0 ||
+    objectResult !== null ||
+    quantResults !== null ||
+    roiComparisons.length > 0 ||
+    hasColors;
   if (!hasContent) return null;
 
+  const targetChannel =
+    activeChannel >= 0 && deconvChannels[activeChannel]
+      ? deconvChannels[activeChannel]
+      : deconvChannels[deconvChannels.length - 1];
+
   return (
-    <div className="w-[295px] shrink-0 glass-panel p-3 flex flex-col gap-3 overflow-hidden animate-scale-in">
+    <div className="w-[305px] shrink-0 glass-panel p-3 flex flex-col gap-2.5 overflow-hidden animate-scale-in">
       <div className="flex items-center justify-between">
         <h2
           style={{ color: "var(--text-1)" }}
@@ -57,6 +71,30 @@ export default function ColorResultsPanel({
           Quantitative Results
         </h2>
       </div>
+
+      {/* Compact KPI Summary Strip */}
+      {(targetChannel || objectResult) && (
+        <div className="grid grid-cols-3 gap-1.5">
+          <div className="p-1.5 rounded-lg" style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}>
+            <span className="text-[8px] uppercase block" style={{ color: "var(--text-4)" }}>H-Score</span>
+            <span className="text-[11px] font-bold text-[#F5B942] tabular-nums">
+              {targetChannel ? targetChannel.h_score.toFixed(1) : "—"}
+            </span>
+          </div>
+          <div className="p-1.5 rounded-lg" style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}>
+            <span className="text-[8px] uppercase block" style={{ color: "var(--text-4)" }}>Allred</span>
+            <span className="text-[11px] font-bold text-[#32D5E8] tabular-nums">
+              {targetChannel?.allred_total !== undefined ? `${targetChannel.allred_total}/8` : "—"}
+            </span>
+          </div>
+          <div className="p-1.5 rounded-lg" style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}>
+            <span className="text-[8px] uppercase block" style={{ color: "var(--text-4)" }}>Objects</span>
+            <span className="text-[11px] font-bold text-[#20C997] tabular-nums">
+              {objectResult ? objectResult.objects.length : "—"}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Isolation / Cluster Quantitative */}
       {quantResults && (
@@ -130,8 +168,12 @@ export default function ColorResultsPanel({
                   </div>
                   <div className="flex items-center justify-between text-[9px] tabular-nums" style={{ color: "var(--text-3)" }}>
                     <span>Pos: {ch.positive_area_pct.toFixed(1)}%</span>
-                    <span>Mean OD: {ch.mean_od.toFixed(3)}</span>
-                    <span>Max: {ch.max_od.toFixed(2)}</span>
+                    <span>OD: {ch.mean_od.toFixed(2)}</span>
+                    {ch.allred_total !== undefined && (
+                      <span className="text-[#32D5E8]">
+                        Allred {ch.allred_proportion}+{ch.allred_intensity}={ch.allred_total}/8
+                      </span>
+                    )}
                   </div>
                   <div className="h-1.5 rounded-full overflow-hidden flex mt-1.5 bg-black/30">
                     <div
@@ -150,6 +192,40 @@ export default function ColorResultsPanel({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Multi-ROI Comparison Table */}
+      {roiComparisons.length > 0 && (
+        <div className="space-y-1">
+          <span style={{ color: "var(--text-4)" }} className="text-[9.5px] font-bold tracking-widest uppercase">
+            ROI Comparison ({roiComparisons.length})
+          </span>
+          <div className="max-h-28 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--border-1)", background: "var(--bg-2)" }}>
+            <table className="w-full text-[9.5px] tabular-nums">
+              <thead>
+                <tr className="text-left border-b" style={{ borderColor: "var(--border-1)", color: "var(--text-4)" }}>
+                  <th className="py-1 px-1.5">ROI</th>
+                  <th className="py-1 px-1">Cov%</th>
+                  <th className="py-1 px-1">H</th>
+                  <th className="py-1 px-1">Allred</th>
+                </tr>
+              </thead>
+              <tbody>
+                {roiComparisons.map((r) => (
+                  <tr key={r.name} className="border-b last:border-0" style={{ borderColor: "var(--border-2)" }}>
+                    <td className="py-1 px-1.5 font-semibold flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-sm shrink-0" style={{ background: r.dominant_hex }} />
+                      <span className="truncate max-w-[80px]">{r.name}</span>
+                    </td>
+                    <td className="py-1 px-1">{r.tissue_coverage_pct.toFixed(0)}%</td>
+                    <td className="py-1 px-1 text-[#F5B942]">{r.h_score !== null ? r.h_score.toFixed(0) : "—"}</td>
+                    <td className="py-1 px-1 text-[#32D5E8]">{r.allred_total !== null ? `${r.allred_total}/8` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
@@ -230,6 +306,7 @@ export default function ColorResultsPanel({
           >
             <option value="csv">CSV</option>
             <option value="json">JSON</option>
+            <option value="html">HTML</option>
           </select>
           <button
             onClick={onExportReport}
@@ -239,6 +316,15 @@ export default function ColorResultsPanel({
             <Download size={12} /> Export Report
           </button>
         </div>
+
+        <button
+          onClick={onExportHtmlReport}
+          disabled={isExporting}
+          className="btn-glass w-full flex items-center justify-center gap-1.5 text-[10px] font-semibold py-1.5"
+          title="Generate self-contained interactive HTML report with Pan/Zoom, Split Compare, Deconvolution Channels, Pixel Sampler, Charts & Searchable Table"
+        >
+          <FileCode2 size={12} /> Interactive HTML Report
+        </button>
 
         <div className="flex gap-1.5">
           <button

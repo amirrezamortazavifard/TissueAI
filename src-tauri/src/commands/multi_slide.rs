@@ -122,6 +122,7 @@ pub fn scan_batch_folder(directory: String) -> Result<Vec<String>, String> {
 pub async fn run_batch_detection(
     app_handle: tauri::AppHandle,
     state: State<'_, MultiSlideState>,
+    job_state: State<'_, crate::commands::jobs::JobManagerState>,
     image_paths: Vec<String>,
     model_path: String,
     confidence_threshold: f32,
@@ -137,13 +138,20 @@ pub async fn run_batch_detection(
 
     state.cancel_flag.store(false, Ordering::Relaxed);
     let cancel_flag = state.cancel_flag.clone();
+    let job_manager = job_state.manager.clone();
+    let (job_id, job_cancel_token) =
+        job_manager.create_job("Batch Slide Detection", image_paths.len() as u32);
+    job_manager.start_job(&job_id);
+    let job_manager_worker = job_manager.clone();
+    let job_id_worker = job_id.clone();
+
     let model_cache = state.cached_model.clone();
     let provider = preferred_provider.unwrap_or_else(|| "cpu".to_string());
     let use_tiled = tiled.unwrap_or(false);
     let eff_tile_size = tile_size.unwrap_or(640);
     let eff_tile_overlap = tile_overlap.unwrap_or(96);
 
-    tokio::task::spawn_blocking(move || {
+    let batch_res: Result<BatchDetectionResult, String> = tokio::task::spawn_blocking(move || {
         // Load or reuse cached ONNX session
         let class_names: Vec<String>;
         {
@@ -177,7 +185,7 @@ pub async fn run_batch_detection(
         let start_batch = Instant::now();
 
         for (idx, path) in image_paths.iter().enumerate() {
-            if cancel_flag.load(Ordering::Relaxed) {
+            if cancel_flag.load(Ordering::Relaxed) || job_cancel_token.load(Ordering::Relaxed) {
                 cancelled = true;
                 break;
             }
@@ -278,6 +286,17 @@ pub async fn run_batch_detection(
                 0
             };
 
+            let file_name_done = PathBuf::from(path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            job_manager_worker.update_progress(
+                &job_id_worker,
+                done as u32,
+                &format!("Processed {}/{}: {}", done, total, file_name_done),
+            );
+
             let _ = app_handle.emit(
                 "batch-slide-progress",
                 BatchSlideProgressPayload {
@@ -304,7 +323,20 @@ pub async fn run_batch_detection(
         })
     })
     .await
-    .map_err(|e| format!("Batch task failed: {}", e))?
+    .map_err(|e| format!("Batch task failed: {}", e))?;
+
+    match &batch_res {
+        Ok(res) if !res.cancelled => job_manager.finish_job(
+            &job_id,
+            Some(serde_json::json!({ "slides": res.total_images, "detections": res.total_detections })),
+        ),
+        Ok(_) => {
+            let _ = job_manager.cancel_job(&job_id);
+        }
+        Err(e) => job_manager.fail_job(&job_id, e),
+    }
+
+    batch_res
 }
 
 #[tauri::command]

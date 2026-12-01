@@ -15,17 +15,24 @@ import {
   Grid,
   Sparkles,
   Image as ImageIcon,
+  SquareDashedMousePointer,
+  Trash2,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
+import { useCaseContextStore } from "../../stores/case-context-store";
+import { defaultExportPath } from "../../lib/exportPath";
 import DetectionViewport, { DetectionViewportHandle } from "./detection/DetectionViewport";
 import DetectionResultsPanel from "./detection/DetectionResultsPanel";
+import { buildDetectionHtmlReport } from "./detection/detectionHtmlReport";
 import {
   AdvancedDetectionResult,
   BoundingBox,
+  DetectionEngineMode,
   DetectionExportFormat,
   DetectionImageInfo,
   DetectionInfo,
+  ExemplarBoxInput,
   ModelMetadataInfo,
   RefilterResult,
   getClassColor,
@@ -65,12 +72,21 @@ export default function Detection() {
   const [isLoadingImage, setIsLoadingImage] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // Model & Settings state
+  // Model & Engine state
+  const [engineMode, setEngineMode] = useState<DetectionEngineMode>("onnx");
   const [modelsDir, setModelsDir] = useState<string>(settings.default_models_dir || "");
   const [models, setModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [modelMeta, setModelMeta] = useState<ModelMetadataInfo | null>(null);
   const [isInspectingModel, setIsInspectingModel] = useState(false);
+
+  // Exemplar (Default) Cell/Object Finder state
+  const [exemplarBoxes, setExemplarBoxes] = useState<ExemplarBoxInput[]>([]);
+  const [exemplarDrawMode, setExemplarDrawMode] = useState(true);
+  const [exemplarNegativeMode, setExemplarNegativeMode] = useState(false);
+  const [exemplarLabel, setExemplarLabel] = useState("Exemplar Cell");
+  const [rotationInvariant, setRotationInvariant] = useState(true);
+  const [scaleInvariant, setScaleInvariant] = useState(true);
 
   // Inference & Tiling options
   const [confidenceThreshold, setConfidenceThreshold] = useState(
@@ -189,7 +205,12 @@ export default function Detection() {
           imagePath: path,
           maxPreviewDim: 4096,
         });
-        setImageInfo(info);
+        const fallbackUm = settings.default_um_per_px || 0;
+        const normalizedInfo: DetectionImageInfo =
+          (!info.is_calibrated || info.mpp_x <= 0) && fallbackUm > 0
+            ? { ...info, mpp_x: fallbackUm, mpp_y: fallbackUm, is_calibrated: true }
+            : info;
+        setImageInfo(normalizedInfo);
         setDetections([]);
         setRawCandidateCount(0);
         setHasRunAnalysis(false);
@@ -213,16 +234,24 @@ export default function Detection() {
         setIsLoadingImage(false);
       }
     },
-    [notif, tiledEnabled]
+    [notif, tiledEnabled, settings.default_um_per_px]
   );
 
-  // Auto-load slide when navigated from Home quick-slide launcher
+  // Auto-load slide when navigated from Home quick-slide launcher or Case Workspace
+  const activeCaseContext = useCaseContextStore((s) => s.activeContext);
+  const lastLoadedCaseImageRef = useRef<string | null>(null);
   useEffect(() => {
     const state = location.state as { slidePath?: string } | null;
     if (state?.slidePath) {
       loadImageByPath(state.slidePath);
+    } else if (
+      activeCaseContext?.imagePath &&
+      lastLoadedCaseImageRef.current !== activeCaseContext.imagePath
+    ) {
+      lastLoadedCaseImageRef.current = activeCaseContext.imagePath;
+      loadImageByPath(activeCaseContext.imagePath);
     }
-  }, [location.state, loadImageByPath]);
+  }, [location.state, activeCaseContext?.imagePath, loadImageByPath]);
 
   // Tauri native drag-and-drop file handler
   useEffect(() => {
@@ -293,8 +322,16 @@ export default function Detection() {
   };
 
   const handleStartDetection = async () => {
-    if (!imageInfo || !selectedModel) {
-      setError("Please select an image and a model first");
+    if (!imageInfo) {
+      setError("Please select an image first");
+      return;
+    }
+    if (engineMode === "onnx" && !selectedModel) {
+      setError("Please select an ONNX model or switch to Default Exemplar mode");
+      return;
+    }
+    if (engineMode === "exemplar" && !exemplarBoxes.some((b) => !b.negative)) {
+      setError("Draw at least one positive (+) example bounding box around a target cell");
       return;
     }
 
@@ -307,19 +344,39 @@ export default function Detection() {
     setFocusTarget(null);
 
     try {
-      const result = await invoke<AdvancedDetectionResult>("run_detection_advanced", {
-        params: {
-          imagePath: imageInfo.file_path,
-          modelsDir,
-          modelName: selectedModel,
-          confidenceThreshold: confidenceThreshold / 100,
-          nmsThreshold: nmsThreshold / 100,
-          executionProvider: settings.execution_provider || "cpu",
-          tiledEnabled,
-          tileSize,
-          tileOverlap,
-        },
-      });
+      const result =
+        engineMode === "exemplar"
+          ? await invoke<AdvancedDetectionResult>("run_exemplar_detection", {
+              params: {
+                imagePath: imageInfo.file_path,
+                exemplars: exemplarBoxes.map((b) => ({
+                  x1: b.x1,
+                  y1: b.y1,
+                  x2: b.x2,
+                  y2: b.y2,
+                  negative: b.negative,
+                  label: b.label ?? exemplarLabel,
+                })),
+                confidenceThreshold: confidenceThreshold / 100,
+                nmsThreshold: nmsThreshold / 100,
+                rotationInvariant,
+                scaleInvariant,
+                className: exemplarLabel,
+              },
+            })
+          : await invoke<AdvancedDetectionResult>("run_detection_advanced", {
+              params: {
+                imagePath: imageInfo.file_path,
+                modelsDir,
+                modelName: selectedModel,
+                confidenceThreshold: confidenceThreshold / 100,
+                nmsThreshold: nmsThreshold / 100,
+                executionProvider: settings.execution_provider || "cpu",
+                tiledEnabled,
+                tileSize,
+                tileOverlap,
+              },
+            });
 
       const infoList = toDetectionInfoList(result.detections);
       setDetections(infoList);
@@ -339,6 +396,19 @@ export default function Detection() {
           result.tiled ? `, ${result.tiles_processed} tiles` : ""
         })`
       );
+
+      if (activeCaseContext?.caseId) {
+        invoke("case_record_ai_run", {
+          caseId: activeCaseContext.caseId,
+          modelId: engineMode === "exemplar" ? "exemplar-cell-finder" : selectedModel || "onnx-detector",
+          modelVersion: "local",
+          taskType: "detection",
+          slideId: activeCaseContext.slideId || null,
+          status: "completed",
+          summary: `Detected ${infoList.length} candidate object(s) via ${result.execution_provider}`,
+          intendedUseNote: "Research Use Only (RUO) — requires pathologist verification.",
+        }).catch(() => {});
+      }
     } catch (e) {
       setError(`Detection failed: ${e}`);
       notif.error(`Detection failed: ${e}`);
@@ -463,9 +533,58 @@ export default function Detection() {
     });
   };
 
+  const saveHtmlReport = useCallback(async () => {
+    if (!imageInfo || visibleDetections.length === 0) return;
+    const baseName =
+      imageInfo.file_path.split("\\").pop()?.split("/").pop()?.replace(/\.[^/.]+$/, "") ||
+      "detections";
+    try {
+      const targetPath = await save({
+        defaultPath: defaultExportPath(settings.reports_dir, `${baseName}_report.html`),
+        filters: [{ name: "Interactive HTML Report", extensions: ["html", "htm"] }],
+      });
+      if (!targetPath) return;
+
+      setIsExporting(true);
+      const html = buildDetectionHtmlReport({
+        imageInfo,
+        detections: visibleDetections,
+        rawCandidateCount,
+        confidenceThresholdPct: confidenceThreshold,
+        nmsThresholdPct: nmsThreshold,
+        processingTimeMs: processingTime,
+        modelName: selectedModel,
+        modelMeta,
+        runMeta: lastRunMeta,
+      });
+      await invoke("write_text_file", { path: targetPath, content: html });
+      notif.success(`Interactive HTML report saved (${visibleDetections.length} detections)`);
+    } catch (e) {
+      notif.error(`HTML report export failed: ${e}`);
+    } finally {
+      setIsExporting(false);
+    }
+  }, [
+    imageInfo,
+    visibleDetections,
+    settings.reports_dir,
+    rawCandidateCount,
+    confidenceThreshold,
+    nmsThreshold,
+    processingTime,
+    selectedModel,
+    modelMeta,
+    lastRunMeta,
+    notif,
+  ]);
+
   const handleExportFormats = async () => {
     if (!imageInfo || visibleDetections.length === 0) return;
-    const extMap: Record<DetectionExportFormat, string> = {
+    if (exportFormat === "html") {
+      await saveHtmlReport();
+      return;
+    }
+    const extMap: Record<Exclude<DetectionExportFormat, "html">, string> = {
       csv: "csv",
       json: "json",
       coco: "json",
@@ -479,7 +598,7 @@ export default function Detection() {
 
     try {
       const targetPath = await save({
-        defaultPath: `${baseName}_${exportFormat}.${ext}`,
+        defaultPath: defaultExportPath(settings.reports_dir, `${baseName}_${exportFormat}.${ext}`),
         filters: [{ name: exportFormat.toUpperCase(), extensions: [ext] }],
       });
       if (!targetPath) return;
@@ -512,7 +631,7 @@ export default function Detection() {
 
     try {
       const targetPath = await save({
-        defaultPath: `${baseName}_annotated.png`,
+        defaultPath: defaultExportPath(settings.reports_dir, `${baseName}_annotated.png`),
         filters: [{ name: "PNG Image", extensions: ["png"] }],
       });
       if (!targetPath) return;
@@ -631,76 +750,240 @@ export default function Detection() {
         </div>
 
         {/* Model Selection & Inspection */}
+        {/* Detection Engine Selector */}
         <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <span
-              style={{ color: "var(--text-4)" }}
-              className="text-[10px] font-bold tracking-widest uppercase"
-            >
-              ONNX Model
-            </span>
+          <span
+            style={{ color: "var(--text-4)" }}
+            className="text-[10px] font-bold tracking-widest uppercase block mb-1.5"
+          >
+            Detection Engine
+          </span>
+          <div
+            className="grid grid-cols-2 gap-1 p-1 rounded-xl mb-2.5"
+            style={{ background: "var(--bg-1)", border: "1px solid var(--border-1)" }}
+          >
             <button
-              onClick={() => loadModels()}
-              className="p-1 rounded hover:bg-white/10 transition-colors"
-              style={{ color: "var(--text-3)" }}
-              title="Refresh models folder"
+              onClick={() => setEngineMode("onnx")}
+              className="py-1.5 px-2 rounded-lg text-[10px] font-bold transition-all"
+              style={{
+                background: engineMode === "onnx" ? "rgba(50, 213, 232, 0.16)" : "transparent",
+                color: engineMode === "onnx" ? "#32D5E8" : "var(--text-4)",
+              }}
             >
-              <RefreshCw size={11} />
+              ONNX / AI Model
+            </button>
+            <button
+              onClick={() => setEngineMode("exemplar")}
+              className="py-1.5 px-2 rounded-lg text-[10px] font-bold transition-all"
+              style={{
+                background: engineMode === "exemplar" ? "rgba(32, 201, 151, 0.16)" : "transparent",
+                color: engineMode === "exemplar" ? "#20C997" : "var(--text-4)",
+              }}
+            >
+              Default (Exemplar)
             </button>
           </div>
-          <select
-            value={selectedModel}
-            onChange={(e) => setSelectedModel(e.target.value)}
-            className="glass-input text-[11px] w-full"
-          >
-            <option value="">No Model</option>
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {m.replace(/_/g, " ").replace(/-/g, " ").replace(/\.[^/.]+$/, "")}
-              </option>
-            ))}
-          </select>
 
-          {isInspectingModel && (
-            <p className="text-[9px] mt-1.5" style={{ color: "var(--text-4)" }}>
-              Inspecting model metadata...
-            </p>
-          )}
-          {modelMeta && !isInspectingModel && (
+          {engineMode === "exemplar" ? (
             <div
-              className="mt-2 p-2 rounded-lg text-[9.5px] space-y-1"
+              className="p-2.5 rounded-xl space-y-2.5"
               style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}
             >
-              <div className="flex items-center justify-between" style={{ color: "var(--text-3)" }}>
-                <span>
-                  Input: <strong style={{ color: "var(--text-1)" }}>{modelMeta.input_width}×{modelMeta.input_height}</strong>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-[#20C997] flex items-center gap-1">
+                  <SquareDashedMousePointer size={12} /> Exemplar Box Mode
                 </span>
-                <span>
-                  Classes: <strong style={{ color: "#32D5E8" }}>{modelMeta.class_count}</strong>
-                </span>
-                <span>
-                  {(modelMeta.file_size_bytes / (1024 * 1024)).toFixed(1)} MB
-                </span>
+                <button
+                  onClick={() => setExemplarDrawMode((v) => !v)}
+                  className="text-[9.5px] font-semibold px-2 py-0.5 rounded-md"
+                  style={{
+                    background: exemplarDrawMode ? "rgba(32,201,151,0.18)" : "var(--bg-1)",
+                    color: exemplarDrawMode ? "#20C997" : "var(--text-3)",
+                  }}
+                >
+                  {exemplarDrawMode ? "Draw: ON" : "Pan Mode"}
+                </button>
               </div>
-              <div className="flex flex-wrap gap-1 pt-0.5">
-                {modelMeta.class_names.slice(0, 6).map((cname, idx) => (
-                  <span
-                    key={`${cname}-${idx}`}
-                    className="px-1.5 py-0.5 rounded text-[8.5px] font-medium"
-                    style={{
-                      background: `${getClassColor(idx)}1A`,
-                      color: getClassColor(idx),
-                    }}
-                  >
-                    {cname}
+
+              <p className="text-[9.5px] leading-relaxed" style={{ color: "var(--text-4)" }}>
+                Drag a box around one example cell on the image. Hold <strong className="text-white">Shift+Drag</strong> to mark negative areas to ignore.
+              </p>
+
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  onClick={() => {
+                    setExemplarDrawMode(true);
+                    setExemplarNegativeMode(false);
+                  }}
+                  className="py-1 rounded-lg text-[9.5px] font-bold border"
+                  style={{
+                    borderColor: !exemplarNegativeMode ? "#20C997" : "var(--border-2)",
+                    background: !exemplarNegativeMode ? "rgba(32,201,151,0.14)" : "transparent",
+                    color: !exemplarNegativeMode ? "#20C997" : "var(--text-4)",
+                  }}
+                >
+                  + Example Cell
+                </button>
+                <button
+                  onClick={() => {
+                    setExemplarDrawMode(true);
+                    setExemplarNegativeMode(true);
+                  }}
+                  className="py-1 rounded-lg text-[9.5px] font-bold border"
+                  style={{
+                    borderColor: exemplarNegativeMode ? "#F16B75" : "var(--border-2)",
+                    background: exemplarNegativeMode ? "rgba(241,107,117,0.14)" : "transparent",
+                    color: exemplarNegativeMode ? "#F16B75" : "var(--text-4)",
+                  }}
+                >
+                  - Exclude Box
+                </button>
+              </div>
+
+              <div>
+                <span className="text-[9px] uppercase block mb-1" style={{ color: "var(--text-4)" }}>
+                  Object Label
+                </span>
+                <input
+                  value={exemplarLabel}
+                  onChange={(e) => setExemplarLabel(e.target.value)}
+                  placeholder="Exemplar Cell"
+                  className="glass-input w-full text-[10.5px] py-1 px-2"
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[10px]">
+                <label className="flex items-center gap-1.5 cursor-pointer" style={{ color: "var(--text-3)" }}>
+                  <input
+                    type="checkbox"
+                    checked={rotationInvariant}
+                    onChange={(e) => setRotationInvariant(e.target.checked)}
+                  />
+                  Rotation (0/90/180/270)
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer" style={{ color: "var(--text-3)" }}>
+                  <input
+                    type="checkbox"
+                    checked={scaleInvariant}
+                    onChange={(e) => setScaleInvariant(e.target.checked)}
+                  />
+                  Multi-Scale
+                </label>
+              </div>
+
+              <div className="pt-1 space-y-1" style={{ borderTop: "1px solid var(--border-2)" }}>
+                <div className="flex items-center justify-between text-[9.5px]">
+                  <span style={{ color: "var(--text-4)" }}>
+                    Boxes ({exemplarBoxes.length})
                   </span>
-                ))}
-                {modelMeta.class_names.length > 6 && (
-                  <span className="text-[8.5px]" style={{ color: "var(--text-4)" }}>
-                    +{modelMeta.class_names.length - 6} more
-                  </span>
+                  {exemplarBoxes.length > 0 && (
+                    <button
+                      onClick={() => setExemplarBoxes([])}
+                      className="text-rose-400 hover:underline"
+                    >
+                      Clear All
+                    </button>
+                  )}
+                </div>
+                {exemplarBoxes.length > 0 && (
+                  <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
+                    {exemplarBoxes.map((bx, idx) => (
+                      <div
+                        key={bx.id}
+                        className="flex items-center justify-between text-[9.5px] px-1.5 py-1 rounded bg-black/25"
+                      >
+                        <span style={{ color: bx.negative ? "#F16B75" : "#20C997" }} className="font-semibold">
+                          {bx.negative ? `-Neg #${idx + 1}` : `+Ex #${idx + 1}`} (
+                          {Math.round(Math.abs(bx.x2 - bx.x1))}×{Math.round(Math.abs(bx.y2 - bx.y1))}px)
+                        </span>
+                        <button
+                          onClick={() =>
+                            setExemplarBoxes((prev) => prev.filter((item) => item.id !== bx.id))
+                          }
+                          className="text-rose-400/75 hover:text-rose-400"
+                          title="Remove box"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span
+                  style={{ color: "var(--text-4)" }}
+                  className="text-[10px] font-bold tracking-widest uppercase"
+                >
+                  ONNX Model
+                </span>
+                <button
+                  onClick={() => loadModels()}
+                  className="p-1 rounded hover:bg-white/10 transition-colors"
+                  style={{ color: "var(--text-3)" }}
+                  title="Refresh models folder"
+                >
+                  <RefreshCw size={11} />
+                </button>
+              </div>
+              <select
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                className="glass-input text-[11px] w-full"
+              >
+                <option value="">No Model</option>
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m.replace(/_/g, " ").replace(/-/g, " ").replace(/\.[^/.]+$/, "")}
+                  </option>
+                ))}
+              </select>
+
+              {isInspectingModel && (
+                <p className="text-[9px] mt-1.5" style={{ color: "var(--text-4)" }}>
+                  Inspecting model metadata...
+                </p>
+              )}
+              {modelMeta && !isInspectingModel && (
+                <div
+                  className="mt-2 p-2 rounded-lg text-[9.5px] space-y-1"
+                  style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}
+                >
+                  <div className="flex items-center justify-between" style={{ color: "var(--text-3)" }}>
+                    <span>
+                      Input: <strong style={{ color: "var(--text-1)" }}>{modelMeta.input_width}×{modelMeta.input_height}</strong>
+                    </span>
+                    <span>
+                      Classes: <strong style={{ color: "#32D5E8" }}>{modelMeta.class_count}</strong>
+                    </span>
+                    <span>
+                      {(modelMeta.file_size_bytes / (1024 * 1024)).toFixed(1)} MB
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {modelMeta.class_names.slice(0, 6).map((cname, idx) => (
+                      <span
+                        key={`${cname}-${idx}`}
+                        className="px-1.5 py-0.5 rounded text-[8.5px] font-medium"
+                        style={{
+                          background: `${getClassColor(idx)}1A`,
+                          color: getClassColor(idx),
+                        }}
+                      >
+                        {cname}
+                      </span>
+                    ))}
+                    {modelMeta.class_names.length > 6 && (
+                      <span className="text-[8.5px]" style={{ color: "var(--text-4)" }}>
+                        +{modelMeta.class_names.length - 6} more
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -893,7 +1176,12 @@ export default function Detection() {
         <div className="mt-auto space-y-2 pt-2">
           <button
             onClick={handleStartDetection}
-            disabled={!imageInfo || !selectedModel || isProcessing}
+            disabled={
+              !imageInfo ||
+              isProcessing ||
+              (engineMode === "onnx" && !selectedModel) ||
+              (engineMode === "exemplar" && !exemplarBoxes.some((b) => !b.negative))
+            }
             className="btn-accent w-full flex items-center justify-center gap-2 text-[12px] font-bold py-2.5 rounded-xl"
             style={{ letterSpacing: "0.04em" }}
           >
@@ -942,6 +1230,19 @@ export default function Detection() {
           revealedCount={revealedCount}
           showBoxes={showBoxes}
           showLabels={showLabels}
+          exemplarDrawMode={engineMode === "exemplar" && exemplarDrawMode}
+          exemplarNegativeMode={exemplarNegativeMode}
+          exemplarBoxes={engineMode === "exemplar" ? exemplarBoxes : []}
+          onAddExemplarBox={(box) =>
+            setExemplarBoxes((prev) => [
+              ...prev,
+              {
+                ...box,
+                id: `ex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                label: exemplarLabel,
+              },
+            ])
+          }
           onToggleShowBoxes={() => setShowBoxes((v) => !v)}
           onToggleShowLabels={() => setShowLabels((v) => !v)}
           onToggleFocusMode={handleFocusToggle}
@@ -1021,6 +1322,7 @@ export default function Detection() {
           onZoomToDetection={handleZoomToDetection}
           onToggleClassVisibility={toggleClassVisibility}
           onExportFormats={handleExportFormats}
+          onExportHtmlReport={saveHtmlReport}
           onExportAnnotatedPng={handleExportAnnotatedPng}
           onSendToRois={handleSendToRois}
         />

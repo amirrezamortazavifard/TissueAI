@@ -161,6 +161,7 @@ export default function LlmSettings() {
   const [startingInstall, setStartingInstall] = useState(false);
   const [startingServer, setStartingServer] = useState(false);
   const [versions, setVersions] = useState<PythonVersion[]>([]);
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
   const [loadingVersions, setLoadingVersions] = useState(false);
   const [platform, setPlatform] = useState<PlatformInfo | null>(null);
   const [prereqs, setPrereqs] = useState<PrereqCheck[]>([]);
@@ -195,6 +196,8 @@ export default function LlmSettings() {
       ]);
       setVersions(vers);
       setPlatform(plat);
+      const rec = vers.find((v) => v.recommended) ?? vers[0];
+      if (rec) setSelectedVersion((prev) => prev ?? rec.version);
     } catch (e) {
       console.error("Failed to load versions:", e);
     } finally {
@@ -262,13 +265,34 @@ export default function LlmSettings() {
 
   const handleInstall = () => {
     setStartingInstall(true);
+    const chosen = versions.find((v) => v.version === selectedVersion) ?? versions.find((v) => v.recommended);
+    const distUrl = chosen?.distributions?.[0]?.url ?? null;
     setStatus(prev => ({
       ...prev,
       installing: true,
+      paused: false,
+      selected_version: chosen?.version ?? selectedVersion ?? null,
       phase: { type: "init", sub_phase: "checking_existing", percent: 0, detail: "Starting installation..." },
       progress: "Starting installation...",
     }));
-    invoke("llm_install_full").catch(() => setStartingInstall(false));
+    invoke("llm_install_full", {
+      version: chosen?.version ?? selectedVersion ?? null,
+      downloadUrl: distUrl,
+    }).catch(() => setStartingInstall(false));
+  };
+
+  const handlePauseResumeInstall = async () => {
+    try {
+      if (status.paused) {
+        await invoke("llm_resume_installation");
+        setStatus((prev) => ({ ...prev, paused: false }));
+      } else {
+        await invoke("llm_pause_installation");
+        setStatus((prev) => ({ ...prev, paused: true }));
+      }
+    } catch (e) {
+      console.error("Failed to toggle install pause:", e);
+    }
   };
 
   const handleUninstall = async () => {
@@ -359,6 +383,15 @@ export default function LlmSettings() {
                   {startingServer ? "Starting..." : "Start Server"}
                 </button>
               ) : null}
+              {isInstalling && (
+                <button
+                  className="btn-glass !px-3 !py-2 !text-xs flex items-center gap-2"
+                  onClick={handlePauseResumeInstall}
+                >
+                  {status.paused ? <Play size={13} /> : <Square size={13} />}
+                  {status.paused ? "Resume Install" : "Pause Install"}
+                </button>
+              )}
               <button
                 className="btn-glass !px-3 !py-2 !text-xs flex items-center gap-2"
                 onClick={loadData}
@@ -556,18 +589,28 @@ export default function LlmSettings() {
               )}
               {versions.length > 0 ? (
                 <div className="space-y-1.5">
-                  {versions.map((v) => (
+                  {versions.map((v) => {
+                    const isSelected = selectedVersion
+                      ? selectedVersion === v.version
+                      : v.recommended;
+                    return (
                     <div
                       key={v.version}
+                      onClick={() => setSelectedVersion(v.version)}
                       className={`p-2.5 rounded-lg cursor-pointer transition-all ${
-                        v.recommended
-                          ? "ring-1 ring-primary/30 bg-primary/5"
+                        isSelected
+                          ? "ring-1 ring-primary bg-primary/10"
                           : "hover:bg-white/5"
                       }`}
-                      style={{ background: v.recommended ? undefined : "var(--bg-1)" }}
+                      style={{ background: isSelected ? undefined : "var(--bg-1)" }}
                     >
                       <div className="flex items-center gap-2">
                         <span className="text-sm text-hero font-medium">Python {v.version}</span>
+                        {isSelected && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-primary/20 text-primary font-semibold">
+                            Selected
+                          </span>
+                        )}
                         {v.recommended && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary">
                             Recommended
@@ -585,7 +628,8 @@ export default function LlmSettings() {
                         </div>
                       )}
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               ) : (
                 <p className="text-xs text-hint">No versions available. Using default Python 3.11.9.</p>

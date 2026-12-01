@@ -5,6 +5,7 @@ import { FolderGit2, Layers, Cpu, Bot } from "lucide-react";
 import { useModelProvider } from "@/hooks/useModelProvider";
 import { useAppSettings } from "@/hooks/useAppSettings";
 import { getModelDisplayName } from "@/lib/utils";
+import { RoiManagerModal } from "../tools/RoiManagerModal";
 
 export function BottomStatusJobs() {
   const navigate = useNavigate();
@@ -14,6 +15,7 @@ export function BottomStatusJobs() {
   const [projectName, setProjectName] = useState<string>("No Active Project");
   const [activeJobs, setActiveJobs] = useState<number>(0);
   const [roiCount, setRoiCount] = useState<number>(0);
+  const [roiManagerOpen, setRoiManagerOpen] = useState<boolean>(false);
   const [serverRunning, setServerRunning] = useState<boolean>(false);
 
   useEffect(() => {
@@ -32,7 +34,10 @@ export function BottomStatusJobs() {
       try {
         const jobs: Array<{ status?: string }> = await invoke("job_list");
         if (isMounted && Array.isArray(jobs)) {
-          const running = jobs.filter((j) => j.status === "Running" || j.status === "Queued").length;
+          const running = jobs.filter((j) => {
+            const st = (j.status || "").toLowerCase();
+            return st === "running" || st === "queued";
+          }).length;
           setActiveJobs(running);
         }
       } catch {
@@ -95,9 +100,9 @@ export function BottomStatusJobs() {
 
         <button
           type="button"
-          onClick={() => navigate("/agent-workspace")}
+          onClick={() => setRoiManagerOpen(true)}
           className="hidden sm:flex items-center gap-1 text-[#8998AE] hover:text-[#32D5E8] transition-colors shrink-0"
-          title="View Slide ROIs in Agent Workspace"
+          title="Open ROI Manager (Boolean Ops, Undo/Redo, GeoJSON Export)"
         >
           <Layers size={12} className="text-[#32D5E8]/80" />
           <span>{roiCount} ROI{roiCount !== 1 ? "s" : ""}</span>
@@ -135,6 +140,12 @@ export function BottomStatusJobs() {
           </span>
         </button>
       </div>
+
+      <RoiManagerModal
+        openModal={roiManagerOpen}
+        onClose={() => setRoiManagerOpen(false)}
+        onChanged={setRoiCount}
+      />
     </footer>
   );
 }

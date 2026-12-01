@@ -91,6 +91,13 @@ export type FillStyle = "solid" | "hatch" | "crosshatch" | "none";
 export type MeasureUnit = "px" | "µm" | "mm";
 export type StainPreset = "he" | "dab" | "masson" | "pas" | "giemsa" | "custom";
 
+export interface CustomStainVector {
+  name: string;
+  r: number;
+  g: number;
+  b: number;
+}
+
 export interface CanvasSize {
   width: number;
   height: number;

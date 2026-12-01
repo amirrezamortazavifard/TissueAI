@@ -40,6 +40,7 @@ interface ToolOptionsBarProps {
   onBrushOpacityChange: (o: number) => void;
   onMeasureUnitChange: (u: MeasureUnit) => void;
   onStainPresetChange: (p: StainPreset) => void;
+  onConfigureCustomStain?: () => void;
 
   systemFonts: string[];
   imageLoaded?: boolean;
@@ -281,8 +282,18 @@ export default function ToolOptionsBar(props: ToolOptionsBarProps) {
             <option value="dab">DAB (IHC)</option>
             <option value="masson">Masson's Trichrome</option>
             <option value="pas">PAS</option>
+            <option value="giemsa">Giemsa</option>
             <option value="custom">Custom Deconvolution...</option>
           </select>
+          {props.stainPreset === "custom" && props.onConfigureCustomStain && (
+            <button
+              type="button"
+              onClick={props.onConfigureCustomStain}
+              className="px-2 py-0.5 rounded bg-[#32D5E8]/15 border border-[#32D5E8]/35 text-[11px] font-medium text-[#32D5E8] hover:bg-[#32D5E8]/25 transition-colors cursor-pointer"
+            >
+              Vectors
+            </button>
+          )}
         </div>
       )}
 

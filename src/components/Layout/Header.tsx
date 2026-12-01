@@ -12,6 +12,10 @@ interface JobItem {
   name?: string;
   job_type?: string;
   status?: string;
+  progress?: {
+    percentage?: number;
+    message?: string;
+  };
 }
 
 const routeLabels: Record<string, string> = {
@@ -34,6 +38,9 @@ const routeLabels: Record<string, string> = {
   "/settings": "Workstation Settings",
   "/help": "Help & Documentation",
   "/about": "About TissueAI",
+  "/worklist": "Pathologist Worklist",
+  "/knowledge": "Pathology Knowledge Library",
+  "/ai-apps": "AI Application Registry",
 };
 
 export default function Header() {
@@ -41,7 +48,9 @@ export default function Header() {
   const pageLabel =
     location.pathname.startsWith("/agent-workspace")
       ? "Agent Workspace & AI Chat"
-      : routeLabels[location.pathname] || "Dashboard";
+      : location.pathname.startsWith("/cases/")
+        ? "Case Workspace"
+        : routeLabels[location.pathname] || "Dashboard";
   const { notifications, removeNotification, clearAll } = useNotification();
   const notifCount = notifications.length;
 
@@ -68,12 +77,19 @@ export default function Header() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [location.pathname]);
 
-  // Poll jobs cleanly when notifications popover opens
+  // Poll jobs cleanly while popover is open or background jobs are running
   useEffect(() => {
-    if (!notifOpen) return;
-    invoke<JobItem[]>("job_list")
-      .then((list) => setJobs(Array.isArray(list) ? list : []))
-      .catch(() => {});
+    const fetchJobs = () => {
+      invoke<JobItem[]>("job_list")
+        .then((list) => setJobs(Array.isArray(list) ? list : []))
+        .catch(() => {});
+    };
+    fetchJobs();
+    const timer = setInterval(fetchJobs, notifOpen ? 1500 : 5000);
+
+    if (!notifOpen) {
+      return () => clearInterval(timer);
+    }
 
     const onOutsideClick = (ev: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(ev.target as Node)) {
@@ -81,7 +97,10 @@ export default function Header() {
       }
     };
     document.addEventListener("mousedown", onOutsideClick);
-    return () => document.removeEventListener("mousedown", onOutsideClick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("mousedown", onOutsideClick);
+    };
   }, [notifOpen]);
 
   const handleMinimize = async (e: React.MouseEvent) => {
@@ -126,7 +145,10 @@ export default function Header() {
     }
   };
 
-  const activeJobs = jobs.filter((j) => j.status === "Running" || j.status === "Queued");
+  const activeJobs = jobs.filter((j) => {
+    const st = (j.status || "").toLowerCase();
+    return st === "running" || st === "queued";
+  });
 
   return (
     <>
@@ -200,13 +222,36 @@ export default function Header() {
                     {activeJobs.map((j, idx) => (
                       <div
                         key={j.id || idx}
-                        className="px-2.5 py-2 rounded-lg bg-[#32D5E8]/10 border border-[#32D5E8]/25 flex items-center justify-between text-xs"
+                        className="px-2.5 py-2 rounded-lg bg-[#32D5E8]/10 border border-[#32D5E8]/25 flex items-center justify-between gap-2 text-xs"
                       >
-                        <span className="flex items-center gap-1.5 text-[#E8EEF8] truncate">
-                          <Clock size={12} className="text-[#32D5E8] animate-spin shrink-0" />
-                          {j.name || j.job_type || "Processing task"}
-                        </span>
-                        <span className="text-[10px] font-mono text-[#32D5E8]">{j.status}</span>
+                        <div className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5 text-[#E8EEF8] truncate">
+                            <Clock size={12} className="text-[#32D5E8] animate-spin shrink-0" />
+                            {j.name || j.job_type || "Processing task"}
+                          </span>
+                          {j.progress?.message && (
+                            <span className="text-[10px] text-[#8998AE] block truncate pl-4">
+                              {j.progress.message} ({Math.round(j.progress.percentage || 0)}%)
+                            </span>
+                          )}
+                        </div>
+                        {j.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              invoke("job_cancel", { id: j.id }).catch(() => {});
+                              setJobs((prev) =>
+                                prev.map((item) =>
+                                  item.id === j.id ? { ...item, status: "cancelled" } : item
+                                )
+                              );
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 text-[10px] text-red-400 shrink-0"
+                            title="Cancel job"
+                          >
+                            Cancel
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>

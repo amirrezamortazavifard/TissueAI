@@ -16,6 +16,9 @@ use crate::tools::detection::bounding_box::{
     AdvancedDetectionResult, BoundingBox, DetectionImageInfo, DetectionInfo, ImageDetectionResult,
     ModelMetadataInfo, RefilterResult,
 };
+use crate::tools::detection::exemplar::{
+    detect_by_exemplars, ExemplarBoxInput, ExemplarSearchConfig,
+};
 use crate::tools::detection::yolo_model::YoloModel;
 
 const BASE_RAW_CONF_FLOOR: f32 = 0.05;
@@ -339,6 +342,7 @@ pub struct AdvancedDetectionParams {
 pub async fn run_detection_advanced(
     params: AdvancedDetectionParams,
     state: tauri::State<'_, DetectionState>,
+    job_state: tauri::State<'_, crate::commands::jobs::JobManagerState>,
 ) -> Result<AdvancedDetectionResult, String> {
     let resolved_model = resolve_model_path(params.model_path, params.models_dir, params.model_name)?;
     let model_path_str = resolved_model.to_string_lossy().to_string();
@@ -347,11 +351,16 @@ pub async fn run_detection_advanced(
     let tile_size = params.tile_size.unwrap_or(640);
     let tile_overlap = params.tile_overlap.unwrap_or(96);
 
+    let job_manager = job_state.manager.clone();
+    let (job_id, _cancel_token) = job_manager.create_job("AI Cell Detection", 1);
+    job_manager.start_job(&job_id);
+    job_manager.update_progress(&job_id, 0, "Running ONNX detection...");
+
     let cache_arc = Arc::clone(&state.cached_model);
     let raw_arc = Arc::clone(&state.last_raw_session);
     let last_info_arc = Arc::clone(&state.last_detection_results);
 
-    tokio::task::spawn_blocking(move || {
+    let res: Result<AdvancedDetectionResult, String> = tokio::task::spawn_blocking(move || {
         let img = image::ImageReader::open(&params.image_path)
             .map_err(|e| format!("Failed to open image '{}': {}", params.image_path, e))?
             .with_guessed_format()
@@ -391,7 +400,120 @@ pub async fn run_detection_advanced(
         Ok(result)
     })
     .await
-    .map_err(|e| format!("Detection worker failed: {}", e))?
+    .map_err(|e| format!("Detection worker failed: {}", e))?;
+
+    match &res {
+        Ok(r) => job_manager.finish_job(&job_id, Some(serde_json::json!({ "detections": r.detections.len() }))),
+        Err(e) => job_manager.fail_job(&job_id, e),
+    }
+
+    res
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExemplarDetectionParams {
+    pub image_path: String,
+    pub exemplars: Vec<ExemplarBoxInput>,
+    pub confidence_threshold: f32,
+    pub nms_threshold: f32,
+    pub rotation_invariant: Option<bool>,
+    pub scale_invariant: Option<bool>,
+    pub class_name: Option<String>,
+}
+
+#[tauri::command]
+pub async fn run_exemplar_detection(
+    params: ExemplarDetectionParams,
+    state: tauri::State<'_, DetectionState>,
+    job_state: tauri::State<'_, crate::commands::jobs::JobManagerState>,
+) -> Result<AdvancedDetectionResult, String> {
+    let job_manager = job_state.manager.clone();
+    let (job_id, _cancel_token) = job_manager.create_job("Exemplar Cell Detection", 1);
+    job_manager.start_job(&job_id);
+    job_manager.update_progress(&job_id, 0, "Matching exemplar across image...");
+
+    let raw_arc = Arc::clone(&state.last_raw_session);
+    let last_info_arc = Arc::clone(&state.last_detection_results);
+
+    let res: Result<AdvancedDetectionResult, String> = tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let img = image::ImageReader::open(&params.image_path)
+            .map_err(|e| format!("Failed to open image '{}': {}", params.image_path, e))?
+            .with_guessed_format()
+            .map_err(|e| format!("Failed to probe image format: {}", e))?
+            .decode()
+            .map_err(|e| format!("Failed to decode image '{}': {}", params.image_path, e))?;
+
+        let pos: Vec<ExemplarBoxInput> = params
+            .exemplars
+            .iter()
+            .filter(|b| !b.negative)
+            .cloned()
+            .collect();
+        let neg: Vec<ExemplarBoxInput> = params
+            .exemplars
+            .iter()
+            .filter(|b| b.negative)
+            .cloned()
+            .collect();
+
+        let class_name = params
+            .class_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Exemplar Cell".to_string());
+
+        let cfg = ExemplarSearchConfig {
+            confidence_threshold: params.confidence_threshold,
+            nms_threshold: params.nms_threshold,
+            raw_conf_floor: 0.20,
+            rotation_invariant: params.rotation_invariant.unwrap_or(true),
+            scale_invariant: params.scale_invariant.unwrap_or(true),
+            class_name: class_name.clone(),
+        };
+
+        let (raw_boxes, orig_w, orig_h) = detect_by_exemplars(&img, &pos, &neg, &cfg)?;
+        let raw_candidate_count = raw_boxes.len();
+        let detections = YoloModel::filter_and_nms(
+            &raw_boxes,
+            params.confidence_threshold,
+            params.nms_threshold,
+        );
+
+        if let Ok(mut raw_guard) = raw_arc.lock() {
+            *raw_guard = Some(CachedDetectionSession {
+                file_path: params.image_path.clone(),
+                image_width: orig_w,
+                image_height: orig_h,
+                raw_boxes,
+            });
+        }
+        update_last_detection_info(&last_info_arc, &detections);
+
+        Ok(AdvancedDetectionResult {
+            file_path: params.image_path,
+            detections,
+            raw_candidate_count,
+            image_width: orig_w,
+            image_height: orig_h,
+            model_input_width: orig_w,
+            model_input_height: orig_h,
+            processing_time_ms: start.elapsed().as_secs_f64() * 1000.0,
+            execution_provider: "Built-in Exemplar Matcher".to_string(),
+            tiled: false,
+            tiles_processed: 1,
+            class_names: vec![class_name],
+        })
+    })
+    .await
+    .map_err(|e| format!("Exemplar detection worker failed: {}", e))?;
+
+    match &res {
+        Ok(r) => job_manager.finish_job(&job_id, Some(serde_json::json!({ "detections": r.detections.len() }))),
+        Err(e) => job_manager.fail_job(&job_id, e),
+    }
+
+    res
 }
 
 #[tauri::command]

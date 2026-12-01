@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { LayoutGrid, Download, FileSpreadsheet, FileJson, Trophy } from "lucide-react";
+import { LayoutGrid, Download, FileSpreadsheet, FileJson, FileCode2, Trophy } from "lucide-react";
 import { BatchImageResult, getBatchClassColor, summarizeClasses } from "./types";
 
 interface BatchDashboardModalProps {
@@ -8,6 +8,7 @@ interface BatchDashboardModalProps {
   onSelectSlideIndex: (index: number) => void;
   onExportCsv: (mode: "detailed" | "summary") => void;
   onExportJson: () => void;
+  onExportHtml?: () => void;
 }
 
 export default function BatchDashboardModal({
@@ -16,6 +17,7 @@ export default function BatchDashboardModal({
   onSelectSlideIndex,
   onExportCsv,
   onExportJson,
+  onExportHtml,
 }: BatchDashboardModalProps) {
   const stats = useMemo(() => {
     const counts = results.map((r) => r.detection_count);
@@ -243,6 +245,14 @@ export default function BatchDashboardModal({
           >
             <FileJson size={13} /> Export JSON
           </button>
+          {onExportHtml && (
+            <button
+              onClick={onExportHtml}
+              className="btn-accent px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <FileCode2 size={13} /> Interactive HTML Report
+            </button>
+          )}
         </div>
       </div>
     </div>

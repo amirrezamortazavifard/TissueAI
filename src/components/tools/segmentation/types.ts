@@ -1,4 +1,4 @@
-export type ActiveSegTab = "scale" | "threshold" | "smart" | "manual";
+export type ActiveSegTab = "scale" | "threshold" | "smart" | "manual" | "ai";
 
 export type OverlayMode = "fill_outline" | "outline" | "fill" | "hidden";
 

@@ -22,6 +22,7 @@ import {
   BoundingBox,
   DetectionImageInfo,
   DetectionInfo,
+  ExemplarBoxInput,
   boxCenterToTopLeft,
   getClassColor,
 } from "./types";
@@ -45,6 +46,10 @@ interface DetectionViewportProps {
   revealedCount: number;
   showBoxes: boolean;
   showLabels: boolean;
+  exemplarDrawMode?: boolean;
+  exemplarNegativeMode?: boolean;
+  exemplarBoxes?: ExemplarBoxInput[];
+  onAddExemplarBox?: (box: Omit<ExemplarBoxInput, "id">) => void;
   onToggleShowBoxes: () => void;
   onToggleShowLabels: () => void;
   onToggleFocusMode: () => void;
@@ -113,6 +118,10 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
       revealedCount,
       showBoxes,
       showLabels,
+      exemplarDrawMode = false,
+      exemplarNegativeMode = false,
+      exemplarBoxes = [],
+      onAddExemplarBox,
       onToggleShowBoxes,
       onToggleShowLabels,
       onToggleFocusMode,
@@ -131,21 +140,36 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
     const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
     const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
     const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
+    const [draftExemplar, setDraftExemplar] = useState<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      negative: boolean;
+    } | null>(null);
 
     const dragStateRef = useRef<{
       active: boolean;
+      kind: "pan" | "exemplar";
+      negative: boolean;
       moved: boolean;
       startX: number;
       startY: number;
       startPanX: number;
       startPanY: number;
+      startImgX: number;
+      startImgY: number;
     }>({
       active: false,
+      kind: "pan",
+      negative: false,
       moved: false,
       startX: 0,
       startY: 0,
       startPanX: 0,
       startPanY: 0,
+      startImgX: 0,
+      startImgY: 0,
     });
 
     const getBaseScale = useCallback(
@@ -365,6 +389,56 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
         ctx.stroke();
         ctx.restore();
       }
+
+      // Exemplar bounding boxes (positive & negative)
+      exemplarBoxes.forEach((ex, i) => {
+        const x1 = Math.min(ex.x1, ex.x2) * effScale + offsetX;
+        const y1 = Math.min(ex.y1, ex.y2) * effScale + offsetY;
+        const w = Math.abs(ex.x2 - ex.x1) * effScale;
+        const h = Math.abs(ex.y2 - ex.y1) * effScale;
+        const col = ex.negative ? "#F16B75" : "#20C997";
+
+        ctx.save();
+        ctx.fillStyle = ex.negative ? "rgba(241, 107, 117, 0.14)" : "rgba(32, 201, 151, 0.14)";
+        ctx.fillRect(x1, y1, w, h);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x1, y1, w, h);
+        ctx.setLineDash([]);
+
+        const tag = ex.negative ? `-NEG #${i + 1}` : `+EXEMPLAR #${i + 1}`;
+        ctx.font = "700 9.5px Inter, system-ui, sans-serif";
+        const tw = ctx.measureText(tag).width + 10;
+        const ty = Math.max(2, y1 - 18);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.roundRect(x1, ty, tw, 16, 4);
+        ctx.fill();
+        ctx.fillStyle = "#080D18";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, x1 + 5, ty + 8);
+        ctx.restore();
+      });
+
+      // Draft exemplar box while dragging
+      if (draftExemplar) {
+        const x1 = Math.min(draftExemplar.x0, draftExemplar.x1) * effScale + offsetX;
+        const y1 = Math.min(draftExemplar.y0, draftExemplar.y1) * effScale + offsetY;
+        const w = Math.abs(draftExemplar.x1 - draftExemplar.x0) * effScale;
+        const h = Math.abs(draftExemplar.y1 - draftExemplar.y0) * effScale;
+        const col = draftExemplar.negative ? "#F16B75" : "#32D5E8";
+
+        ctx.save();
+        ctx.fillStyle = draftExemplar.negative ? "rgba(241, 107, 117, 0.16)" : "rgba(50, 213, 232, 0.16)";
+        ctx.fillRect(x1, y1, w, h);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(x1, y1, w, h);
+        ctx.restore();
+      }
     }, [
       getLayout,
       imageInfo,
@@ -377,6 +451,8 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
       focusTarget,
       animationPhase,
       revealedCount,
+      exemplarBoxes,
+      draftExemplar,
     ]);
 
     useEffect(() => {
@@ -440,25 +516,52 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
       if (!imageInfo) return;
       if (e.button !== 0 && e.button !== 1) return;
       e.currentTarget.setPointerCapture(e.pointerId);
+
+      const layout = getLayout();
+      const container = containerRef.current;
+      let ix = 0;
+      let iy = 0;
+      if (layout && container) {
+        const rect = container.getBoundingClientRect();
+        ix = Math.max(0, Math.min(imageInfo.width, (e.clientX - rect.left - layout.offsetX) / layout.effScale));
+        iy = Math.max(0, Math.min(imageInfo.height, (e.clientY - rect.top - layout.offsetY) / layout.effScale));
+      }
+
+      const isDraw = exemplarDrawMode && e.button === 0;
+      const isNeg = exemplarNegativeMode || e.shiftKey;
+
       dragStateRef.current = {
         active: true,
+        kind: isDraw ? "exemplar" : "pan",
+        negative: isNeg,
         moved: false,
         startX: e.clientX,
         startY: e.clientY,
         startPanX: pan.x,
         startPanY: pan.y,
+        startImgX: ix,
+        startImgY: iy,
       };
+      if (isDraw) {
+        setDraftExemplar({ x0: ix, y0: iy, x1: ix, y1: iy, negative: isNeg });
+      }
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
       const container = containerRef.current;
       const layout = getLayout();
+      let imgX = 0;
+      let imgY = 0;
       if (container && layout && imageInfo) {
         const rect = container.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const ix = Math.round((sx - layout.offsetX) / layout.effScale);
-        const iy = Math.round((sy - layout.offsetY) / layout.effScale);
+        const rawIx = (sx - layout.offsetX) / layout.effScale;
+        const rawIy = (sy - layout.offsetY) / layout.effScale;
+        imgX = Math.max(0, Math.min(imageInfo.width, rawIx));
+        imgY = Math.max(0, Math.min(imageInfo.height, rawIy));
+        const ix = Math.round(rawIx);
+        const iy = Math.round(rawIy);
         if (ix >= 0 && iy >= 0 && ix <= imageInfo.width && iy <= imageInfo.height) {
           setCursorCoords({ x: ix, y: iy });
         } else {
@@ -477,7 +580,15 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
       if (Math.hypot(dx, dy) >= 4) {
         dragStateRef.current.moved = true;
       }
-      if (dragStateRef.current.moved) {
+      if (dragStateRef.current.kind === "exemplar" && imageInfo) {
+        setDraftExemplar({
+          x0: dragStateRef.current.startImgX,
+          y0: dragStateRef.current.startImgY,
+          x1: imgX,
+          y1: imgY,
+          negative: dragStateRef.current.negative,
+        });
+      } else if (dragStateRef.current.moved) {
         setPan({
           x: dragStateRef.current.startPanX + dx,
           y: dragStateRef.current.startPanY + dy,
@@ -488,10 +599,32 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
     const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
       if (!dragStateRef.current.active) return;
       const wasMoved = dragStateRef.current.moved;
+      const kind = dragStateRef.current.kind;
       dragStateRef.current.active = false;
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
       } catch {}
+
+      if (kind === "exemplar") {
+        const finished = draftExemplar;
+        setDraftExemplar(null);
+        if (wasMoved && finished && onAddExemplarBox) {
+          const x1 = Math.min(finished.x0, finished.x1);
+          const y1 = Math.min(finished.y0, finished.y1);
+          const x2 = Math.max(finished.x0, finished.x1);
+          const y2 = Math.max(finished.y0, finished.y1);
+          if (x2 - x1 >= 6 && y2 - y1 >= 6) {
+            onAddExemplarBox({
+              x1,
+              y1,
+              x2,
+              y2,
+              negative: finished.negative,
+            });
+          }
+        }
+        return;
+      }
 
       if (!wasMoved && containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
@@ -539,13 +672,15 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
           className="flex-1 relative rounded-xl overflow-hidden flex items-center justify-center min-h-0 select-none"
           style={{
             background: "rgba(0,0,0,0.38)",
-            cursor: dragStateRef.current.active
-              ? "grabbing"
-              : hoveredIndex !== null
-                ? "pointer"
-                : imageInfo
-                  ? "grab"
-                  : "default",
+            cursor: exemplarDrawMode
+              ? "crosshair"
+              : dragStateRef.current.active
+                ? "grabbing"
+                : hoveredIndex !== null
+                  ? "pointer"
+                  : imageInfo
+                    ? "grab"
+                    : "default",
           }}
         >
           {imageInfo && layout ? (

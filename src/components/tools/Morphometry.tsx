@@ -16,8 +16,12 @@ import {
   ArrowRightCircle,
   FileSpreadsheet,
   FileCode2,
+  FlaskConical,
+  Plus,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { defaultExportPath } from "../../lib/exportPath";
 import {
   SkeletonFileResponse,
   WatershedMorphometryResponse,
@@ -25,18 +29,59 @@ import {
 import { SpatialImageInfo } from "../../types/spatial-analysis";
 import { WorkflowPipeline, PathologyReportInput } from "../../types/workflow";
 
-type ActiveTab = "skeleton" | "watershed" | "workflow";
+type ActiveTab = "skeleton" | "watershed" | "workflow" | "sci_histo";
 type ThreshMode = "otsu" | "triangle" | "fixed" | "binary";
+
+interface SciImageAssetDto {
+  asset_id: string;
+  asset_name: string;
+  asset_kind: string;
+  source_uri?: string | null;
+  dimensions: { width: number; height: number; channels: number };
+  pixel_type: string;
+  calibration: {
+    pixel_width_um?: number;
+    pixel_size_x?: number;
+    pixel_size_y?: number;
+    unit_name: string;
+    is_calibrated: boolean;
+  };
+  color_model: string;
+}
+
+interface SciHistogramDto {
+  bins: number[];
+  min_value: number;
+  max_value: number;
+  bin_count: number;
+}
+
+interface HistoDeconvSummary {
+  stain_name: string;
+  mean_od: number;
+  width: number;
+  height: number;
+}
+
+interface HistoMorphFeatureDto {
+  cell_id: number;
+  area_px: number;
+  area_microns?: number | null;
+  perimeter_px: number;
+  circularity: number;
+  mean_intensity: number;
+}
 
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"];
 const basename = (p: string | null) => (p ? p.split(/[/\\]/).pop() || p : "");
 
 export default function Morphometry() {
   const notif = useNotification();
+  const appSettings = useAppSettings((s) => s.settings);
   const [activeTab, setActiveTab] = useState<ActiveTab>("skeleton");
   const [error, setError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [pixelSizeUm, setPixelSizeUm] = useState<number>(0.25);
+  const [pixelSizeUm, setPixelSizeUm] = useState<number>(() => appSettings.default_um_per_px || 0.25);
 
   // ================= TAB 1: SKELETON =================
   const [maskPath, setMaskPath] = useState<string | null>(null);
@@ -73,6 +118,20 @@ export default function Morphometry() {
   const [meanCircularity, setMeanCircularity] = useState(0.85);
   const [posFraction, setPosFraction] = useState(0.24);
   const [notes, setNotes] = useState("");
+  const [manualStepCmd, setManualStepCmd] = useState("custom_observation");
+  const [manualStepParams, setManualStepParams] = useState('{"note":"verified region"}');
+
+  // ================= TAB 4: SCI-IMAGE & HISTOLOGY =================
+  const [sciAssets, setSciAssets] = useState<SciImageAssetDto[]>([]);
+  const [activeAssetId, setActiveAssetId] = useState<string>("");
+  const [labelAssetId, setLabelAssetId] = useState<string>("");
+  const [sciHistogram, setSciHistogram] = useState<SciHistogramDto | null>(null);
+  const [pxInspectX, setPxInspectX] = useState(0);
+  const [pxInspectY, setPxInspectY] = useState(0);
+  const [pxValues, setPxValues] = useState<number[] | null>(null);
+  const [tissueThreshold, setTissueThreshold] = useState(235);
+  const [histoDeconvStats, setHistoDeconvStats] = useState<HistoDeconvSummary[]>([]);
+  const [histoFeatures, setHistoFeatures] = useState<HistoMorphFeatureDto[]>([]);
 
   const pickImageAndPreview = async (): Promise<{ path: string; info: SpatialImageInfo } | null> => {
     const sel = await open({
@@ -98,7 +157,26 @@ export default function Morphometry() {
 
   useEffect(() => {
     refreshPipeline();
+    invoke<SciImageAssetDto[]>("sci_image_list_assets")
+      .then((list) => {
+        setSciAssets(list);
+        if (list.length > 0) setActiveAssetId(list[0].asset_id);
+      })
+      .catch(() => {});
   }, []);
+
+  const refreshSciAssets = async (preferId?: string) => {
+    try {
+      const list = await invoke<SciImageAssetDto[]>("sci_image_list_assets");
+      setSciAssets(list);
+      if (preferId) setActiveAssetId(preferId);
+      else if (list.length > 0 && !list.some((a) => a.asset_id === activeAssetId)) {
+        setActiveAssetId(list[0].asset_id);
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   // ---------------- TAB 1 HANDLERS ----------------
   const handleRunSkeleton = async () => {
@@ -135,7 +213,7 @@ export default function Morphometry() {
     if (!skelResp) return;
     const outPath = await save({
       filters: [{ name: "CSV Table", extensions: ["csv"] }],
-      defaultPath: "skeleton_branches.csv",
+      defaultPath: defaultExportPath(appSettings.reports_dir, "skeleton_branches.csv"),
     });
     if (!outPath) return;
     const header = "branch_id,start_x,start_y,end_x,end_y,length_px,length_um,euclidean_um,tortuosity,pixel_count,is_closed_loop\n";
@@ -196,7 +274,7 @@ export default function Morphometry() {
     if (!wsResp) return;
     const outPath = await save({
       filters: [{ name: "CSV Table", extensions: ["csv"] }],
-      defaultPath: "cell_morphometry.csv",
+      defaultPath: defaultExportPath(appSettings.reports_dir, "cell_morphometry.csv"),
     });
     if (!outPath) return;
     const header = "cell_id,area_px,area_um2,perimeter_um,circularity,equiv_diameter_um,centroid_x,centroid_y,mean_intensity\n";
@@ -258,7 +336,7 @@ export default function Morphometry() {
             ? { name: "Markdown Report", extensions: ["md"] }
             : { name: "HTML Report", extensions: ["html"] },
         ],
-        defaultPath: `${specimenId}_report.${format}`,
+        defaultPath: defaultExportPath(appSettings.reports_dir, `${specimenId}_report.${format}`),
       });
       if (!outPath) return;
       const content =
@@ -279,7 +357,10 @@ export default function Morphometry() {
           ? { name: "ROI Measurements CSV", extensions: ["csv"] }
           : { name: "OME-XML Annotations", extensions: ["ome.xml", "xml"] },
       ],
-      defaultPath: format === "csv" ? "workspace_rois.csv" : "workspace_rois.ome.xml",
+      defaultPath: defaultExportPath(
+        appSettings.reports_dir,
+        format === "csv" ? "workspace_rois.csv" : "workspace_rois.ome.xml"
+      ),
     });
     if (!outPath) return;
     try {
@@ -337,6 +418,21 @@ export default function Morphometry() {
         >
           <FileText size={18} />
         </button>
+
+        <button
+          onClick={() => {
+            setActiveTab("sci_histo");
+            refreshSciAssets();
+          }}
+          title="Scientific Image Assets & Histology"
+          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
+            activeTab === "sci_histo"
+              ? "bg-[#32D5E8]/20 text-[#32D5E8] shadow-[0_0_16px_rgba(50,213,232,0.25)]"
+              : "text-[var(--text-4)] hover:text-[var(--text-2)] hover:bg-white/[0.05]"
+          }`}
+        >
+          <FlaskConical size={18} />
+        </button>
       </div>
 
       {/* Main Split Workspace */}
@@ -353,6 +449,8 @@ export default function Morphometry() {
                 ? "Filament Network & Tortuosity"
                 : activeTab === "watershed"
                 ? "Instance Splitting & Cell Stats"
+                : activeTab === "sci_histo"
+                ? "Scientific Image Assets & Histology"
                 : "Audit Trail & Clinical Report"}
             </p>
           </div>
@@ -704,6 +802,279 @@ export default function Morphometry() {
                     <FileCode2 size={11} /> OME-XML
                   </button>
                 </div>
+              </div>
+
+              <div className="glass-card p-2.5 flex flex-col gap-1.5">
+                <span className="text-[10px] font-semibold text-[var(--text-3)]">Record Manual Audit Step</span>
+                <input
+                  value={manualStepCmd}
+                  onChange={(e) => setManualStepCmd(e.target.value)}
+                  placeholder="Step name"
+                  className="glass-input text-[10.5px] px-2 py-1 font-mono"
+                />
+                <input
+                  value={manualStepParams}
+                  onChange={(e) => setManualStepParams(e.target.value)}
+                  placeholder='{"note":"..."}'
+                  className="glass-input text-[10px] px-2 py-1 font-mono"
+                />
+                <button
+                  onClick={async () => {
+                    try {
+                      let parsedParams: unknown = { note: manualStepParams };
+                      try {
+                        parsedParams = JSON.parse(manualStepParams);
+                      } catch {
+                        // keep string wrapper
+                      }
+                      await invoke("workflow_record_step", {
+                        params: {
+                          command: manualStepCmd.trim() || "manual_step",
+                          parameters: parsedParams,
+                          execution_ms: 0,
+                          success: true,
+                        },
+                      });
+                      await refreshPipeline();
+                      notif.success("Recorded workflow audit step.");
+                    } catch (e) {
+                      setError(`Record step failed: ${String(e)}`);
+                    }
+                  }}
+                  className="btn-glass py-1.5 text-[10px] flex items-center justify-center gap-1 text-[#32D5E8]"
+                >
+                  <Plus size={11} /> Append Provenance Step
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4 CONTROLS: SCI-IMAGE & HISTOLOGY */}
+          {activeTab === "sci_histo" && (
+            <div className="flex flex-col gap-3">
+              <button
+                onClick={async () => {
+                  try {
+                    const sel = await open({
+                      multiple: false,
+                      filters: [{ name: "Images", extensions: IMAGE_EXTS }],
+                    });
+                    if (typeof sel !== "string") return;
+                    const asset = await invoke<SciImageAssetDto>("sci_image_open", {
+                      path: sel,
+                      pixelSizeUm: pixelSizeUm || null,
+                    });
+                    await refreshSciAssets(asset.asset_id);
+                    notif.success(`Opened scientific asset: ${asset.asset_name}`);
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+                className="btn-accent flex items-center justify-center gap-2 py-2 text-xs font-bold"
+              >
+                <Upload size={13} /> Open Scientific Asset
+              </button>
+
+              {sciAssets.length > 0 && (
+                <div className="glass-card p-2.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[#32D5E8]">Loaded Assets ({sciAssets.length})</span>
+                    {activeAssetId && (
+                      <button
+                        onClick={async () => {
+                          await invoke("sci_image_close_asset", { assetId: activeAssetId });
+                          setSciHistogram(null);
+                          setPxValues(null);
+                          await refreshSciAssets();
+                        }}
+                        className="text-[10px] text-red-400 hover:underline"
+                      >
+                        Close Selected
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={activeAssetId}
+                    onChange={(e) => setActiveAssetId(e.target.value)}
+                    className="glass-input w-full text-[11px]"
+                  >
+                    {sciAssets.map((a) => (
+                      <option key={a.asset_id} value={a.asset_id}>
+                        {a.asset_name} ({a.dimensions.width}×{a.dimensions.height})
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      onClick={async () => {
+                        try {
+                          await invoke("sci_image_set_calibration", {
+                            assetId: activeAssetId,
+                            pixelSizeX: pixelSizeUm,
+                            pixelSizeY: pixelSizeUm,
+                            unitName: "µm",
+                          });
+                          await refreshSciAssets(activeAssetId);
+                          notif.success(`Applied ${pixelSizeUm} µm/px to asset.`);
+                        } catch (e) {
+                          setError(String(e));
+                        }
+                      }}
+                      className="btn-glass py-1 text-[10px]"
+                    >
+                      Set Calib ({pixelSizeUm}µm)
+                    </button>
+                    <button
+                      onClick={async () => {
+                        try {
+                          const hist = await invoke<SciHistogramDto>("sci_image_get_histogram", {
+                            assetId: activeAssetId,
+                            binCount: 64,
+                          });
+                          setSciHistogram(hist);
+                        } catch (e) {
+                          setError(String(e));
+                        }
+                      }}
+                      className="btn-glass py-1 text-[10px]"
+                    >
+                      Histogram
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 text-[10px]">
+                    <input
+                      type="number"
+                      min={0}
+                      value={pxInspectX}
+                      onChange={(e) => setPxInspectX(Number(e.target.value))}
+                      className="glass-input w-16 text-[10px]"
+                      placeholder="X"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={pxInspectY}
+                      onChange={(e) => setPxInspectY(Number(e.target.value))}
+                      className="glass-input w-16 text-[10px]"
+                      placeholder="Y"
+                    />
+                    <button
+                      onClick={async () => {
+                        try {
+                          const vals = await invoke<number[]>("sci_image_get_pixel", {
+                            assetId: activeAssetId,
+                            x: pxInspectX,
+                            y: pxInspectY,
+                          });
+                          setPxValues(vals);
+                        } catch (e) {
+                          setError(String(e));
+                        }
+                      }}
+                      className="btn-glass flex-1 py-1 text-[10px]"
+                    >
+                      Read Pixel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="glass-card p-2.5 space-y-2">
+                <span className="text-[10px] font-semibold text-emerald-400">Histology Engine Commands</span>
+                <label className="text-[10px] text-[var(--text-4)] flex items-center justify-between gap-2">
+                  <span>Tissue Threshold: {tissueThreshold}</span>
+                  <input
+                    type="range"
+                    min={150}
+                    max={250}
+                    value={tissueThreshold}
+                    onChange={(e) => setTissueThreshold(Number(e.target.value))}
+                    className="w-28"
+                  />
+                </label>
+                <button
+                  disabled={!activeAssetId}
+                  onClick={async () => {
+                    try {
+                      const derived = await invoke<SciImageAssetDto>("histo_detect_tissue", {
+                        assetId: activeAssetId,
+                        threshold: tissueThreshold,
+                      });
+                      setLabelAssetId(derived.asset_id);
+                      await refreshSciAssets(activeAssetId);
+                      notif.success(`Created tissue mask asset: ${derived.asset_name}`);
+                    } catch (e) {
+                      setError(String(e));
+                    }
+                  }}
+                  className="btn-glass w-full py-1.5 text-[10.5px] disabled:opacity-40"
+                >
+                  Detect Tissue Mask (`histo_detect_tissue`)
+                </button>
+                <button
+                  disabled={!activeAssetId}
+                  onClick={async () => {
+                    try {
+                      const res = await invoke<
+                        Array<{ stain_name: string; optical_density: number[]; width: number; height: number }>
+                      >("histo_deconvolve", {
+                        assetId: activeAssetId,
+                        stains: [
+                          { name: "Hematoxylin", r: 0.644, g: 0.716, b: 0.267 },
+                          { name: "Eosin", r: 0.093, g: 0.954, b: 0.283 },
+                        ],
+                      });
+                      setHistoDeconvStats(
+                        res.map((ch) => ({
+                          stain_name: ch.stain_name,
+                          width: ch.width,
+                          height: ch.height,
+                          mean_od:
+                            ch.optical_density.length > 0
+                              ? ch.optical_density.reduce((a, b) => a + Math.max(0, b), 0) /
+                                ch.optical_density.length
+                              : 0,
+                        }))
+                      );
+                      notif.success("Completed Beer-Lambert stain deconvolution.");
+                    } catch (e) {
+                      setError(String(e));
+                    }
+                  }}
+                  className="btn-glass w-full py-1.5 text-[10.5px] disabled:opacity-40"
+                >
+                  Deconvolve H&E (`histo_deconvolve`)
+                </button>
+                <button
+                  disabled={!activeAssetId || !(labelAssetId || activeAssetId)}
+                  onClick={async () => {
+                    try {
+                      const feats = await invoke<HistoMorphFeatureDto[]>("histo_extract_morphometry", {
+                        labelsAssetId: labelAssetId || activeAssetId,
+                        intensityAssetId: activeAssetId,
+                        calibration: {
+                          pixel_size_x: pixelSizeUm,
+                          pixel_size_y: pixelSizeUm,
+                          pixel_size_z: 1,
+                          unit_name: "µm",
+                          source: "UserDefined",
+                          origin_x: 0,
+                          origin_y: 0,
+                          is_calibrated: true,
+                        },
+                      });
+                      setHistoFeatures(feats);
+                      notif.success(`Extracted ${feats.length} morphometry feature(s).`);
+                    } catch (e) {
+                      setError(String(e));
+                    }
+                  }}
+                  className="btn-glass w-full py-1.5 text-[10.5px] text-[#32D5E8] disabled:opacity-40"
+                >
+                  Extract Morphometry (`histo_extract_morphometry`)
+                </button>
               </div>
             </div>
           )}
@@ -1105,6 +1476,111 @@ export default function Morphometry() {
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* ================= SCI-IMAGE & HISTOLOGY DASHBOARD ================= */}
+          {activeTab === "sci_histo" && (
+            <div className="flex-1 flex flex-col gap-3 min-h-0 overflow-y-auto">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="glass-card p-3 space-y-2">
+                  <div className="text-xs font-semibold text-[#E8EEF8]">Active Asset Inspection</div>
+                  {activeAssetId ? (
+                    (() => {
+                      const a = sciAssets.find((x) => x.asset_id === activeAssetId);
+                      if (!a) return null;
+                      return (
+                        <div className="text-[11px] font-mono space-y-1 text-[var(--text-3)]">
+                          <div>Name: <span className="text-[#E8EEF8]">{a.asset_name}</span></div>
+                          <div>Dims: {a.dimensions.width} × {a.dimensions.height} ({a.dimensions.channels} ch)</div>
+                          <div>Type: {a.pixel_type} • Color: {a.color_model}</div>
+                          {pxValues && (
+                            <div className="text-[#32D5E8]">
+                              Pixel ({pxInspectX}, {pxInspectY}): [{pxValues.map((v) => v.toFixed(1)).join(", ")}]
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div className="text-xs text-[var(--text-5)]">Open a scientific image asset to inspect buffers.</div>
+                  )}
+                </div>
+
+                <div className="glass-card p-3 space-y-2">
+                  <div className="text-xs font-semibold text-[#E8EEF8]">Intensity Histogram</div>
+                  {sciHistogram && sciHistogram.bins.length > 0 ? (
+                    <svg viewBox="0 0 256 60" className="w-full h-16 bg-black/30 rounded-lg p-1">
+                      {sciHistogram.bins.map((b, i) => {
+                        const maxB = Math.max(1, ...sciHistogram.bins);
+                        const h = (b / maxB) * 54;
+                        const w = 256 / sciHistogram.bins.length;
+                        return (
+                          <rect
+                            key={i}
+                            x={i * w}
+                            y={58 - h}
+                            width={Math.max(1, w - 0.5)}
+                            height={h}
+                            fill="#32D5E8"
+                            fillOpacity={0.75}
+                          />
+                        );
+                      })}
+                    </svg>
+                  ) : (
+                    <div className="text-xs text-[var(--text-5)]">Click Histogram on an active asset.</div>
+                  )}
+                </div>
+              </div>
+
+              {histoDeconvStats.length > 0 && (
+                <div className="glass-card p-3 space-y-1.5">
+                  <div className="text-xs font-semibold text-[#E8EEF8]">Deconvolution Channel Optical Density</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {histoDeconvStats.map((d) => (
+                      <StatBox
+                        key={d.stain_name}
+                        label={d.stain_name}
+                        value={`Mean OD: ${d.mean_od.toFixed(4)}`}
+                        color="text-[#32D5E8]"
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {histoFeatures.length > 0 && (
+                <div className="glass-card p-3 flex-1 min-h-0 flex flex-col">
+                  <div className="text-xs font-semibold text-[#E8EEF8] mb-2">
+                    Extracted Morphometry Features ({histoFeatures.length})
+                  </div>
+                  <div className="flex-1 overflow-auto">
+                    <table className="w-full text-[11px] font-mono">
+                      <thead className="bg-white/[0.04] text-[var(--text-4)]">
+                        <tr>
+                          <th className="text-left px-2 py-1">ID</th>
+                          <th className="text-right px-2 py-1">Area (px²)</th>
+                          <th className="text-right px-2 py-1">Area (µm²)</th>
+                          <th className="text-right px-2 py-1">Circ</th>
+                          <th className="text-right px-2 py-1">Intensity</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {histoFeatures.slice(0, 100).map((f) => (
+                          <tr key={f.cell_id} className="border-t border-white/[0.05] text-[var(--text-2)]">
+                            <td className="px-2 py-1">{f.cell_id}</td>
+                            <td className="px-2 py-1 text-right">{f.area_px.toFixed(1)}</td>
+                            <td className="px-2 py-1 text-right">{f.area_microns?.toFixed(2) ?? "—"}</td>
+                            <td className="px-2 py-1 text-right">{f.circularity.toFixed(3)}</td>
+                            <td className="px-2 py-1 text-right">{f.mean_intensity.toFixed(1)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

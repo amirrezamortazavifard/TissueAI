@@ -13,6 +13,8 @@ import {
   SlidersHorizontal,
   Tag,
 } from "lucide-react";
+import { useAppSettings } from "../../../hooks/useAppSettings";
+import { defaultExportPath } from "../../../lib/exportPath";
 import {
   BatchImageResult,
   BatchSlidePreviewInfo,
@@ -40,6 +42,7 @@ export default function SlideInspector({
   onOpenInDetection,
   onNotify,
 }: SlideInspectorProps) {
+  const reportsDir = useAppSettings((s) => s.settings.reports_dir);
   const [displayDataUrl, setDisplayDataUrl] = useState<string>(slide.preview || "");
   const [imgDims, setImgDims] = useState<{ w: number; h: number }>({
     w: result?.image_width || slide.width || 0,
@@ -204,7 +207,10 @@ export default function SlideInspector({
     if (!cv) return;
     try {
       const savePath = await save({
-        defaultPath: `${slide.name.replace(/\.[^.]+$/, "")}_annotated.png`,
+        defaultPath: defaultExportPath(
+          reportsDir,
+          `${slide.name.replace(/\.[^.]+$/, "")}_annotated.png`
+        ),
         filters: [{ name: "PNG Image", extensions: ["png"] }],
       });
       if (!savePath) return;

@@ -23,6 +23,9 @@ import {
   FolderOpen,
   ArrowRight,
   X,
+  ClipboardList,
+  BookOpen,
+  LayoutGrid,
 } from "lucide-react";
 
 interface PaletteItem {
@@ -37,6 +40,9 @@ interface PaletteItem {
 
 const STATIC_ITEMS: PaletteItem[] = [
   { id: "home", label: "Overview & Projects", subtitle: "Home dashboard, hardware telemetry & cases", category: "Workspaces", route: "/", icon: <Home size={15} /> },
+  { id: "worklist", label: "Pathologist Worklist", subtitle: "Case-centric worklist, specimens, slides & report drafts", category: "Workspaces", route: "/worklist", icon: <ClipboardList size={15} /> },
+  { id: "knowledge", label: "Pathology Knowledge Library", subtitle: "WHO/IARC, CAP, ICCR, DICOM, FHIR & OpenSlide source registry", category: "Workspaces", route: "/knowledge", icon: <BookOpen size={15} /> },
+  { id: "ai-apps", label: "AI Application Registry", subtitle: "Installed pathology models, intended use & specialist roadmap", category: "Workspaces", route: "/ai-apps", icon: <LayoutGrid size={15} /> },
   { id: "agent", label: "Agent Workspace & AI Chat", subtitle: "Unified WSI slide inspector + multimodal chat", category: "Workspaces", route: "/agent-workspace", icon: <Bot size={15} /> },
   { id: "detection", label: "Cell Object Detection", subtitle: "ONNX / YOLOX detection with tiling & ROI export", category: "Workspaces", route: "/detection", icon: <Microscope size={15} /> },
   { id: "segmentation", label: "Tissue Segmentation", subtitle: "Semantic masks, thresholding & region stats", category: "Workspaces", route: "/segmentation", icon: <Layers size={15} /> },

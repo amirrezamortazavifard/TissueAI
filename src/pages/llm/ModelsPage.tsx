@@ -47,6 +47,13 @@ export default function ModelsPage() {
     initialTabParam && VALID_TABS.includes(initialTabParam) ? initialTabParam : "remote"
   );
 
+  useEffect(() => {
+    const param = searchParams.get("tab") as Tab | null;
+    if (param && VALID_TABS.includes(param) && param !== tab) {
+      setTabState(param);
+    }
+  }, [searchParams]);
+
   const setTab = useCallback(
     (nextTab: Tab) => {
       setTabState(nextTab);

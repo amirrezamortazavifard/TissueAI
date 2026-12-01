@@ -29,6 +29,10 @@ const LlmModelsPage = lazy(() => import("./pages/llm/ModelsPage"));
 const LlmMonitoring = lazy(() => import("./pages/llm/Monitoring"));
 const LlmSettings = lazy(() => import("./pages/llm/Settings"));
 const ProjectPage = lazy(() => import("./pages/project/ProjectPage"));
+const WorklistPage = lazy(() => import("./pages/pathology/WorklistPage"));
+const CaseWorkspacePage = lazy(() => import("./pages/pathology/CaseWorkspacePage"));
+const KnowledgeLibraryPage = lazy(() => import("./pages/pathology/KnowledgeLibraryPage"));
+const AiAppsPage = lazy(() => import("./pages/pathology/AiAppsPage"));
 
 function LegacyChatThreadRedirect() {
   const { threadId } = useParams<{ threadId: string }>();
@@ -254,6 +258,39 @@ function App() {
         />
         <Route path="agent-settings" element={<Navigate to="/llm" replace />} />
         <Route path="mcp-settings" element={<Navigate to="/llm?tab=mcp" replace />} />
+        <Route
+          path="worklist"
+          element={
+            <Suspense fallback={<PageLoader />}>
+              <WorklistPage />
+            </Suspense>
+          }
+        />
+        <Route path="pathologist" element={<Navigate to="/worklist" replace />} />
+        <Route
+          path="cases/:caseId"
+          element={
+            <Suspense fallback={<PageLoader />}>
+              <CaseWorkspacePage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="knowledge"
+          element={
+            <Suspense fallback={<PageLoader />}>
+              <KnowledgeLibraryPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="ai-apps"
+          element={
+            <Suspense fallback={<PageLoader />}>
+              <AiAppsPage />
+            </Suspense>
+          }
+        />
       </Route>
       <Route path="/project/:projectId" element={<ChatLayout />}>
         <Route index element={

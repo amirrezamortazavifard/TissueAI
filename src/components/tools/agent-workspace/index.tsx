@@ -29,6 +29,8 @@ import {
 import { createImageAttachment } from "@/types/attachment";
 import { usePrompt } from "@/hooks/usePrompt";
 import { useWelcomePrompt } from "@/stores/welcome-prompt-store";
+import { useCaseContextStore } from "@/stores/case-context-store";
+import type { PathologyCase } from "@/types/pathology";
 import ThreadDetail from "@/pages/llm/ThreadDetail";
 
 import {
@@ -662,6 +664,46 @@ export default function AgentWorkspaceMain() {
           <FolderOpen size={13} />
           <span>{workspaceShortName}</span>
         </button>
+
+        {useCaseContextStore.getState().activeContext && (
+          <button
+            type="button"
+            className="aw-header-pill active"
+            onClick={async () => {
+              const ctx = useCaseContextStore.getState().activeContext;
+              if (!ctx) return;
+              try {
+                const c = await invoke<PathologyCase>("case_get", { caseId: ctx.caseId });
+                const obsSummary =
+                  c.observations.length > 0
+                    ? c.observations.map((o) => `- [${o.category}] ${o.text}`).join("\n")
+                    : "- None recorded yet";
+                const ancSummary =
+                  c.ancillary_tests.length > 0
+                    ? c.ancillary_tests.map((t) => `- ${t.test_name} (${t.category}): ${t.status}`).join("\n")
+                    : "- None recorded";
+                const promptText =
+                  `[Pathology Case Context — Verified Records Only]\n` +
+                  `Accession: ${c.accession_number} | Patient Ref: ${c.patient.pseudonym_id}\n` +
+                  `Title: ${c.title} | Specialty: ${c.specialty_domain} | Status: ${c.status}\n` +
+                  `Clinical History: ${c.clinical_history || "Not provided"}\n` +
+                  `Selected Slide: ${ctx.slideLabel || "None"} (${ctx.stainName || "Unknown stain"})\n` +
+                  `Observations:\n${obsSummary}\n` +
+                  `Ancillary Studies:\n${ancSummary}\n\n` +
+                  `Instructions: Based ONLY on the verified data above, distinguish what was supplied vs. what is missing, suggest differential considerations or next review questions with uncertainty, and do NOT invent findings or finalize a diagnosis.`;
+                usePrompt.getState().setPrompt(promptText);
+                if (viewMode === "slide") setViewMode("split");
+                notif.success(`Inserted verified context for ${c.accession_number}`);
+              } catch (err) {
+                notif.error(`Failed to load case context: ${String(err)}`);
+              }
+            }}
+            title="Insert verified case summary, observations & ancillary studies into Pathology Copilot prompt"
+          >
+            <Sparkles size={13} />
+            <span>Case Context</span>
+          </button>
+        )}
 
         <div style={{ flex: 1 }} />
 

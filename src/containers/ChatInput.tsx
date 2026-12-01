@@ -2215,15 +2215,32 @@ const ChatInput = memo(function ChatInput({
                       <Button
                           variant="ghost"
                           size="icon-xs"
+                          className={cn(parsePreference === 'embeddings' && 'text-primary')}
+                          onClick={() => {
+                            const next = parsePreference === 'embeddings' ? 'auto' : 'embeddings'
+                            useAttachments.getState().setParseMode(next)
+                            toast.info(
+                              next === 'embeddings'
+                                ? 'Document attachments will use Embeddings retrieval'
+                                : 'Document attachments set to Auto parse mode'
+                            )
+                          }}
                         >
                         <IconCodeCircle2
                           size={18}
-                          className="text-muted-foreground"
+                          className={cn(
+                            'text-muted-foreground',
+                            parsePreference === 'embeddings' && 'text-primary'
+                          )}
                         />
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>
-                      <p>{t('embeddings')}</p>
+                      <p>
+                        {parsePreference === 'embeddings'
+                          ? `${t('embeddings')} (Active — click to switch to Auto)`
+                          : `${t('embeddings')} (Click to force Embeddings mode)`}
+                      </p>
                     </TooltipContent>
                   </Tooltip>
                 )}

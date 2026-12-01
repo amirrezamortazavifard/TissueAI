@@ -24,8 +24,7 @@ import {
   useMemo,
   useState,
 } from 'react'
-// TODO: 'streamdown' package is not installed. Using plain text rendering as fallback.
-// import { Streamdown } from 'streamdown'
+import { Streamdown } from 'streamdown'
 import { Shimmer } from './shimmer'
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -241,8 +240,7 @@ export const ChainOfThoughtText = memo(
       {...props}
     >
       <div className="ml-2 pl-4 border-l-2 border-dotted">
-        {/* TODO: Replace with Streamdown when package is installed */}
-        <span>{children}</span>
+        <Streamdown>{children}</Streamdown>
       </div>
     </CollapsibleContent>
   )

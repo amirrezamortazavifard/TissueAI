@@ -1,3 +1,15 @@
+export type DetectionEngineMode = "onnx" | "exemplar";
+
+export interface ExemplarBoxInput {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  negative: boolean;
+  label?: string;
+}
+
 export interface BoundingBox {
   x: number;
   y: number;
@@ -61,7 +73,7 @@ export interface DetectionImageInfo {
 }
 
 export type DetectionSortKey = "confidence" | "index" | "class" | "area";
-export type DetectionExportFormat = "csv" | "json" | "coco" | "yolo" | "geojson";
+export type DetectionExportFormat = "csv" | "json" | "coco" | "yolo" | "geojson" | "html";
 
 export const CLASS_PALETTE: readonly string[] = [
   "#32D5E8", // Cyan

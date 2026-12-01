@@ -26,11 +26,14 @@ import {
   Grid,
   Cpu,
   UploadCloud,
+  FileCode2,
 } from "lucide-react";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useNotification } from "../../contexts/NotificationContext";
+import { defaultExportPath } from "../../lib/exportPath";
 import SlideInspector from "./multi-slide/SlideInspector";
 import BatchDashboardModal from "./multi-slide/BatchDashboardModal";
+import { buildMultiSlideHtmlReport } from "./multi-slide/multiSlideHtmlReport";
 import {
   BatchDetectionResult,
   BatchImageResult,
@@ -461,7 +464,10 @@ export default function MultiSlide() {
     if (resultsList.length === 0) return;
     try {
       const savePath = await save({
-        defaultPath: mode === "summary" ? "multislide_summary.csv" : "multislide_detections.csv",
+        defaultPath: defaultExportPath(
+          settings.reports_dir,
+          mode === "summary" ? "multislide_summary.csv" : "multislide_detections.csv"
+        ),
         filters: [{ name: "CSV File", extensions: ["csv"] }],
       });
       if (!savePath) return;
@@ -477,7 +483,7 @@ export default function MultiSlide() {
     if (resultsList.length === 0) return;
     try {
       const savePath = await save({
-        defaultPath: "multislide_report.json",
+        defaultPath: defaultExportPath(settings.reports_dir, "multislide_report.json"),
         filters: [{ name: "JSON File", extensions: ["json"] }],
       });
       if (!savePath) return;
@@ -497,6 +503,59 @@ export default function MultiSlide() {
       notif.success(`Saved JSON report to ${savePath}`);
     } catch (e) {
       notif.error(`JSON export failed: ${String(e)}`);
+    }
+  };
+
+  const exportHtml = async () => {
+    if (resultsList.length === 0) return;
+    try {
+      const savePath = await save({
+        defaultPath: defaultExportPath(settings.reports_dir, "multislide_cohort_report.html"),
+        filters: [{ name: "Interactive HTML Report", extensions: ["html", "htm"] }],
+      });
+      if (!savePath) return;
+
+      notif.info(`Embedding ${resultsList.length} slide image(s) into self-contained HTML...`);
+      const previewOverrides: Record<string, string> = {};
+      const batchSize = 6;
+      for (let i = 0; i < resultsList.length; i += batchSize) {
+        const chunk = resultsList.slice(i, i + batchSize);
+        const fetched = await Promise.all(
+          chunk.map((r) =>
+            invoke<BatchSlidePreviewInfo>("get_batch_slide_info", {
+              imagePath: r.file_path,
+              maxSize: 800,
+            }).catch(() => null)
+          )
+        );
+        for (let j = 0; j < chunk.length; j++) {
+          const hit = fetched[j];
+          const path = chunk[j].file_path;
+          if (hit?.preview_data_url) {
+            previewOverrides[path] = hit.preview_data_url;
+          } else {
+            const existing = images.find((im) => im.path === path)?.preview;
+            if (existing) previewOverrides[path] = existing;
+          }
+        }
+      }
+
+      const html = buildMultiSlideHtmlReport({
+        images,
+        results: resultsList,
+        previewOverrides,
+        modelName: selectedModel,
+        confidencePct: confidence,
+        nmsPct: nms,
+        tiled,
+        tileSize,
+        tileOverlap: 96,
+        provider,
+      });
+      await invoke("save_batch_export_file", { savePath, content: html });
+      notif.success(`Saved interactive HTML cohort report (${resultsList.length} slides)`);
+    } catch (e) {
+      notif.error(`HTML export failed: ${String(e)}`);
     }
   };
 
@@ -950,6 +1009,14 @@ export default function MultiSlide() {
                   <Download size={11} /> CSV
                 </button>
                 <button
+                  onClick={exportHtml}
+                  disabled={resultsList.length === 0}
+                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 text-[#20C997] border-[#20C997]/30 disabled:opacity-40"
+                  title="Export interactive cohort HTML report with live confidence slider, stacked charts & slide inspector"
+                >
+                  <FileCode2 size={11} /> HTML Report
+                </button>
+                <button
                   onClick={() => setShowDashboardModal(true)}
                   disabled={resultsList.length === 0}
                   className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 text-[#32D5E8] disabled:opacity-40"
@@ -1194,6 +1261,7 @@ export default function MultiSlide() {
           }}
           onExportCsv={(mode) => exportCsv(mode)}
           onExportJson={exportJson}
+          onExportHtml={exportHtml}
         />
       )}
     </div>

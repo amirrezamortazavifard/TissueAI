@@ -166,10 +166,12 @@ const modelsService: ServiceHubModels = {
   },
 
   async updateModelSettings(
-    _modelId: string,
-    _settings: Record<string, unknown>
+    modelId: string,
+    settings: Record<string, unknown>
   ): Promise<void> {
-    // No-op for now
+    const all = loadFromStorage<Record<string, Record<string, unknown>>>('model_settings', {})
+    all[modelId] = { ...(all[modelId] || {}), ...settings }
+    saveToStorage('model_settings', all)
   },
 
   async stopModel(_modelId: string): Promise<void> {
@@ -181,7 +183,18 @@ const modelsService: ServiceHubModels = {
   },
 
   async fetchModels() {
-    return []
+    try {
+      const models = await invoke<Array<{ id?: string; name: string; path: string; size_bytes?: number }>>(
+        'llm_list_installed_models'
+      )
+      return models.map((m) => ({
+        id: m.id || m.name,
+        providerId: 'llamacpp',
+        sizeBytes: m.size_bytes ?? null,
+      }))
+    } catch {
+      return []
+    }
   },
 
   async getMtpInfo() {
@@ -302,28 +315,150 @@ export function dispatchSystemEvent(event: string, data?: unknown): void {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// RAG Service
+// RAG Service (Local Chunk Store + Retrieval + Optional Local Embeddings)
 // ═══════════════════════════════════════════════════════════════════
+
+interface RagChunk {
+  id: string
+  scopeKey: string
+  docName: string
+  text: string
+}
+
+const RAG_CHUNKS_KEY = 'rag_chunks'
+
+function splitTextChunks(text: string, chunkSize = 1000, overlap = 150): string[] {
+  const clean = text.trim()
+  if (!clean) return []
+  const chunks: string[] = []
+  let i = 0
+  while (i < clean.length) {
+    chunks.push(clean.slice(i, i + chunkSize))
+    if (i + chunkSize >= clean.length) break
+    i += Math.max(200, chunkSize - overlap)
+  }
+  return chunks
+}
+
+function scoreChunk(query: string, text: string): number {
+  const terms = query
+    .toLowerCase()
+    .split(/[^a-z0-9_\u0600-\u06ff]+/)
+    .filter((w) => w.length > 1)
+  if (terms.length === 0) return 0
+  const hay = text.toLowerCase()
+  let hits = 0
+  for (const term of terms) {
+    if (hay.includes(term)) hits += 1
+  }
+  return hits / terms.length
+}
 
 const ragService: ServiceHubRag = {
   async getTools() {
-    return []
+    return [
+      {
+        name: 'retrieve',
+        description: 'Search indexed document attachments for passages relevant to a query.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Search query or keywords' },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'list_attachments',
+        description: 'List indexed document attachments available in this thread or project.',
+        inputSchema: {
+          type: 'object',
+          properties: {},
+        },
+      },
+    ]
   },
 
   async getToolNames() {
-    return []
+    return ['retrieve', 'list_attachments']
   },
 
-  async callTool(_params) {
-    return { error: 'RAG not configured' }
+  async callTool(params) {
+    const scopeKey =
+      params.scope === 'project' && params.projectId
+        ? `project:${params.projectId}`
+        : `thread:${params.threadId}`
+    const chunks = loadFromStorage<RagChunk[]>(RAG_CHUNKS_KEY, []).filter(
+      (c) => c.scopeKey === scopeKey
+    )
+
+    if (params.toolName === 'list_attachments') {
+      const names = [...new Set(chunks.map((c) => c.docName))]
+      return {
+        content: names.length > 0 ? names.join('\n') : 'No indexed attachments in this scope.',
+      }
+    }
+
+    if (params.toolName === 'retrieve') {
+      const args = (params.arguments ?? {}) as { query?: string }
+      const query = String(args.query ?? '').trim()
+      if (!query) return { content: 'Please provide a search query.' }
+      const ranked = chunks
+        .map((c) => ({ chunk: c, score: scoreChunk(query, c.text) }))
+        .filter((r) => r.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5)
+      if (ranked.length === 0) {
+        return { content: 'No matching passages found in indexed attachments.' }
+      }
+      return {
+        content: ranked
+          .map(
+            (r, idx) =>
+              `[${idx + 1}] ${r.chunk.docName} (relevance ${(r.score * 100).toFixed(0)}%):\n${r.chunk.text}`
+          )
+          .join('\n\n---\n\n'),
+      }
+    }
+
+    return { error: `Unknown RAG tool: ${params.toolName}` }
   },
 
-  async parseDocument(_path: string, _fileType?: string) {
-    return undefined
+  async parseDocument(path: string, _fileType?: string) {
+    try {
+      const content = await invoke<string>('read_text_file', { path })
+      return content
+    } catch {
+      return undefined
+    }
   },
 
-  async embed() {
-    return []
+  async embed(texts: string[]) {
+    if (!texts.length) return []
+    try {
+      const srv = await invoke<{ type: string; port?: number }>('llm_get_server_status')
+      if (srv.type === 'running' && srv.port) {
+        const res = await httpFetch(`http://127.0.0.1:${srv.port}/v1/embeddings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: texts }),
+        })
+        if (res.ok) {
+          const json = (await res.json()) as { data?: Array<{ embedding: number[] }> }
+          if (json.data) return json.data.map((d) => d.embedding)
+        }
+      }
+    } catch {
+      // Fallback below when local embedding endpoint is inactive
+    }
+    return texts.map((t) => {
+      const vec = new Array<number>(64).fill(0)
+      for (let i = 0; i < t.length; i++) {
+        vec[t.charCodeAt(i) % 64] += 1
+      }
+      const norm = Math.hypot(...vec) || 1
+      return vec.map((v) => v / norm)
+    })
   },
 }
 
@@ -374,14 +509,44 @@ const uploadsService: ServiceHubUploads = {
     return { id: crypto.randomUUID() }
   },
 
-  async ingestFileAttachment(_threadId: string, doc: unknown) {
-    const d = (doc ?? {}) as { size?: number; chunkCount?: number }
-    return { id: crypto.randomUUID(), size: d.size, chunkCount: d.chunkCount }
+  async ingestFileAttachment(threadId: string, doc: unknown) {
+    const d = (doc ?? {}) as { name?: string; path?: string; size?: number; inlineContent?: string }
+    const text =
+      d.inlineContent || (d.path ? await ragService.parseDocument?.(d.path) : undefined) || ''
+    const chunks = splitTextChunks(text)
+    if (chunks.length > 0) {
+      const existing = loadFromStorage<RagChunk[]>(RAG_CHUNKS_KEY, [])
+      const scopeKey = `thread:${threadId}`
+      const docName = d.name || d.path || 'Document'
+      const appended = chunks.map((chunkText, i) => ({
+        id: `${docName}_${i}_${crypto.randomUUID()}`,
+        scopeKey,
+        docName,
+        text: chunkText,
+      }))
+      saveToStorage(RAG_CHUNKS_KEY, [...existing, ...appended])
+    }
+    return { id: crypto.randomUUID(), size: d.size ?? text.length, chunkCount: chunks.length }
   },
 
-  async ingestFileAttachmentForProject(_projectId: string, doc: unknown) {
-    const d = (doc ?? {}) as { size?: number; chunkCount?: number }
-    return { id: crypto.randomUUID(), size: d.size, chunkCount: d.chunkCount }
+  async ingestFileAttachmentForProject(projectId: string, doc: unknown) {
+    const d = (doc ?? {}) as { name?: string; path?: string; size?: number; inlineContent?: string }
+    const text =
+      d.inlineContent || (d.path ? await ragService.parseDocument?.(d.path) : undefined) || ''
+    const chunks = splitTextChunks(text)
+    if (chunks.length > 0) {
+      const existing = loadFromStorage<RagChunk[]>(RAG_CHUNKS_KEY, [])
+      const scopeKey = `project:${projectId}`
+      const docName = d.name || d.path || 'Document'
+      const appended = chunks.map((chunkText, i) => ({
+        id: `${docName}_${i}_${crypto.randomUUID()}`,
+        scopeKey,
+        docName,
+        text: chunkText,
+      }))
+      saveToStorage(RAG_CHUNKS_KEY, [...existing, ...appended])
+    }
+    return { id: crypto.randomUUID(), size: d.size ?? text.length, chunkCount: chunks.length }
   },
 }
 
@@ -450,9 +615,24 @@ export const defaultServiceHub: ServiceHub = {
   uploads: () => uploadsService,
   projects: () => projectsService,
   assistants: () => ({
-    createAssistant: async (a) => a,
-    deleteAssistant: async () => {},
-    getAssistants: async () => [],
+    createAssistant: async (a) => {
+      const list = loadFromStorage<Array<{ id?: string }>>('assistants', [])
+      const item = a as { id?: string }
+      const idx = list.findIndex((x) => x.id && x.id === item.id)
+      if (idx >= 0) list[idx] = item
+      else list.push(item)
+      saveToStorage('assistants', list)
+      return a
+    },
+    deleteAssistant: async (a) => {
+      const item = a as { id?: string }
+      const list = loadFromStorage<Array<{ id?: string }>>('assistants', [])
+      saveToStorage(
+        'assistants',
+        list.filter((x) => x.id !== item?.id)
+      )
+    },
+    getAssistants: async () => loadFromStorage<unknown[]>('assistants', []),
   }),
   path: () => ({
     sep: () => '/',

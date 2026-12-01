@@ -20,6 +20,8 @@ pub mod spatial_analysis;
 pub mod skeleton;
 pub mod workflow;
 pub mod settings;
+pub mod pathology;
+pub mod onnx_manager;
 
 
 

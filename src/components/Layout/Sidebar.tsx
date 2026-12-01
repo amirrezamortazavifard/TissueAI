@@ -18,6 +18,9 @@ import {
   Settings,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
+  BookOpen,
+  LayoutGrid,
 } from "lucide-react";
 import Logo from "../ui/Logo";
 
@@ -36,6 +39,9 @@ const navGroups: NavGroup[] = [
     name: "Workspace",
     items: [
       { to: "/", icon: <Home size={18} />, label: "Home" },
+      { to: "/worklist", icon: <ClipboardList size={18} />, label: "Pathologist Worklist" },
+      { to: "/knowledge", icon: <BookOpen size={18} />, label: "Knowledge Library" },
+      { to: "/ai-apps", icon: <LayoutGrid size={18} />, label: "AI Applications" },
     ],
   },
   {
@@ -167,7 +173,7 @@ export default function Sidebar() {
       {/* Footer Info */}
       <div className={`px-4 pt-3 border-t border-white/[0.07] relative z-10 flex items-center ${collapsed ? "justify-center" : "justify-between"}`}>
         {!collapsed && (
-          <div className="text-[10px] text-[#607085] font-mono">v1.0.0 • Desktop</div>
+          <div className="text-[10px] text-[#607085] font-mono">v2.0.0 • Desktop</div>
         )}
         <div className="text-[9px] text-[#32D5E8] font-mono font-medium">Ready</div>
       </div>

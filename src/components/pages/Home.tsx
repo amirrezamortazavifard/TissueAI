@@ -60,6 +60,9 @@ export default function Home() {
     serverStatus: "offline",
   });
 
+  const [showNewProjModal, setShowNewProjModal] = useState(false);
+  const [newProjName, setNewProjName] = useState("");
+  const [newProjDesc, setNewProjDesc] = useState("Digital Pathology Investigation");
   const [currentProject, setCurrentProject] = useState<any>(null);
   const [recentProjects, setRecentProjects] = useState<ProjectSummary[]>([]);
   const [recentSlides, setRecentSlides] = useState<RecentSlide[]>([]);
@@ -140,7 +143,10 @@ export default function Home() {
       try {
         const jobs: any[] = await invoke("job_list");
         if (isMounted && Array.isArray(jobs)) {
-          const running = jobs.filter((j) => j.status === "Running" || j.status === "Queued").length;
+          const running = jobs.filter((j) => {
+            const st = (j.status || "").toLowerCase();
+            return st === "running" || st === "queued";
+          }).length;
           setActiveJobsCount(running);
         }
       } catch {
@@ -257,25 +263,32 @@ export default function Home() {
     }
   };
 
-  const handleCreateProject = async () => {
+  const handleCreateProject = () => {
+    setNewProjName("");
+    setNewProjDesc("Digital Pathology Investigation");
+    setShowNewProjModal(true);
+  };
+
+  const confirmCreateProject = async () => {
     try {
       const selected = await open({ directory: true, multiple: false });
       if (!selected) return;
       const projPath = Array.isArray(selected) ? selected[0] : selected;
-      const projName = "New Pathology Case";
+      const projName = newProjName.trim() || "Pathology Case";
       const proj: any = await invoke("project_create", {
         name: projName,
         dirPath: projPath,
-        description: "Digital Pathology Investigation",
+        description: newProjDesc.trim() || "Digital Pathology Investigation",
       });
       setCurrentProject(proj);
+      setShowNewProjModal(false);
 
       const newRecent: ProjectSummary = {
         id: proj.id,
         name: proj.name,
         description: proj.description,
         dir_path: projPath,
-        image_count: 0,
+        image_count: proj.images?.length || 0,
         last_opened: new Date().toLocaleDateString(),
       };
       const updated = [newRecent, ...recentProjects.filter((p) => p.id !== proj.id)].slice(0, 5);
@@ -283,6 +296,46 @@ export default function Home() {
       localStorage.setItem("tissueai_recent_projects", JSON.stringify(updated));
     } catch (e) {
       console.error("Create project error:", e);
+    }
+  };
+
+  const handleAddImageToProject = async () => {
+    if (!currentProject) return;
+    try {
+      const selected = await open({
+        multiple: true,
+        filters: [
+          {
+            name: "Pathology Slides",
+            extensions: ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "svs", "ndpi", "webp"],
+          },
+        ],
+      });
+      if (!selected) return;
+      const paths = Array.isArray(selected) ? selected : [selected];
+      let updatedProj = currentProject;
+      for (const filePath of paths) {
+        const fileName = filePath.split(/[/\\]/).pop() || filePath;
+        const ext = fileName.split(".").pop()?.toLowerCase() || "png";
+        updatedProj = await invoke("project_add_image", {
+          image: {
+            id: crypto.randomUUID(),
+            file_path: filePath,
+            file_name: fileName,
+            format: ext.toUpperCase(),
+            width: 0,
+            height: 0,
+            mpp_x: null,
+            mpp_y: null,
+            magnification: null,
+            added_at: new Date().toISOString(),
+          },
+          datasetId: null,
+        });
+      }
+      setCurrentProject(updatedProj);
+    } catch (e) {
+      console.error("Add image to project error:", e);
     }
   };
 
@@ -483,6 +536,7 @@ export default function Home() {
 
           <div className="my-3">
             {currentProject ? (
+              <div>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-bold text-[#E8EEF8]">{currentProject.name}</h3>
@@ -498,6 +552,12 @@ export default function Home() {
                 </div>
                 <div className="flex items-center gap-2">
                   <button
+                    onClick={handleAddImageToProject}
+                    className="btn-glass text-xs px-3 py-1.5 flex items-center gap-1 text-emerald-400"
+                  >
+                    <FileUp size={12} /> Add Slide
+                  </button>
+                  <button
                     onClick={() => navigate("/morphometry")}
                     className="btn-glass text-xs px-3 py-1.5"
                   >
@@ -510,6 +570,26 @@ export default function Home() {
                     Open Workspace →
                   </button>
                 </div>
+              </div>
+              {Array.isArray(currentProject.images) && currentProject.images.length > 0 && (
+                <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex flex-wrap gap-1.5">
+                  {currentProject.images.slice(0, 6).map((img: { id: string; file_name: string; file_path: string }) => (
+                    <button
+                      key={img.id}
+                      onClick={() => navigate("/detection", { state: { slidePath: img.file_path } })}
+                      className="px-2 py-1 rounded-md text-[10px] bg-white/[0.03] hover:bg-[#32D5E8]/15 border border-white/[0.07] text-[#E8EEF8] truncate max-w-[180px]"
+                      title={img.file_path}
+                    >
+                      {img.file_name}
+                    </button>
+                  ))}
+                  {currentProject.images.length > 6 && (
+                    <span className="text-[10px] text-[#8998AE] self-center">
+                      +{currentProject.images.length - 6} more
+                    </span>
+                  )}
+                </div>
+              )}
               </div>
             ) : (
               <div className="py-1.5 flex flex-wrap items-center justify-between gap-3">
@@ -819,6 +899,57 @@ export default function Home() {
           ))}
         </div>
       </div>
+      {showNewProjModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="glass-card-static w-full max-w-md rounded-2xl p-5 border border-white/10 bg-[#101827] space-y-4">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#E8EEF8]">
+              <FolderPlus size={16} className="text-[#32D5E8]" /> Create New Pathology Case
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="text-[11px] font-medium text-[#8998AE] block mb-1">
+                  Case / Project Name
+                </label>
+                <input
+                  type="text"
+                  value={newProjName}
+                  onChange={(e) => setNewProjName(e.target.value)}
+                  placeholder="e.g. Purkinje Cell Morphology — Case 04"
+                  className="glass-input w-full text-xs"
+                  autoFocus
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-medium text-[#8998AE] block mb-1">
+                  Description
+                </label>
+                <input
+                  type="text"
+                  value={newProjDesc}
+                  onChange={(e) => setNewProjDesc(e.target.value)}
+                  className="glass-input w-full text-xs"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowNewProjModal(false)}
+                className="btn-glass text-xs px-3 py-1.5"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmCreateProject}
+                className="btn-accent text-xs px-3.5 py-1.5 font-semibold"
+              >
+                Choose Folder & Create
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

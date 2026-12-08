@@ -72,6 +72,7 @@ interface AnnotateTabProps {
   setViewPrefs: React.Dispatch<React.SetStateAction<AnnotateViewPrefs>>;
   onOpenImages: () => void;
   onOpenDir: () => void;
+  onImportDataset?: () => void;
   onSelectImage: (idx: number) => void;
   onSaveLabels: () => Promise<boolean>;
   onImportFromRois: () => Promise<void>;
@@ -99,6 +100,7 @@ export default function AnnotateTab({
   setViewPrefs,
   onOpenImages,
   onOpenDir,
+  onImportDataset,
   onSelectImage,
   onSaveLabels,
   onImportFromRois,
@@ -1178,6 +1180,15 @@ export default function AnnotateTab({
         <button onClick={onOpenDir} style={btnSecondary} title="Open image directory">
           <FolderOpen size={14} /> Open Folder
         </button>
+        {onImportDataset && (
+          <button
+            onClick={onImportDataset}
+            style={btnSecondary}
+            title="Import external YOLO (data.yaml), COCO (.json), or PNG Mask dataset"
+          >
+            <Download size={14} /> Import YOLO/COCO
+          </button>
+        )}
         <div style={{ width: 1, height: 18, background: UI.borderStrong }} />
 
         <button
@@ -1485,13 +1496,18 @@ export default function AnnotateTab({
                   Supports PNG, JPEG, TIFF, BMP &amp; WebP with LabelMe JSON auto-sync.
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+              <div style={{ display: "flex", gap: 8, marginTop: 4, flexWrap: "wrap", justifyContent: "center" }}>
                 <button type="button" onClick={onOpenImages} style={btnPrimary}>
                   <FileImage size={14} /> Open Images
                 </button>
                 <button type="button" onClick={onOpenDir} style={btnSecondary}>
                   <FolderOpen size={14} /> Open Folder
                 </button>
+                {onImportDataset && (
+                  <button type="button" onClick={onImportDataset} style={btnSecondary}>
+                    <Download size={14} /> Import YOLO / COCO
+                  </button>
+                )}
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 6, marginTop: 4 }}>
                 {["R Box", "P Poly", "B Brush", "C Circle", "E Edit", "Space+Drag Pan"].map((sc) => (

@@ -41,6 +41,7 @@ import {
 } from "./types";
 
 interface PredictTabProps {
+  isActive?: boolean;
   images: ImageItem[];
   selImgIdx: number;
   shapes: LabelmeShape[];
@@ -73,6 +74,7 @@ interface PredictTabProps {
 }
 
 export default function PredictTab({
+  isActive = true,
   images,
   selImgIdx,
   shapes,
@@ -174,6 +176,7 @@ export default function PredictTab({
             `${defaultOutputBase}/yolox`,
             `${defaultOutputBase}/ssd`,
             `${defaultOutputBase}/pixel_segmentation`,
+            `${defaultOutputBase}/ultralytics`,
           ]
         : null;
       const items = await invoke<TrainableModelListItem[]>("list_trainable_models", {
@@ -304,11 +307,14 @@ export default function PredictTab({
       ctx.restore();
     }
 
+    const invScale = Math.max(0.55, 100 / Math.max(zoom, 15));
+    const lwBase = Math.max(1.5, 2 * invScale);
+
     // Optional dashed Ground Truth overlay for comparison
     if (showGtOverlay && !isPixelInfer) {
       ctx.save();
-      ctx.setLineDash([6, 4]);
-      ctx.lineWidth = 2;
+      ctx.setLineDash([6 * invScale, 4 * invScale]);
+      ctx.lineWidth = lwBase;
       ctx.strokeStyle = "#20C997";
       shapes.forEach((s) => {
         const b = shapeToPixelBox(s, img.width, img.height);
@@ -324,26 +330,31 @@ export default function PredictTab({
         const isHovered = idx === hoveredBoxIdx || idx === selectedBoxIdx;
         const color = getShapeColor(b.class_name, classes);
         ctx.save();
-        ctx.strokeStyle = isHovered ? "#FFFFFF" : color;
-        ctx.lineWidth = isHovered ? 4 : 2.5;
         if (isHovered) {
-          ctx.shadowColor = color;
-          ctx.shadowBlur = 10;
+          ctx.strokeStyle = "#080D18";
+          ctx.lineWidth = lwBase * 2.5;
+          ctx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
         }
+        ctx.strokeStyle = isHovered ? "#FFFFFF" : color;
+        ctx.lineWidth = isHovered ? lwBase * 1.45 : lwBase;
         ctx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
 
         const labelText = `${b.class_name} ${(b.confidence * 100).toFixed(0)}%`;
-        ctx.font = "bold 12px Inter, sans-serif";
-        const tw = ctx.measureText(labelText).width;
-        const ty = Math.max(0, b.y1 - 20);
+        const fontSize = Math.round(11 * invScale);
+        ctx.font = `700 ${fontSize}px Inter, sans-serif`;
+        const padX = 5 * invScale;
+        const th = fontSize + 6 * invScale;
+        const tw = ctx.measureText(labelText).width + padX * 2;
+        const tx = Math.max(0, Math.min(cv.width - tw, b.x1));
+        const ty = b.y1 >= th ? b.y1 - th : Math.min(cv.height - th, b.y1);
         ctx.fillStyle = color;
-        ctx.fillRect(b.x1, ty, tw + 10, 20);
+        ctx.fillRect(tx, ty, tw, th);
         ctx.fillStyle = contrastTextForHex(color);
-        ctx.fillText(labelText, b.x1 + 5, ty + 14);
+        ctx.fillText(labelText, tx + padX, ty + fontSize + 1 * invScale);
         ctx.restore();
       });
     }
-  }, [detectedBoxes, classes, shapes, showGtOverlay, isPixelInfer, maskOpacity, imgRef, hoveredBoxIdx, selectedBoxIdx, imageTick]);
+  }, [detectedBoxes, classes, shapes, showGtOverlay, isPixelInfer, maskOpacity, imgRef, hoveredBoxIdx, selectedBoxIdx, imageTick, zoom]);
 
   // Sync pixel overlay image reference cleanly whenever pixelResult changes (or clears on slide switch!)
   useEffect(() => {
@@ -360,24 +371,26 @@ export default function PredictTab({
     ov.src = pixelResult.overlay_data_url;
   }, [pixelResult, drawInferenceOverlay]);
 
-  // Reset box selection and auto-fit newly loaded image on Predict canvas
-  const lastAutoFitTickRef = useRef(-1);
+  // Reset box selection and auto-fit newly loaded image on Predict canvas when visible
+  const lastAutoFitKeyRef = useRef("");
   useEffect(() => {
     setHoveredBoxIdx(-1);
     setSelectedBoxIdx(-1);
-    if (selImgIdx < 0 || imageTick === 0 || lastAutoFitTickRef.current === imageTick) return;
-    lastAutoFitTickRef.current = imageTick;
+    if (!isActive || selImgIdx < 0 || imageTick === 0) return;
+    const fitKey = `${selImgIdx}:${imageTick}`;
+    if (lastAutoFitKeyRef.current === fitKey) return;
     const t = window.setTimeout(() => {
       const c = containerRef.current;
       const img = imgRef.current;
-      if (!c || !img || img.width === 0) return;
+      if (!c || !img || img.width === 0 || c.clientWidth < 60 || c.clientHeight < 60) return;
+      lastAutoFitKeyRef.current = fitKey;
       const pct = Math.floor(
         Math.min((c.clientWidth - 32) / img.width, (c.clientHeight - 32) / img.height) * 100
       );
       setZoom(Math.max(15, Math.min(400, pct)));
-    }, 25);
+    }, 30);
     return () => window.clearTimeout(t);
-  }, [selImgIdx, imageTick, imgRef, setZoom]);
+  }, [isActive, selImgIdx, imageTick, imgRef, setZoom]);
 
   useEffect(() => {
     drawInferenceOverlay();
@@ -391,17 +404,21 @@ export default function PredictTab({
       if (!sel) return;
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const rect = el.getBoundingClientRect();
+      const cv = inferCanvasRef.current;
+      const rect = (cv || el).getBoundingClientRect();
       const offsetX = e.clientX - rect.left;
       const offsetY = e.clientY - rect.top;
-      const contentX = el.scrollLeft + offsetX;
-      const contentY = el.scrollTop + offsetY;
       setPredictPrefs((p) => {
         const nextZoom = Math.max(15, Math.min(500, Math.round(p.zoom * factor)));
         const scaleChange = nextZoom / (p.zoom || 100);
         requestAnimationFrame(() => {
-          el.scrollLeft = contentX * scaleChange - offsetX;
-          el.scrollTop = contentY * scaleChange - offsetY;
+          if (cv) {
+            const cRect = el.getBoundingClientRect();
+            const newLeft = el.scrollLeft + offsetX * (scaleChange - 1);
+            const newTop = el.scrollTop + offsetY * (scaleChange - 1);
+            if (cv.clientWidth * scaleChange > cRect.width) el.scrollLeft = Math.max(0, newLeft);
+            if (cv.clientHeight * scaleChange > cRect.height) el.scrollTop = Math.max(0, newTop);
+          }
         });
         return { ...p, zoom: nextZoom };
       });
@@ -426,7 +443,8 @@ export default function PredictTab({
           `Loaded ${meta.arch.toUpperCase()} (${meta.classes.length} classes, input ${meta.input_size || "auto"})`
         );
       } else {
-        if (file.endsWith(".rf.json")) setInferArch("pixel_rf");
+        if (file.endsWith(".onnx")) setInferArch("ultralytics");
+        else if (file.endsWith(".rf.json")) setInferArch("pixel_rf");
         else if (file.endsWith(".json")) setInferArch("pixel_mlp");
         setInferStatusMsg(`Loaded weight file: ${file.split(/[\\/]/).pop()} (no .meta.json found)`);
       }
@@ -456,7 +474,7 @@ export default function PredictTab({
 
   const handleLoadModelFile = async () => {
     const file = await open({
-      filters: [{ name: "Trained Models", extensions: ["gz", "bin", "json"] }],
+      filters: [{ name: "Trained Models", extensions: ["onnx", "gz", "bin", "json"] }],
       title: "Select Trained Model Weights",
     });
     if (file && typeof file === "string") {
@@ -553,6 +571,25 @@ export default function PredictTab({
         const msg = `YOLOX complete: ${res.length} object(s) detected.`;
         setInferStatusMsg(msg);
         notify.success(msg);
+      } else if (inferArch === "ultralytics") {
+        const res = await invoke<DetectionBoxResult[]>("predict_ultralytics_onnx", {
+          modelPath: predModelPath,
+          imagePath: sel.path,
+          classes: effectiveClasses,
+          confThreshold,
+          nmsThreshold,
+          tiled: tiledInference,
+        });
+        overlayImgRef.current = null;
+        setPixelResult(null);
+        setDetectedBoxes(res);
+        setPredictionsByPath((prev) => ({
+          ...prev,
+          [sel.path]: { boxes: res, pixelResult: null, count: res.length },
+        }));
+        const msg = `YOLO ONNX complete: ${res.length} object(s) detected.`;
+        setInferStatusMsg(msg);
+        notify.success(msg);
       } else {
         const res = await invoke<DetectionBoxResult[]>("predict_ssd", {
           modelPath: predModelPath,
@@ -630,6 +667,21 @@ export default function PredictTab({
           if (i === selImgIdx) {
             setPixelResult(res);
             setDetectedBoxes([]);
+          }
+        } else if (inferArch === "ultralytics") {
+          const res = await invoke<DetectionBoxResult[]>("predict_ultralytics_onnx", {
+            modelPath: predModelPath,
+            imagePath: im.path,
+            classes: effectiveClasses,
+            confThreshold,
+            nmsThreshold,
+            tiled: tiledInference,
+          });
+          rows.push({ name: im.name, count: res.length });
+          batchCacheUpdates[im.path] = { boxes: res, pixelResult: null, count: res.length };
+          if (i === selImgIdx) {
+            setPixelResult(null);
+            setDetectedBoxes(res);
           }
         } else {
           const res = await invoke<DetectionBoxResult[]>(cmd, {
@@ -755,7 +807,7 @@ export default function PredictTab({
             <Target size={17} style={{ color: UI.accent }} /> Execution & Evaluation
           </h3>
           <p style={{ margin: 0, fontSize: 11, color: UI.text2 }}>
-            Load trained YOLOX, SSD, Pixel RF, or Pixel MLP checkpoints and evaluate quantitatively.
+            Load trained YOLO26/11 (ONNX), YOLOX, SSD, Pixel RF, or Pixel MLP checkpoints and evaluate quantitatively.
           </p>
         </div>
 
@@ -849,6 +901,7 @@ export default function PredictTab({
             onChange={(e) => setInferArch(e.target.value as TrainArch)}
             style={{ padding: "6px 8px", background: UI.inputBg, border: `1px solid ${UI.borderStrong}`, borderRadius: 5, color: UI.text1, fontSize: 12 }}
           >
+            <option value="ultralytics">Ultralytics ONNX (YOLO11/12/26)</option>
             <option value="pixel_rf">Pixel Random Forest</option>
             <option value="pixel_mlp">Pixel Segmentation (MLP)</option>
             <option value="yolox">YOLOX Object Detector</option>
@@ -1066,37 +1119,88 @@ export default function PredictTab({
             });
           }}
           onMouseMove={(e) => {
-            if (!panState?.active || !containerRef.current) return;
-            containerRef.current.scrollLeft = panState.scrollLeft - (e.clientX - panState.clientX);
-            containerRef.current.scrollTop = panState.scrollTop - (e.clientY - panState.clientY);
+            if (panState?.active && containerRef.current) {
+              containerRef.current.scrollLeft = panState.scrollLeft - (e.clientX - panState.clientX);
+              containerRef.current.scrollTop = panState.scrollTop - (e.clientY - panState.clientY);
+              return;
+            }
+            const cv = inferCanvasRef.current;
+            if (!cv || isPixelInfer || detectedBoxes.length === 0) return;
+            const rect = cv.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const ix = ((e.clientX - rect.left) / rect.width) * cv.width;
+            const iy = ((e.clientY - rect.top) / rect.height) * cv.height;
+            let hit = -1;
+            for (let i = detectedBoxes.length - 1; i >= 0; i--) {
+              const b = detectedBoxes[i];
+              if (ix >= b.x1 && ix <= b.x2 && iy >= b.y1 && iy <= b.y2) {
+                hit = i;
+                break;
+              }
+            }
+            if (hit !== hoveredBoxIdx) setHoveredBoxIdx(hit);
           }}
-          onMouseUp={() => setPanState(null)}
-          onMouseLeave={() => setPanState(null)}
+          onMouseUp={(e) => {
+            const wasClick =
+              panState?.active &&
+              Math.hypot(e.clientX - panState.clientX, e.clientY - panState.clientY) < 4;
+            setPanState(null);
+            if (wasClick && !isPixelInfer && detectedBoxes.length > 0 && inferCanvasRef.current) {
+              const cv = inferCanvasRef.current;
+              const rect = cv.getBoundingClientRect();
+              if (rect.width > 0 && rect.height > 0) {
+                const ix = ((e.clientX - rect.left) / rect.width) * cv.width;
+                const iy = ((e.clientY - rect.top) / rect.height) * cv.height;
+                let hit = -1;
+                for (let i = detectedBoxes.length - 1; i >= 0; i--) {
+                  const b = detectedBoxes[i];
+                  if (ix >= b.x1 && ix <= b.x2 && iy >= b.y1 && iy <= b.y2) {
+                    hit = i;
+                    break;
+                  }
+                }
+                setSelectedBoxIdx(hit);
+              }
+            }
+          }}
+          onMouseLeave={() => {
+            setPanState(null);
+            if (hoveredBoxIdx !== -1) setHoveredBoxIdx(-1);
+          }}
           style={{
             position: "relative",
-            flex: "1 1 360px",
+            flex: "1 1 400px",
             minHeight: 340,
             background: UI.canvasBg,
             borderRadius: 8,
             border: `1px solid ${UI.border}`,
             display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
             overflow: "auto",
-            cursor: panState?.active ? "grabbing" : sel ? "grab" : "default",
+            cursor: panState?.active ? "grabbing" : hoveredBoxIdx >= 0 ? "pointer" : sel ? "grab" : "default",
           }}
         >
           {sel ? (
-            <canvas
-              ref={inferCanvasRef}
+            <div
               style={{
+                position: "relative",
+                flexShrink: 0,
+                margin: "auto",
                 width: imgRef.current?.width ? (imgRef.current.width * zoom) / 100 : "auto",
                 height: imgRef.current?.height ? (imgRef.current.height * zoom) / 100 : "auto",
-                display: "block",
+                boxShadow: "0 8px 32px rgba(0,0,0,0.45)",
               }}
-            />
+            >
+              <canvas
+                ref={inferCanvasRef}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  display: "block",
+                }}
+              />
+            </div>
           ) : (
-            <div style={{ textAlign: "center", padding: "28px 32px", borderRadius: 12, border: `1.5px dashed ${UI.borderStrong}`, background: "rgba(17, 28, 48, 0.35)", maxWidth: 420, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+            <div style={{ margin: "auto", textAlign: "center", padding: "28px 32px", borderRadius: 12, border: `1.5px dashed ${UI.borderStrong}`, background: "rgba(17, 28, 48, 0.35)", maxWidth: 420, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
               <Target size={28} style={{ color: UI.accent, opacity: 0.75 }} />
               <div style={{ fontSize: 14, fontWeight: 700, color: UI.text1 }}>No Image Loaded for Inference</div>
               <div style={{ fontSize: 12, color: UI.text2, lineHeight: 1.5 }}>

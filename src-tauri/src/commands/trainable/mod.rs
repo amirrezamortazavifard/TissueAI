@@ -1,13 +1,17 @@
+pub mod dataset_import;
 pub mod dataset_io;
 pub mod model_registry;
 pub mod pixel_pipeline;
+pub mod python_env;
 pub mod roi_bridge;
 pub mod ssd_pipeline;
+pub mod ultralytics_pipeline;
 pub mod yolox_pipeline;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::tools::detection::yolo_model::YoloModel;
 use crate::tools::trainable::{classifier, random_forest, ssd::model::SSD, trainer};
 use burn::backend::NdArray;
 use tauri::State;
@@ -41,13 +45,23 @@ pub(crate) struct CachedSsdEntry {
     pub eff_classes: Vec<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct CachedOnnxEntry {
+    pub path: String,
+    pub fingerprint: (u64, u128),
+    pub model: Arc<Mutex<YoloModel>>,
+}
+
 pub struct TrainableState {
     pub cancel_training: Arc<AtomicBool>,
     pub training_active: Arc<AtomicBool>,
+    pub cancel_env_setup: Arc<AtomicBool>,
+    pub env_setup_active: Arc<AtomicBool>,
     pub(crate) mlp_cache: Arc<Mutex<Option<CachedMlpEntry>>>,
     pub(crate) rf_cache: Arc<Mutex<Option<CachedRfEntry>>>,
     pub(crate) yolox_cache: Arc<Mutex<Option<CachedYoloxEntry>>>,
     pub(crate) ssd_cache: Arc<Mutex<Option<CachedSsdEntry>>>,
+    pub(crate) onnx_cache: Arc<Mutex<Option<CachedOnnxEntry>>>,
 }
 
 impl Default for TrainableState {
@@ -55,10 +69,13 @@ impl Default for TrainableState {
         Self {
             cancel_training: Arc::new(AtomicBool::new(false)),
             training_active: Arc::new(AtomicBool::new(false)),
+            cancel_env_setup: Arc::new(AtomicBool::new(false)),
+            env_setup_active: Arc::new(AtomicBool::new(false)),
             mlp_cache: Arc::new(Mutex::new(None)),
             rf_cache: Arc::new(Mutex::new(None)),
             yolox_cache: Arc::new(Mutex::new(None)),
             ssd_cache: Arc::new(Mutex::new(None)),
+            onnx_cache: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -128,6 +145,7 @@ pub fn get_trainable_training_status(state: State<'_, TrainableState>) -> bool {
     state.training_active.load(Ordering::SeqCst)
 }
 
+pub use dataset_import::import_external_dataset;
 pub use dataset_io::{
     batch_update_labelme_class, check_label_exists, export_coco, export_pytorch, export_yolo,
     get_label_file_path, inspect_trainable_directory, load_labelme_json, load_trainable_image,
@@ -138,6 +156,11 @@ pub use pixel_pipeline::{
     extract_features_from_image, get_feature_count, load_trained_model,
     predict_pixel_segmentation, predict_with_model, save_trained_model, train_segmentation_model,
 };
+pub use python_env::{
+    cancel_python_ml_setup, check_python_ml_env, check_ultralytics_model_cached,
+    download_ultralytics_model, setup_python_ml_env,
+};
 pub use roi_bridge::{trainable_import_from_rois, trainable_send_to_rois};
 pub use ssd_pipeline::{predict_ssd, train_ssd_model};
+pub use ultralytics_pipeline::{predict_ultralytics_onnx, train_ultralytics_model};
 pub use yolox_pipeline::{predict_yolox, train_yolox_model};

@@ -6,6 +6,7 @@ import {
   Brain,
   FolderOpen,
   Loader2,
+  Lock,
   Play,
   Sparkles,
   Square as StopIcon,
@@ -13,6 +14,7 @@ import {
 import { useNotification } from "../../../contexts/NotificationContext";
 import { TRAINING_PRESETS, type TrainingPreset } from "./presets";
 import PreFlightPanel, { buildPreFlightReport } from "./train/PreFlightPanel";
+import PythonEnvWizard from "./train/PythonEnvWizard";
 import TelemetryCharts from "./train/TelemetryCharts";
 import { SectionCard, ToggleSwitch } from "./ui/Primitives";
 import {
@@ -132,7 +134,7 @@ export default function TrainTab({
   setPixelFeatureSettings,
   isTraining,
   setIsTraining,
-  trainStatusMsg,
+  trainStatusMsg: _trainStatusMsg,
   setTrainStatusMsg,
   lossHistory,
   setLossHistory,
@@ -172,6 +174,8 @@ export default function TrainTab({
   const [maxDepth, setMaxDepth] = useState<number>(10);
   const [seed, setSeed] = useState<number>(42);
   const [resumeFrom, setResumeFrom] = useState<string>("");
+  const [pythonEnvReady, setPythonEnvReady] = useState<boolean>(false);
+  const [modelCached, setModelCached] = useState<boolean>(true);
   const [savedCheckpoints, setSavedCheckpoints] = useState<TrainableModelListItem[]>([]);
   const [diskClassCounts, setDiskClassCounts] = useState<Record<string, number>>({});
   const startingRef = useRef(false);
@@ -315,7 +319,9 @@ export default function TrainTab({
         ? "pixel_segmentation"
         : detectionArch === "ssd"
           ? "ssd"
-          : "yolox";
+          : detectionArch === "ultralytics"
+            ? "ultralytics"
+            : "yolox";
       const trimmedOut = yoloxSettings.output_dir.trim();
       const output_dir = trimmedOut
         ? trimmedOut
@@ -463,6 +469,107 @@ export default function TrainTab({
             weight_decay: yoloxSettings.weight_decay,
             optimizer: yoloxSettings.optimizer,
             model_size: yoloxSettings.model_size,
+            image_size: yoloxSettings.image_size,
+            val_split: yoloxSettings.val_split,
+            augment: yoloxSettings.augment,
+            patience: yoloxSettings.patience,
+            skip_unannotated: skipUnannotated,
+            output_dir,
+            run_name: runName.trim() || undefined,
+            seed: Number.isFinite(seed) ? Math.max(0, Math.floor(seed)) : 42,
+            resume_from: resumeFrom || undefined,
+          },
+        });
+
+        setTrainStatusMsg(res.message);
+        if (res.per_class_metrics) setPerClassMetrics(res.per_class_metrics);
+        if (res.confusion_matrix) setConfusionMatrix(res.confusion_matrix);
+        if (res.model_path) {
+          setTrainedPathReady(res.model_path);
+          const meta = await invoke<TrainableModelMetadata | null>("inspect_trainable_model", {
+            modelPath: res.model_path,
+          });
+          onModelTrained(res.model_path, meta);
+        }
+        if (res.cancelled) notify.warning(res.message);
+        else notify.success(res.message);
+      } else if (detectionArch === "ultralytics") {
+        if (!pythonEnvReady) {
+          throw new Error("Ultralytics Python Engine is not ready. Click 'Install / Setup AI Engine' above.");
+        }
+        const detectionClasses = classes.filter(
+          (c) => c.name.trim().toLowerCase() !== "background"
+        );
+        if (detectionClasses.length === 0) {
+          throw new Error("Define at least 1 foreground object class for Ultralytics YOLO training.");
+        }
+
+        const annotations = await Promise.all(
+          targetImages.map(async (im, idx) => {
+            const imgShapes = await collectShapesForImage(im.path, idx);
+            let imgW = (idx === selImgIdx ? imgRef.current?.width : im.width) || im.width || 0;
+            let imgH = (idx === selImgIdx ? imgRef.current?.height : im.height) || im.height || 0;
+            if (imgW === 0 || imgH === 0) {
+              try {
+                const info = await invoke<{ width: number; height: number }>("load_trainable_image_info", {
+                  path: im.path,
+                });
+                imgW = info.width || 640;
+                imgH = info.height || 640;
+              } catch {
+                imgW = 640;
+                imgH = 640;
+              }
+            }
+            return imgShapes
+              .map((s) => {
+                const box = shapeToPixelBox(s, imgW, imgH);
+                if (!box) return null;
+                const w = Math.max(1, box.x2 - box.x1);
+                const h = Math.max(1, box.y2 - box.y1);
+                const cx = box.x1 + w / 2;
+                const cy = box.y1 + h / 2;
+                const cIdx = detectionClasses.findIndex((c) => c.name === s.label);
+                if (cIdx < 0) return null;
+                return {
+                  class_id: cIdx,
+                  x_center: cx / imgW,
+                  y_center: cy / imgH,
+                  width: w / imgW,
+                  height: h / imgH,
+                };
+              })
+              .filter((x): x is NonNullable<typeof x> => x !== null);
+          })
+        );
+
+        const weights = yoloxSettings.model_size.endsWith(".pt")
+          ? yoloxSettings.model_size
+          : "yolo26n.pt";
+
+        if (!modelCached) {
+          setTrainStatusMsg(`Downloading pretrained ${weights} weights...`);
+          await invoke<string>("download_ultralytics_model", { modelWeights: weights });
+          setModelCached(true);
+        }
+
+        const res = await invoke<{
+          message: string;
+          loss_history: number[];
+          model_path: string;
+          cancelled?: boolean;
+          per_class_metrics?: ClassMetric[];
+          confusion_matrix?: number[][];
+        }>("train_ultralytics_model", {
+          request: {
+            image_paths,
+            annotations,
+            classes: detectionClasses.map((c) => c.name),
+            model_weights: weights,
+            epochs: yoloxSettings.epochs,
+            batch_size: yoloxSettings.batch_size,
+            learning_rate: yoloxSettings.learning_rate,
+            optimizer: yoloxSettings.optimizer,
             image_size: yoloxSettings.image_size,
             val_split: yoloxSettings.val_split,
             augment: yoloxSettings.augment,
@@ -644,6 +751,39 @@ export default function TrainTab({
           </p>
         </div>
 
+        {/* Always-visible Environment & Pretrained Model Readiness Card */}
+        <PythonEnvWizard
+          selectedModel={
+            detectionArch === "ultralytics"
+              ? yoloxSettings.model_size.endsWith(".pt")
+                ? yoloxSettings.model_size
+                : "yolo26n.pt"
+              : undefined
+          }
+          onReadyChange={setPythonEnvReady}
+          onModelCachedChange={setModelCached}
+        />
+
+        {detectionArch === "ultralytics" && !pythonEnvReady && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "8px 10px",
+              borderRadius: 6,
+              border: `1px solid ${UI.warning}`,
+              background: "rgba(245, 185, 66, 0.1)",
+              color: UI.warning,
+              fontSize: 11,
+              fontWeight: 600,
+            }}
+          >
+            <Lock size={14} style={{ flexShrink: 0 }} />
+            <span>YOLO11/12/26 training is locked until Python ML Engine setup above completes.</span>
+          </div>
+        )}
+
         {/* Presets Picker */}
         <SectionCard title="Quick Clinical Presets">
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 6 }}>
@@ -696,6 +836,7 @@ export default function TrainTab({
               disabled={isTraining}
               style={inputStyle}
             >
+              <option value="ultralytics">Ultralytics (YOLO11 / YOLO12 / YOLO26)</option>
               <option value="pixel_rf">Pixel Random Forest (Fast &amp; Robust)</option>
               <option value="pixel_mlp">Pixel MLP (Region/Stain)</option>
               <option value="yolox">YOLOX (Darknet + FPN)</option>
@@ -713,6 +854,40 @@ export default function TrainTab({
             />
           </label>
         </div>
+
+        {detectionArch === "ultralytics" && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, opacity: pythonEnvReady ? 1 : 0.55, pointerEvents: pythonEnvReady ? "auto" : "none" }}>
+            <label style={labelStyle}>
+              YOLO Pretrained Model
+              <select
+                value={yoloxSettings.model_size.endsWith(".pt") ? yoloxSettings.model_size : "yolo26n.pt"}
+                onChange={(e) => setYoloxSettings((p) => ({ ...p, model_size: e.target.value }))}
+                style={inputStyle}
+              >
+                <option value="yolo26n.pt">YOLO26 Nano (2026 Fastest)</option>
+                <option value="yolo26s.pt">YOLO26 Small (2026 Best)</option>
+                <option value="yolo26m.pt">YOLO26 Medium (2026 High)</option>
+                <option value="yolo11n.pt">YOLO11 Nano</option>
+                <option value="yolo11s.pt">YOLO11 Small</option>
+                <option value="yolo12n.pt">YOLO12 Nano (Attention)</option>
+                <option value="yolo12s.pt">YOLO12 Small (Attention)</option>
+              </select>
+            </label>
+            <label style={labelStyle}>
+              Input Resolution
+              <select
+                value={yoloxSettings.image_size}
+                onChange={(e) => setYoloxSettings((p) => ({ ...p, image_size: +e.target.value }))}
+                style={inputStyle}
+              >
+                <option value={416}>416×416</option>
+                <option value={512}>512×512</option>
+                <option value={640}>640×640 (Standard)</option>
+                <option value={800}>800×800 (High-Res)</option>
+              </select>
+            </label>
+          </div>
+        )}
 
         {detectionArch === "yolox" && (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
@@ -1016,12 +1191,12 @@ export default function TrainTab({
         <div
           style={{
             flexShrink: 0,
-            padding: "12px 16px",
+            padding: "8px 12px",
             borderTop: `1px solid ${UI.border}`,
             background: UI.cardBg,
             display: "flex",
             flexDirection: "column",
-            gap: 8,
+            gap: 6,
           }}
         >
         <PreFlightPanel report={preFlight} imagesCount={images.length} arch={detectionArch} />
@@ -1030,25 +1205,41 @@ export default function TrainTab({
           <button
             type="button"
             onClick={handleStartTraining}
-            disabled={isTraining || backendTrainingActive || !preFlight.ready}
+            disabled={isTraining || backendTrainingActive || !preFlight.ready || (detectionArch === "ultralytics" && !pythonEnvReady)}
             style={{
               flex: 1,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               gap: 8,
-              padding: "10px 16px",
-              background: isTraining || backendTrainingActive || !preFlight.ready ? UI.elevatedBg : UI.accent,
-              color: isTraining || backendTrainingActive || !preFlight.ready ? UI.text3 : "#080D18",
-              border: isTraining || backendTrainingActive || !preFlight.ready ? `1px solid ${UI.border}` : "none",
+              padding: "9px 14px",
+              background:
+                isTraining || backendTrainingActive || !preFlight.ready || (detectionArch === "ultralytics" && !pythonEnvReady)
+                  ? UI.elevatedBg
+                  : UI.accent,
+              color:
+                isTraining || backendTrainingActive || !preFlight.ready || (detectionArch === "ultralytics" && !pythonEnvReady)
+                  ? UI.text3
+                  : "#080D18",
+              border:
+                isTraining || backendTrainingActive || !preFlight.ready || (detectionArch === "ultralytics" && !pythonEnvReady)
+                  ? `1px solid ${UI.border}`
+                  : "none",
               borderRadius: 6,
-              cursor: isTraining || backendTrainingActive || !preFlight.ready ? "not-allowed" : "pointer",
-              fontSize: 13,
+              cursor:
+                isTraining || backendTrainingActive || !preFlight.ready || (detectionArch === "ultralytics" && !pythonEnvReady)
+                  ? "not-allowed"
+                  : "pointer",
+              fontSize: 12.5,
               fontWeight: 700,
             }}
           >
-            {isTraining || backendTrainingActive ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}
-            {isTraining || backendTrainingActive ? "Training Active..." : `Train ${detectionArch.toUpperCase()}`}
+            {isTraining || backendTrainingActive ? <Loader2 size={14} className="animate-spin" /> : detectionArch === "ultralytics" && !pythonEnvReady ? <Lock size={14} /> : <Play size={14} />}
+            {isTraining || backendTrainingActive
+              ? "Training Active..."
+              : detectionArch === "ultralytics" && !pythonEnvReady
+              ? "Setup Python Engine First"
+              : `Train ${detectionArch.toUpperCase()}`}
           </button>
 
           {(isTraining || backendTrainingActive) && (
@@ -1060,7 +1251,7 @@ export default function TrainTab({
                 alignItems: "center",
                 justifyContent: "center",
                 gap: 6,
-                padding: "10px 14px",
+                padding: "9px 12px",
                 background: UI.danger,
                 color: "#fff",
                 border: "none",
@@ -1071,16 +1262,10 @@ export default function TrainTab({
               }}
               title="Stop training safely and keep best checkpoint"
             >
-              <StopIcon size={14} /> Stop
+              <StopIcon size={13} /> Stop
             </button>
           )}
         </div>
-
-        {trainStatusMsg && (
-          <div style={{ padding: "7px 9px", background: UI.elevatedBg, borderRadius: 6, fontSize: 11.5, border: `1px solid ${UI.borderStrong}`, color: UI.text1 }}>
-            {trainStatusMsg}
-          </div>
-        )}
 
         {trainedPathReady && !isTraining && (
           <button

@@ -26,6 +26,38 @@ export interface TrainingPreset {
 
 export const TRAINING_PRESETS: TrainingPreset[] = [
   {
+    id: "yolo26-pretrained-best",
+    title: "YOLO26-Nano (2026 Pretrained)",
+    subtitle: "Latest Ultralytics COCO-pretrained detector with automatic CUDA GPU & ONNX export.",
+    arch: "ultralytics",
+    recommendedTools: "Box, Circle, Point",
+    speedHint: "Fast GPU / Pretrained",
+    yolox: {
+      model_size: "yolo26n.pt",
+      image_size: 640,
+      epochs: 50,
+      batch_size: 8,
+      learning_rate: 0.001,
+      optimizer: "adamw",
+      val_split: 0.2,
+      augment: true,
+      patience: 15,
+    },
+    pixel: {
+      hiddenLayersStr: "64, 32",
+      features: {
+        gaussian_enabled: true,
+        gaussian_sigmas: [1.0, 2.0],
+        sobel_enabled: true,
+        sobel_sigmas: [1.0, 2.0],
+        laplacian_enabled: false,
+        laplacian_sigmas: [2.0],
+        stain_od_enabled: true,
+        structure_tensor_enabled: false,
+      },
+    },
+  },
+  {
     id: "histology-stain-rf",
     title: "Histology Random Forest (Pixel RF)",
     subtitle: "Ultra-fast, scale-invariant decision forest tuned for H&E tissue & stroma masks.",

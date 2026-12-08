@@ -46,7 +46,54 @@ export type Tool =
 
 export type DragMode = "none" | "vertex" | "edge" | "body" | "create" | "pan";
 export type Tab = "annotate" | "train" | "predict";
-export type TrainArch = "pixel_mlp" | "pixel_rf" | "yolox" | "ssd";
+export type TrainArch = "pixel_mlp" | "pixel_rf" | "yolox" | "ssd" | "ultralytics";
+
+export interface PackageStatus {
+  name: string;
+  installed: boolean;
+  version: string | null;
+  est_size_mb?: number;
+  est_size_cuda_mb?: number | null;
+}
+
+export interface PythonMlEnvStatus {
+  runtime_dir: string;
+  uv_installed: boolean;
+  uv_path: string | null;
+  python_installed: boolean;
+  python_path: string | null;
+  python_version: string | null;
+  venv_ready: boolean;
+  has_nvidia_gpu: boolean;
+  gpu_name: string | null;
+  torch_cuda_available: boolean;
+  packages: PackageStatus[];
+  ready: boolean;
+}
+
+export interface PythonEnvProgressPayload {
+  step: number;
+  total_steps: number;
+  progress_pct: number;
+  phase: "checking" | "downloading" | "extracting" | "installing" | "verifying" | "done" | "error" | "cancelled";
+  active_item: string;
+  message: string;
+  log_line: string | null;
+  downloaded_bytes?: number | null;
+  total_bytes?: number | null;
+  speed_bps?: number | null;
+  eta_secs?: number | null;
+  status: "running" | "done" | "error" | "cancelled";
+}
+
+export interface ImportedDatasetSummary {
+  format: string;
+  image_paths: string[];
+  classes: string[];
+  total_images: number;
+  labeled_images: number;
+  total_annotations: number;
+}
 
 export interface FeatureSettings {
   gaussian_enabled: boolean;

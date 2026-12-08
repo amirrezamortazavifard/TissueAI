@@ -25,6 +25,7 @@ import {
   TrainableImagePayload,
   ClassMetric,
   DirectoryImageEntry,
+  ImportedDatasetSummary,
   DetectionBoxResult,
   PixelOverlayPredictionResult,
   CachedImagePrediction,
@@ -660,6 +661,25 @@ export default function Trainable() {
     }
   };
 
+  const importExternalDataset = async () => {
+    const dir = await open({ directory: true, title: "Select YOLO, COCO, or Mask Dataset Folder" });
+    if (!dir || typeof dir !== "string") return;
+    try {
+      setTrainStatusMsg("Scanning & importing external dataset (YOLO / COCO / Masks)...");
+      const summary = await invoke<ImportedDatasetSummary>("import_external_dataset", { sourceDir: dir });
+      if (summary.classes.length > 0) {
+        ensureClassesRegistered(summary.classes);
+        setSelLabel(summary.classes[0]);
+      }
+      await loadDatasetPaths(
+        summary.image_paths,
+        `Imported ${summary.format.toUpperCase()} dataset (${summary.labeled_images} labeled, ${summary.total_annotations} annotations)`
+      );
+    } catch (e) {
+      notify.error(`Dataset import failed: ${String(e)}`);
+    }
+  };
+
   const handleImportFromRois = async () => {
     try {
       const imported = await invoke<Array<{ label: string; shape_type: string; points: number[][]; color: string }>>(
@@ -858,33 +878,34 @@ export default function Trainable() {
           borderBottom: `1px solid ${UI.border}`,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <Brain size={20} style={{ color: UI.accent }} />
-          <span style={{ fontWeight: 700, fontSize: 14, letterSpacing: 0.3 }}>
-            TissueAI Deep Vision Studio
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexShrink: 0 }}>
+          <Brain size={18} style={{ color: UI.accent, flexShrink: 0 }} />
+          <span style={{ fontWeight: 700, fontSize: 13.5, letterSpacing: 0.2, whiteSpace: "nowrap" }}>
+            Deep Vision Studio
           </span>
-            <span
-              style={{
-                fontSize: 10,
-                padding: "2px 8px",
-                borderRadius: 99,
-                background: "rgba(50, 213, 232, 0.12)",
-                border: "1px solid rgba(50, 213, 232, 0.3)",
-                color: UI.accent,
-                fontWeight: 700,
-              }}
-            >
-              Burn + Pixel RF / MLP
-            </span>
+          <span
+            style={{
+              fontSize: 10,
+              padding: "2px 7px",
+              borderRadius: 99,
+              background: "rgba(50, 213, 232, 0.12)",
+              border: "1px solid rgba(50, 213, 232, 0.3)",
+              color: UI.accent,
+              fontWeight: 700,
+              whiteSpace: "nowrap",
+            }}
+          >
+            Burn + YOLO26
+          </span>
         </div>
 
         {/* Main 3 Tabs */}
-        <div style={{ display: "flex", background: UI.elevatedBg, padding: 3, borderRadius: 8, gap: 2, border: `1px solid ${UI.border}` }}>
+        <div style={{ display: "flex", background: UI.elevatedBg, padding: 3, borderRadius: 8, gap: 2, border: `1px solid ${UI.border}`, flexShrink: 0 }}>
           {(
             [
-              { id: "annotate", label: "1. Annotate & Label", icon: <PenLine size={14} /> },
-              { id: "train", label: "2. Train & Analytics", icon: <Activity size={14} /> },
-              { id: "predict", label: "3. Predict & Evaluate", icon: <Target size={14} /> },
+              { id: "annotate", label: "1. Annotate & Label", icon: <PenLine size={13} /> },
+              { id: "train", label: "2. Train & Analytics", icon: <Activity size={13} /> },
+              { id: "predict", label: "3. Predict & Evaluate", icon: <Target size={13} /> },
             ] as const
           ).map((t) => {
             const active = tab === t.id;
@@ -899,14 +920,15 @@ export default function Trainable() {
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  gap: 6,
-                  padding: "6px 14px",
+                  gap: 5,
+                  padding: "5px 11px",
                   borderRadius: 6,
                   border: active ? `1px solid ${UI.accent}` : "1px solid transparent",
                   outline: "none",
                   cursor: "pointer",
-                  fontSize: 12,
+                  fontSize: 11.5,
                   fontWeight: active ? 700 : 500,
+                  whiteSpace: "nowrap",
                   background: active ? "rgba(50, 213, 232, 0.16)" : "transparent",
                   color: active ? UI.accent : UI.text2,
                   transition: "all 0.15s ease",
@@ -919,7 +941,7 @@ export default function Trainable() {
           })}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11, color: UI.text2 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: UI.text2, flexShrink: 0 }}>
           {activeCaseContext?.imagePath && (
             <button
               type="button"
@@ -928,7 +950,7 @@ export default function Trainable() {
                 display: "flex",
                 alignItems: "center",
                 gap: 5,
-                padding: "4px 9px",
+                padding: "4px 8px",
                 borderRadius: 6,
                 border: `1px solid ${UI.success}`,
                 background: "rgba(32, 201, 151, 0.14)",
@@ -936,6 +958,7 @@ export default function Trainable() {
                 fontSize: 11,
                 fontWeight: 600,
                 cursor: "pointer",
+                whiteSpace: "nowrap",
               }}
               title={`Load slide from Case ${activeCaseContext.accessionNumber}`}
             >
@@ -945,11 +968,11 @@ export default function Trainable() {
           {trainStatusMsg && (
             <span
               style={{
-                maxWidth: 260,
+                maxWidth: 165,
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
-                padding: "3px 8px",
+                padding: "3px 7px",
                 borderRadius: 6,
                 background: UI.elevatedBg,
                 border: `1px solid ${UI.borderStrong}`,
@@ -960,7 +983,7 @@ export default function Trainable() {
               {trainStatusMsg}
             </span>
           )}
-          <span>{images.length > 0 ? `${images.length} Image(s) Loaded` : "No Dataset Loaded"}</span>
+          <span style={{ whiteSpace: "nowrap" }}>{images.length > 0 ? `${images.length} Image(s)` : "No Dataset"}</span>
           <button
             type="button"
             onClick={handleExportHtmlReport}
@@ -970,8 +993,9 @@ export default function Trainable() {
               display: "flex",
               alignItems: "center",
               gap: 5,
-              padding: "5px 11px",
+              padding: "5px 10px",
               borderRadius: 6,
+              whiteSpace: "nowrap",
               border:
                 images.length === 0 && lossHistory.length === 0 && detectedBoxes.length === 0 && !pixelResult
                   ? `1px solid ${UI.border}`
@@ -1018,6 +1042,7 @@ export default function Trainable() {
           setViewPrefs={setAnnotatePrefs}
           onOpenImages={openImages}
           onOpenDir={openDir}
+          onImportDataset={importExternalDataset}
           onSelectImage={selectImage}
           onSaveLabels={saveLabelsForCurrent}
           onImportFromRois={handleImportFromRois}
@@ -1094,6 +1119,7 @@ export default function Trainable() {
 
       <div style={{ display: tab === "predict" ? "flex" : "none", flex: 1, minHeight: 0, overflow: "hidden" }}>
         <PredictTab
+          isActive={tab === "predict"}
           images={images}
           selImgIdx={selImgIdx}
           shapes={shapes}

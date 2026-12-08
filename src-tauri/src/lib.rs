@@ -66,15 +66,17 @@ use commands::segmentation::{
 };
 use commands::three_d::{load_scene, save_binary_file, save_scene};
 use commands::trainable::{
-    batch_update_labelme_class, cancel_trainable_training, check_label_exists,
-    delete_trainable_model, export_coco, export_pytorch, export_yolo,
-    extract_features_from_image, get_feature_count, get_label_file_path,
-    get_trainable_training_status, inspect_trainable_directory, inspect_trainable_model,
-    list_trainable_models, load_labelme_json, load_trainable_image, load_trainable_image_info,
-    load_trained_model, magic_wand_polygon, open_directory, predict_pixel_segmentation,
-    predict_ssd, predict_with_model, predict_yolox, save_labelme_json, save_trained_model,
-    train_segmentation_model, train_ssd_model, train_yolox_model, trainable_import_from_rois,
-    trainable_send_to_rois, TrainableState,
+    batch_update_labelme_class, cancel_python_ml_setup, cancel_trainable_training,
+    check_label_exists, check_python_ml_env, check_ultralytics_model_cached,
+    delete_trainable_model, download_ultralytics_model, export_coco, export_pytorch,
+    export_yolo, extract_features_from_image, get_feature_count, get_label_file_path,
+    get_trainable_training_status, import_external_dataset, inspect_trainable_directory,
+    inspect_trainable_model, list_trainable_models, load_labelme_json, load_trainable_image,
+    load_trainable_image_info, load_trained_model, magic_wand_polygon, open_directory,
+    predict_pixel_segmentation, predict_ssd, predict_ultralytics_onnx, predict_with_model,
+    predict_yolox, save_labelme_json, save_trained_model, setup_python_ml_env,
+    train_segmentation_model, train_ssd_model, train_ultralytics_model, train_yolox_model,
+    trainable_import_from_rois, trainable_send_to_rois, TrainableState,
 };
 
 use commands::ai_segmentation::{ai_stardist_decode, ai_stardist_to_rois, ai_wsi_plan_tiles};
@@ -2011,6 +2013,14 @@ pub fn run() {
             // Trainable
             cancel_trainable_training,
             get_trainable_training_status,
+            check_python_ml_env,
+            setup_python_ml_env,
+            cancel_python_ml_setup,
+            check_ultralytics_model_cached,
+            download_ultralytics_model,
+            import_external_dataset,
+            train_ultralytics_model,
+            predict_ultralytics_onnx,
             batch_update_labelme_class,
             magic_wand_polygon,
             get_feature_count,

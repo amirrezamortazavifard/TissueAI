@@ -74,7 +74,7 @@ pub struct TrainableModelListItem {
 #[tauri::command]
 pub fn list_trainable_models(extra_dirs: Option<Vec<String>>) -> Vec<TrainableModelListItem> {
     let mut dirs_to_scan: Vec<PathBuf> = Vec::new();
-    for sub in ["yolox", "ssd", "pixel_segmentation"] {
+    for sub in ["yolox", "ssd", "pixel_segmentation", "ultralytics"] {
         dirs_to_scan.push(resolve_trainable_output_dir(None, sub));
     }
     if let Some(extras) = extra_dirs {
@@ -109,7 +109,8 @@ pub fn list_trainable_models(extra_dirs: Option<Vec<String>>) -> Vec<TrainableMo
             }
             let is_weight = fname.ends_with(".bin.gz")
                 || fname.ends_with(".bin")
-                || fname.ends_with(".json");
+                || fname.ends_with(".json")
+                || fname.ends_with(".onnx");
             if !is_weight {
                 continue;
             }
@@ -122,7 +123,9 @@ pub fn list_trainable_models(extra_dirs: Option<Vec<String>>) -> Vec<TrainableMo
                 .as_ref()
                 .map(|m| m.arch.clone())
                 .unwrap_or_else(|| {
-                    if fname.ends_with(".rf.json") {
+                    if fname.ends_with(".onnx") {
+                        "ultralytics".to_string()
+                    } else if fname.ends_with(".rf.json") {
                         "pixel_rf".to_string()
                     } else if fname.ends_with(".json") {
                         "pixel_mlp".to_string()

@@ -93,18 +93,29 @@ const threadsService: ServiceHubThreads = {
   async createThread(
     modelOrThreadId: string | { id: string; provider: string },
     title: string,
-    _assistant?: unknown,
-    _projectMetadata?: { id: string; name: string; updated_at: number }
+    assistant?: unknown,
+    projectMetadata?: { id: string; name: string; updated_at: number },
+    model?: { id: string; provider?: string }
   ): Promise<Thread> {
     const threadId = typeof modelOrThreadId === 'string' ? modelOrThreadId : modelOrThreadId.id
+    const rawModel =
+      model ??
+      (typeof modelOrThreadId === 'object' ? modelOrThreadId : undefined)
+    const resolvedModel = rawModel
+      ? { id: rawModel.id, provider: rawModel.provider ?? '' }
+      : undefined
     const thread: Thread = {
       id: threadId,
       object: 'thread',
       title,
-      assistants: [],
+      model: resolvedModel,
+      assistants: assistant ? [assistant as any] : [],
       created: Date.now(),
       updated: Date.now(),
-      metadata: { model: typeof modelOrThreadId === 'string' ? { id: modelOrThreadId } : modelOrThreadId },
+      metadata: {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(projectMetadata ? { project: projectMetadata } : {}),
+      },
     }
     const threads = loadFromStorage<Thread[]>('threads', [])
     threads.unshift(thread)
@@ -156,13 +167,86 @@ const threadsService: ServiceHubThreads = {
 // Models Service
 // ═══════════════════════════════════════════════════════════════════
 
+let startingLocalModelPromise: Promise<void> | null = null
+
 const modelsService: ServiceHubModels = {
-  async startModel(_provider, _modelId): Promise<void> {
-    // The local llama-server is started from the LLM page; nothing to do here.
+  async startModel(provider, modelId): Promise<void> {
+    if (provider?.provider !== 'llamacpp') return
+    if (startingLocalModelPromise) {
+      await startingLocalModelPromise
+    }
+
+    const runStart = async () => {
+      const installed = await invoke<
+        Array<{ id?: string; name: string; path: string; size_bytes?: number }>
+      >('llm_list_installed_models').catch(() => [])
+
+      const target = installed.find(
+        (m) => m.id === modelId || m.name === modelId || m.path === modelId
+      )
+      if (!target) {
+        throw new Error(
+          `Local model "${modelId}" was not found. Download or select an installed model in Model & MCP Manager.`
+        )
+      }
+
+      const [status, cfg] = await Promise.all([
+        invoke<{ type?: string; message?: string }>('llm_get_server_status').catch(() => ({
+          type: 'stopped',
+        })),
+        invoke<{ selected_model?: string | null }>('llm_get_config').catch(() => ({
+          selected_model: null,
+        })),
+      ])
+
+      if (status?.type === 'running' && cfg?.selected_model === target.path) {
+        return
+      }
+
+      const rt = await invoke<{ installed?: boolean; server_binary?: string | null }>(
+        'llm_get_runtime_info'
+      ).catch(() => ({ installed: false, server_binary: null }))
+
+      if (!rt?.installed || !rt?.server_binary) {
+        throw new Error(
+          'llama.cpp runtime is not installed. Install it in Model & MCP Manager -> Local Engine.'
+        )
+      }
+
+      if (status?.type === 'running' || status?.type === 'starting') {
+        await invoke('llm_stop_server').catch(() => { })
+      }
+
+      await invoke('llm_set_selected_model', { modelPath: target.path })
+      const suggested = await invoke<Record<string, unknown>>('llm_suggest_server_config', {
+        modelPath: target.path,
+        modelSizeMb: Math.max(1, Math.round((target.size_bytes ?? 0) / (1024 * 1024))),
+      })
+      await invoke('llm_start_server', { config: suggested })
+
+      for (let i = 0; i < 120; i++) {
+        const cur = await invoke<{ type?: string; message?: string }>(
+          'llm_get_server_status'
+        ).catch((): { type?: string; message?: string } => ({ type: 'stopped' }))
+        if (cur?.type === 'running') return
+        if (cur?.type === 'error') {
+          throw new Error(cur.message || `Failed to start local server for ${target.name}`)
+        }
+        await new Promise((r) => setTimeout(r, 500))
+      }
+      throw new Error(`Timed out waiting for local llama.cpp server to start ${target.name}`)
+    }
+
+    startingLocalModelPromise = runStart().finally(() => {
+      startingLocalModelPromise = null
+    })
+    await startingLocalModelPromise
   },
 
-  async reloadModel(_provider, _modelId): Promise<void> {
-    // The local llama-server is managed from the LLM page; nothing to do here.
+  async reloadModel(provider, modelId): Promise<void> {
+    if (provider?.provider !== 'llamacpp') return
+    await invoke('llm_stop_server').catch(() => { })
+    await this.startModel(provider, modelId)
   },
 
   async updateModelSettings(
@@ -175,7 +259,7 @@ const modelsService: ServiceHubModels = {
   },
 
   async stopModel(_modelId: string): Promise<void> {
-    await invoke('llm_stop_server').catch(() => {})
+    await invoke('llm_stop_server').catch(() => { })
   },
 
   async getActiveModels(): Promise<string[]> {
@@ -206,7 +290,7 @@ const modelsService: ServiceHubModels = {
   },
 
   async pauseDownload(modelId: string) {
-    await invoke('llm_abort_download', { filename: modelId }).catch(() => {})
+    await invoke('llm_abort_download', { filename: modelId }).catch(() => { })
   },
 
   async pullModelWithMetadata() {
@@ -214,7 +298,7 @@ const modelsService: ServiceHubModels = {
   },
 
   async abortDownload(name: string) {
-    await invoke('llm_abort_download', { filename: name }).catch(() => {})
+    await invoke('llm_abort_download', { filename: name }).catch(() => { })
   },
 }
 

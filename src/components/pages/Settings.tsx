@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion, getTauriVersion } from "@tauri-apps/api/app";
@@ -39,7 +39,10 @@ import {
   Server,
 } from "lucide-react";
 import { useAppSettings, DEFAULT_APP_SETTINGS, AppSettings } from "../../hooks/useAppSettings";
+import { useAppUpdaterStore, formatBytesCompact } from "../../hooks/useAppUpdater";
 import { useNotification } from "../../contexts/NotificationContext";
+import { NotificationPositionSwitcher } from "../../containers/NotificationPositionSwitcher";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 
 const tabs = [
   { id: "appearance", label: "Appearance & UI", icon: Palette },
@@ -57,6 +60,7 @@ const SEARCH_INDEX: Array<{ label: string; keywords: string; tab: TabId }> = [
   { label: "Accent Color", keywords: "accent color cyan blue emerald purple pink orange", tab: "appearance" },
   { label: "Base Font Size", keywords: "font size text scale zoom", tab: "appearance" },
   { label: "Interface Language (EN / FA)", keywords: "language persian english farsi", tab: "appearance" },
+  { label: "Notification Position", keywords: "notification toast position corner placement", tab: "appearance" },
   { label: "ONNX Execution Provider (CPU / GPU)", keywords: "onnx gpu directml cpu execution provider", tab: "detection" },
   { label: "Default Confidence & NMS Thresholds", keywords: "confidence nms iou threshold detection", tab: "detection" },
   { label: "Default Slide Calibration (µm/px)", keywords: "calibration micron pixel um scale bar morphometry", tab: "detection" },
@@ -66,7 +70,7 @@ const SEARCH_INDEX: Array<{ label: string; keywords: string; tab: TabId }> = [
   { label: "Connected MCP Servers", keywords: "mcp model context protocol tools servers", tab: "mcp" },
   { label: "WSI Pyramidal Tile Cache & Hit Rate", keywords: "wsi cache tile ram memory clear", tab: "hardware" },
   { label: "Project Auto-Save Interval", keywords: "autosave interval save project", tab: "hardware" },
-  { label: "Check Runtime Updates on Startup", keywords: "updates startup check", tab: "hardware" },
+  { label: "Software Updates, Auto-Download & Release Channel", keywords: "updates startup auto download channel beta stable version", tab: "hardware" },
   { label: "Health Checks, Import/Export & Factory Reset", keywords: "diagnostics keyring health export import reset bundle", tab: "diagnostics" },
 ];
 
@@ -146,10 +150,30 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean
   );
 }
 
+interface SettingsSessionState {
+  activeTab: TabId;
+  searchQuery: string;
+  isDirty: boolean;
+  draftSettings?: AppSettings;
+}
+
 export default function Settings() {
   const { settings, updateSetting, saveSettings, loadSettings, isSaving } = useAppSettings();
-  const [activeTab, setActiveTab] = useState<TabId>("appearance");
-  const [searchQuery, setSearchQuery] = useState("");
+  const {
+    snapshot: updaterSnap,
+    checkForUpdate,
+    openDialog: openUpdateDialog,
+    installAndRelaunch,
+  } = useAppUpdaterStore();
+  const initialSession = useRef(
+    getSessionValue<Partial<SettingsSessionState>>("page:settings", {})
+  ).current;
+  const [activeTab, setActiveTab] = useState<TabId>(
+    () => initialSession.activeTab ?? "appearance"
+  );
+  const [searchQuery, setSearchQuery] = useState<string>(
+    () => initialSession.searchQuery ?? ""
+  );
   const [savedToast, setSavedToast] = useState(false);
   const [savedSnapshot, setSavedSnapshot] = useState<string>(() => JSON.stringify(settings));
   const [showResetModal, setShowResetModal] = useState(false);
@@ -195,7 +219,9 @@ export default function Settings() {
   useEffect(() => {
     loadSettings().then((loaded) => {
       setSavedSnapshot(JSON.stringify(loaded));
-      if (!loaded.default_models_dir) {
+      if (initialSession.isDirty && initialSession.draftSettings) {
+        useAppSettings.setState({ settings: initialSession.draftSettings });
+      } else if (!loaded.default_models_dir) {
         invoke<string>("get_models_directory")
           .then((dir) => {
             if (dir) updateSetting("default_models_dir", dir);
@@ -207,6 +233,15 @@ export default function Settings() {
   }, [loadSettings, updateSetting, refreshTelemetry]);
 
   const isDirty = useMemo(() => JSON.stringify(settings) !== savedSnapshot, [settings, savedSnapshot]);
+
+  useEffect(() => {
+    setSessionValue<SettingsSessionState>("page:settings", {
+      activeTab,
+      searchQuery,
+      isDirty,
+      draftSettings: isDirty ? settings : undefined,
+    });
+  }, [activeTab, searchQuery, isDirty, settings]);
 
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -577,6 +612,22 @@ export default function Settings() {
                     >
                       فارسی (Persian)
                     </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="glass-card-static p-5">
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <div>
+                    <p style={{ color: "var(--text-1)" }} className="text-[13px] font-semibold">
+                      Notification Position
+                    </p>
+                    <p style={{ color: "var(--text-4)" }} className="text-[11px] mt-0.5">
+                      Corner where toast notifications appear across all modules
+                    </p>
+                  </div>
+                  <div className="w-44">
+                    <NotificationPositionSwitcher />
                   </div>
                 </div>
               </div>
@@ -1095,23 +1146,134 @@ export default function Settings() {
                 </div>
               </div>
 
-              <div className="glass-card-static p-5">
-                <div className="flex items-center justify-between">
+              <div className="glass-card-static p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3.5">
-                    <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-[#F59E0B]/10 text-[#F59E0B]">
-                      <RotateCcw size={18} />
+                    <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-[#32D5E8]/10 text-[#32D5E8]">
+                      <RefreshCw
+                        size={18}
+                        className={updaterSnap.phase === "checking" || updaterSnap.phase === "downloading" ? "animate-spin" : ""}
+                      />
                     </div>
                     <div>
-                      <p className="text-[14px] font-semibold text-white">Check Runtime Updates on Startup</p>
-                      <p className="text-[12px] text-white/50 mt-0.5">
-                        Compare local llama.cpp runtime against latest GitHub release on launch
+                      <p className="text-[14px] font-semibold text-white">
+                        TissueAI Desktop &amp; Runtime Updates
+                      </p>
+                      <p className="text-[12px] text-white/55 mt-0.5">
+                        {updaterSnap.phase === "ready_to_install" && updaterSnap.latest_release
+                          ? `Verified v${updaterSnap.latest_release.version} ready to install & restart`
+                          : updaterSnap.phase === "downloading"
+                            ? `Downloading v${updaterSnap.latest_release?.version || ""} (${Math.round(updaterSnap.percentage)}% • ${formatBytesCompact(updaterSnap.downloaded_bytes)})`
+                            : updaterSnap.phase === "available" && updaterSnap.latest_release
+                              ? `New release v${updaterSnap.latest_release.version} is available`
+                              : updaterSnap.phase === "up_to_date"
+                                ? `Up to date on v${updaterSnap.current_version}`
+                                : updaterSnap.phase === "error" && updaterSnap.error
+                                  ? updaterSnap.error.message
+                                  : `Current version v${appVersion} • Checks GitHub Releases`}
                       </p>
                     </div>
                   </div>
-                  <Toggle
-                    checked={settings.check_updates_on_startup}
-                    onChange={(v) => updateSetting("check_updates_on_startup", v)}
-                  />
+                  <div className="flex items-center gap-2">
+                    {updaterSnap.phase === "ready_to_install" ? (
+                      <button
+                        type="button"
+                        onClick={() => void installAndRelaunch()}
+                        className="btn-accent text-xs py-1.5 px-3 flex items-center gap-1.5"
+                      >
+                        <RotateCcw size={12} />
+                        Restart &amp; Update
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void checkForUpdate(true);
+                          openUpdateDialog();
+                        }}
+                        disabled={updaterSnap.phase === "checking"}
+                        className="btn-accent text-xs py-1.5 px-3 flex items-center gap-1.5"
+                      >
+                        <RefreshCw size={12} className={updaterSnap.phase === "checking" ? "animate-spin" : ""} />
+                        Check for Updates
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={openUpdateDialog}
+                      className="btn-glass text-xs py-1.5 px-3"
+                    >
+                      Updater Window
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t border-white/[0.06]">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-[13px] font-medium text-white">Check Updates on Startup</p>
+                      <p className="text-[11px] text-white/45">
+                        Silently check GitHub Releases and llama.cpp runtime when TissueAI starts
+                      </p>
+                    </div>
+                    <Toggle
+                      checked={settings.check_updates_on_startup}
+                      onChange={(v) => updateSetting("check_updates_on_startup", v)}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-[13px] font-medium text-white">Auto-Download Updates in Background</p>
+                      <p className="text-[11px] text-white/45">
+                        Like Telegram Desktop: download &amp; verify releases silently so restarting is instant
+                      </p>
+                    </div>
+                    <Toggle
+                      checked={settings.auto_download_updates}
+                      onChange={(v) => updateSetting("auto_download_updates", v)}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                      <p className="text-[13px] font-medium text-white">Release Channel</p>
+                      <p className="text-[11px] text-white/45">
+                        Stable builds are recommended; Beta includes pre-release snapshots
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      {(["stable", "beta"] as const).map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => updateSetting("update_channel", ch)}
+                          className={`px-3 py-1.5 rounded-lg text-xs capitalize border transition-all ${
+                            settings.update_channel === ch
+                              ? "border-[#32D5E8] bg-[#32D5E8]/10 text-[#32D5E8] font-bold"
+                              : "border-white/10 text-white/60 hover:border-white/20"
+                          }`}
+                        >
+                          {ch}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {settings.skipped_update_version && (
+                    <div className="flex items-center justify-between text-xs text-white/60 pt-1">
+                      <span>
+                        Skipped version: <code className="font-mono text-white">v{settings.skipped_update_version}</code>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateSetting("skipped_update_version", "")}
+                        className="text-[#32D5E8] hover:underline"
+                      >
+                        Reset skipped version
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

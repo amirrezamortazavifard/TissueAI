@@ -34,75 +34,134 @@ pub fn calculate_loss<B: Backend>(input: SSDLossInput<B>) -> Tensor<B, 1> {
 
     let gt_boxes = input.gt_boxes;
     let target_labels = input.target_labels;
-    let bbox_logits_3d = input.bbox_logits;
-    let class_logits_3d = input.class_logits;
+    let bbox_logits = input.bbox_logits.squeeze::<2>();
+    let class_logits = input.class_logits.squeeze::<2>();
 
-    let matching_dflt_boxes = get_overlapping_dflt_boxes(gt_boxes.clone(), dflt_bxs.clone(), 0.5);
-
-    let matching_int = matching_dflt_boxes.clone().add_scalar(1).bool().nonzero();
-    let flat_data: Vec<i32> = if matching_int.is_empty() {
-        Vec::new()
-    } else {
-        let mut all = Vec::new();
-        for tensor in matching_int {
-            let v: Vec<i32> = tensor.into_data().to_vec::<i32>().unwrap_or_default();
-            all.extend(v);
-        }
-        all
-    };
-
-    if flat_data.is_empty() {
-        return Tensor::zeros([1], device);
+    if gt_boxes.dims()[0] == 0 {
+        let zeros = Tensor::<B, 1, Int>::zeros([num_default_boxes], device);
+        return cross_entropy_loss(class_logits, zeros).mean().reshape([1]);
     }
 
-    let dflt_indexes = Tensor::<B, 1, Int>::from_data(flat_data.as_slice(), device);
-
-    let gt_bx_matches = gt_boxes.select(0, matching_dflt_boxes.clone().select(0, dflt_indexes.clone()));
-    let dflt_bx_matches = dflt_bxs.select(0, dflt_indexes.clone());
-
-    let box_trans = box_regression(gt_bx_matches, dflt_bx_matches, (10.0, 10.0, 5.0, 5.0));
-
-    let bbox_logits = bbox_logits_3d.squeeze::<2>();
-    let class_logits = class_logits_3d.squeeze::<2>();
-
-    let pred_boxes_trans: Tensor<B, 2> = bbox_logits.select(0, dflt_indexes.clone());
-
-    let huber_loss = HuberLossConfig::new(0.5).init();
-    let pred_box_loss =
-        huber_loss.forward(pred_boxes_trans, box_trans, burn::nn::loss::Reduction::Mean);
-
+    let matching_dflt_boxes = get_overlapping_dflt_boxes(gt_boxes.clone(), dflt_bxs.clone(), 0.5);
     let cls_boxes = target_lbls_to_default_boxes(&matching_dflt_boxes, target_labels, num_default_boxes);
     let conf_loss = cross_entropy_loss(class_logits, cls_boxes.clone());
 
     let fg_label_mask = cls_boxes.greater_elem(0);
     let fg_nonzero = fg_label_mask.nonzero();
     if fg_nonzero.is_empty() {
-        // Only background anchors present: train confidence toward background class safely
         return conf_loss.mean().reshape([1]);
     }
 
     let fg_index_map = Tensor::cat(fg_nonzero, 0);
-    let fg_data: Vec<i32> = fg_index_map.clone().into_data().to_vec::<i32>().unwrap_or_default();
+    let fg_data: Vec<i32> = fg_index_map
+        .clone()
+        .into_data()
+        .to_vec::<i32>()
+        .unwrap_or_default();
     if fg_data.is_empty() {
         return conf_loss.mean().reshape([1]);
     }
 
-    let hard_neg_cnt_max = (fg_data.len() * 3).min(num_default_boxes.saturating_sub(fg_data.len())).max(1);
-
-    let conf_loss_data: Vec<f32> = conf_loss.clone().into_data().to_vec::<f32>().unwrap_or_default();
-    let mut hrd_neg_loss_data = conf_loss_data;
-    for &idx in &fg_data {
-        if idx >= 0 && (idx as usize) < hrd_neg_loss_data.len() {
-            hrd_neg_loss_data[idx as usize] = f32::NEG_INFINITY;
-        }
+    // Extract matched positive anchors using safe non-negative matching indices
+    let matching_int = matching_dflt_boxes.clone().greater_elem(-1).nonzero();
+    if matching_int.is_empty() {
+        return conf_loss.mean().reshape([1]);
     }
-    let hrd_neg_loss = Tensor::<B, 1>::from_floats(hrd_neg_loss_data.as_slice(), device);
+    let pos_dflt_idx = Tensor::cat(matching_int, 0);
+    let gt_match_idx = matching_dflt_boxes.select(0, pos_dflt_idx.clone());
 
-    let (_vals, bg_index_map) = hrd_neg_loss.sort_descending_with_indices(0);
-    let bg_index_map = bg_index_map.slice(0..hard_neg_cnt_max);
+    let gt_bx_matches = gt_boxes.select(0, gt_match_idx);
+    let dflt_bx_matches = dflt_bxs.select(0, pos_dflt_idx.clone());
+    let box_trans = box_regression(gt_bx_matches, dflt_bx_matches, (10.0, 10.0, 5.0, 5.0));
+    let pred_boxes_trans: Tensor<B, 2> = bbox_logits.select(0, pos_dflt_idx);
 
+    let huber_loss = HuberLossConfig::new(1.0).init();
+    // Reduction::Mean divides by (N_pos * 4); multiply by 4.0 so localization aligns per-box with L_conf / N_pos
+    let pred_box_loss =
+        huber_loss.forward(pred_boxes_trans, box_trans, burn::nn::loss::Reduction::Mean) * 4.0;
+
+    let available_neg = num_default_boxes.saturating_sub(fg_data.len());
     let n = (fg_data.len() as f32).max(1.0);
-    let lconf = conf_loss.clone().select(0, fg_index_map).sum() + conf_loss.select(0, bg_index_map).sum();
-    let lloc = pred_box_loss.sum();
-    (lconf + lloc) / n
+    let lconf_fg = conf_loss.clone().select(0, fg_index_map).sum();
+    let lconf = if available_neg > 0 {
+        let hard_neg_cnt = (fg_data.len() * 3).min(available_neg).max(1);
+        let conf_loss_data: Vec<f32> = conf_loss
+            .clone()
+            .into_data()
+            .to_vec::<f32>()
+            .unwrap_or_default();
+        let mut hrd_neg_loss_data = conf_loss_data;
+        for &idx in &fg_data {
+            if idx >= 0 && (idx as usize) < hrd_neg_loss_data.len() {
+                hrd_neg_loss_data[idx as usize] = f32::NEG_INFINITY;
+            }
+        }
+        let hrd_neg_loss = Tensor::<B, 1>::from_floats(hrd_neg_loss_data.as_slice(), device);
+        let (_vals, bg_index_map) = hrd_neg_loss.sort_descending_with_indices(0);
+        let bg_index_map = bg_index_map.slice(0..hard_neg_cnt);
+        lconf_fg + conf_loss.select(0, bg_index_map).sum()
+    } else {
+        lconf_fg
+    };
+
+    (lconf / n) + pred_box_loss.reshape([1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::trainable::ssd::model::SSD;
+    use burn::backend::NdArray;
+
+    #[test]
+    fn test_ssd_loss_background_only_no_panic_no_nan() {
+        let h = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                type B = NdArray<f32>;
+                let device = Default::default();
+                let model = SSD::<B>::new(&device, 2);
+                let input = Tensor::<B, 4>::zeros([1, 3, 300, 300], &device);
+                let (class_logits, bbox_logits, layer_outputs) = model.forward(input);
+                let gt_boxes = Tensor::<B, 2>::from_floats([[0.0, 0.0, 0.01, 0.01]], &device);
+                let target_labels = Tensor::<B, 1, Int>::from_data([0i32], &device);
+                let loss = calculate_loss(SSDLossInput {
+                    class_logits,
+                    bbox_logits,
+                    layer_outputs,
+                    gt_boxes,
+                    target_labels,
+                });
+                let val = loss.into_scalar();
+                assert!(val.is_finite(), "SSD loss must be finite, got {}", val);
+            })
+            .unwrap();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn test_ssd_loss_with_foreground_box_finite() {
+        let h = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                type B = NdArray<f32>;
+                let device = Default::default();
+                let model = SSD::<B>::new(&device, 3);
+                let input = Tensor::<B, 4>::zeros([1, 3, 300, 300], &device);
+                let (class_logits, bbox_logits, layer_outputs) = model.forward(input);
+                let gt_boxes = Tensor::<B, 2>::from_floats([[0.2, 0.2, 0.6, 0.6]], &device);
+                let target_labels = Tensor::<B, 1, Int>::from_data([1i32], &device);
+                let loss = calculate_loss(SSDLossInput {
+                    class_logits,
+                    bbox_logits,
+                    layer_outputs,
+                    gt_boxes,
+                    target_labels,
+                });
+                let val = loss.into_scalar();
+                assert!(val.is_finite() && val > 0.0, "Expected finite positive SSD loss, got {}", val);
+            })
+            .unwrap();
+        h.join().unwrap();
+    }
 }

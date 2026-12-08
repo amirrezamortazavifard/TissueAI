@@ -1,6 +1,5 @@
 use burn::backend::{Autodiff, NdArray};
 use burn::module::{AutodiffModule, Module};
-use burn::nn::loss::BinaryCrossEntropyLossConfig;
 use burn::optim::decay::WeightDecayConfig;
 use burn::optim::{AdamConfig, AdamWConfig, GradientsParams, Optimizer, SgdConfig};
 use burn::record::{BinGzFileRecorder, FullPrecisionSettings};
@@ -20,8 +19,17 @@ type B = NdArray<f32>;
 type AB = Autodiff<B>;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ClassMetric {
+    pub class_name: String,
+    pub precision: f32,
+    pub recall: f32,
+    pub f1: f32,
+    pub support: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TrainableModelMetadata {
-    pub arch: String, // "yolox" | "ssd" | "pixel_mlp"
+    pub arch: String, // "yolox" | "ssd" | "pixel_mlp" | "pixel_rf"
     pub model_size: String,
     pub input_size: usize,
     pub classes: Vec<String>,
@@ -31,12 +39,27 @@ pub struct TrainableModelMetadata {
     pub val_loss: Option<f32>,
     pub val_map50: Option<f32>,
     pub created_at: String,
+    #[serde(default)]
+    pub feature_settings: Option<super::feature_extractor::FeatureSettings>,
+    #[serde(default)]
+    pub per_class_metrics: Vec<ClassMetric>,
+    #[serde(default)]
+    pub confusion_matrix: Vec<Vec<usize>>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub val_images: Vec<String>,
 }
 
 pub fn save_model_metadata(model_path: &Path, meta: &TrainableModelMetadata) -> Result<(), String> {
     let meta_path = model_path.with_extension("meta.json");
     let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
-    std::fs::write(&meta_path, json).map_err(|e| format!("Failed to write metadata: {}", e))?;
+    let tmp = model_path.with_extension("meta.json.tmp");
+    std::fs::write(&tmp, &json).map_err(|e| format!("Failed to write metadata: {}", e))?;
+    std::fs::rename(&tmp, &meta_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Failed to finalize metadata: {}", e)
+    })?;
     if let Some(parent) = model_path.parent() {
         let legacy_meta = parent.join("model_meta.json");
         let _ = std::fs::copy(&meta_path, legacy_meta);
@@ -104,6 +127,8 @@ pub struct TrainConfig {
     pub val_split: f32,
     pub augment: bool,
     pub patience: usize,
+    pub seed: Option<u64>,
+    pub resume_from: Option<String>,
 }
 
 pub struct TrainResult {
@@ -115,6 +140,8 @@ pub struct TrainResult {
     pub epochs_trained: usize,
     pub model_path: String,
     pub cancelled: bool,
+    pub per_class_metrics: Vec<ClassMetric>,
+    pub confusion_matrix: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -128,24 +155,27 @@ pub struct TrainingProgressPayload {
     pub elapsed_ms: u64,
     pub eta_ms: u64,
     pub best_val_loss: Option<f32>,
+    pub per_class_metrics: Vec<ClassMetric>,
+    pub confusion_matrix: Vec<Vec<usize>>,
     pub message: String,
 }
 
+/// Compact u8 RGB planar cache (uses 4x less RAM than f32 tensors).
 #[derive(Clone)]
 struct CachedYoloxSample {
-    chw: Vec<f32>,
+    chw_u8: Vec<u8>,
     bboxes: Vec<BBoxAnnotation>,
     input_w: usize,
     input_h: usize,
 }
 
-/// Letterbox-resize an image into [input_w x input_h] preserving aspect ratio with pad color 114,
-/// returning CHW float vector + (scale, pad_x, pad_y).
-pub fn letterbox_image(
+/// Letterbox-resize an image into `[input_w x input_h]` preserving aspect ratio with pad color 114,
+/// returning CHW u8 bytes + `(scale, pad_x, pad_y)`.
+pub fn letterbox_image_u8(
     img: &DynamicImage,
     target_w: usize,
     target_h: usize,
-) -> (Vec<f32>, f32, f32, f32) {
+) -> (Vec<u8>, f32, f32, f32) {
     let (orig_w, orig_h) = img.dimensions();
     let ow = orig_w.max(1) as f32;
     let oh = orig_h.max(1) as f32;
@@ -167,17 +197,27 @@ pub fn letterbox_image(
     image::imageops::overlay(&mut canvas, &resized, pad_x as i64, pad_y as i64);
 
     let plane = target_w * target_h;
-    let mut chw = vec![0.0f32; 3 * plane];
+    let mut chw = vec![0u8; 3 * plane];
     for y in 0..target_h {
         for x in 0..target_w {
             let p = canvas.get_pixel(x as u32, y as u32);
             let idx = y * target_w + x;
-            chw[idx] = p[0] as f32 / 255.0;
-            chw[plane + idx] = p[1] as f32 / 255.0;
-            chw[2 * plane + idx] = p[2] as f32 / 255.0;
+            chw[idx] = p[0];
+            chw[plane + idx] = p[1];
+            chw[2 * plane + idx] = p[2];
         }
     }
 
+    (chw, scale, pad_x, pad_y)
+}
+
+pub fn letterbox_image(
+    img: &DynamicImage,
+    target_w: usize,
+    target_h: usize,
+) -> (Vec<f32>, f32, f32, f32) {
+    let (chw_u8, scale, pad_x, pad_y) = letterbox_image_u8(img, target_w, target_h);
+    let chw = chw_u8.into_iter().map(|b| b as f32 / 255.0).collect();
     (chw, scale, pad_x, pad_y)
 }
 
@@ -189,9 +229,8 @@ fn cache_items(items: &[DetectionItem], input_size: usize) -> Vec<CachedYoloxSam
             Err(_) => continue,
         };
         let (orig_w, orig_h) = img.dimensions();
-        let (chw, scale, pad_x, pad_y) = letterbox_image(&img, input_size, input_size);
+        let (chw_u8, scale, pad_x, pad_y) = letterbox_image_u8(&img, input_size, input_size);
 
-        // Map normalized original coords -> letterboxed normalized coords
         let mapped_bboxes = item
             .bboxes
             .iter()
@@ -211,7 +250,7 @@ fn cache_items(items: &[DetectionItem], input_size: usize) -> Vec<CachedYoloxSam
             .collect();
 
         cached.push(CachedYoloxSample {
-            chw,
+            chw_u8,
             bboxes: mapped_bboxes,
             input_w: input_size,
             input_h: input_size,
@@ -223,10 +262,17 @@ fn cache_items(items: &[DetectionItem], input_size: usize) -> Vec<CachedYoloxSam
 fn augment_sample<R: Rng>(
     sample: &CachedYoloxSample,
     rng: &mut R,
+    enable_aug: bool,
 ) -> (Vec<f32>, Vec<BBoxAnnotation>) {
     let w = sample.input_w;
     let h = sample.input_h;
     let plane = w * h;
+
+    if !enable_aug {
+        let out = sample.chw_u8.iter().map(|&b| b as f32 / 255.0).collect();
+        return (out, sample.bboxes.clone());
+    }
+
     let flip_h = rng.gen_bool(0.5);
     let flip_v = rng.gen_bool(0.5);
     let brightness_delta: f32 = rng.gen_range(-0.08..0.08);
@@ -240,7 +286,7 @@ fn augment_sample<R: Rng>(
             let src_idx = src_y * w + src_x;
             let dst_idx = y * w + x;
             for c in 0..3 {
-                let val = sample.chw[c * plane + src_idx];
+                let val = sample.chw_u8[c * plane + src_idx] as f32 / 255.0;
                 let adj = ((val - 0.5) * contrast_scale + 0.5 + brightness_delta).clamp(0.0, 1.0);
                 out[c * plane + dst_idx] = adj;
             }
@@ -295,8 +341,26 @@ fn build_batch_targets(
                 (input_h / 32, input_w / 32, 32usize, n8 + n16)
             };
 
-            let grid_x = ((cx / stride as f32).floor() as usize).min(feat_w.saturating_sub(1));
-            let grid_y = ((cy / stride as f32).floor() as usize).min(feat_h.saturating_sub(1));
+            let gx0 = ((cx / stride as f32).floor() as usize).min(feat_w.saturating_sub(1));
+            let gy0 = ((cy / stride as f32).floor() as usize).min(feat_h.saturating_sub(1));
+            let mut chosen: Option<(usize, usize)> = None;
+
+            // Assign exact cell unless crowded (dense nuclei): fall back to nearest free neighbor
+            'probe: for dy_step in [0i32, -1, 1] {
+                for dx_step in [0i32, -1, 1] {
+                    let nx = gx0 as i32 + dx_step;
+                    let ny = gy0 as i32 + dy_step;
+                    if nx >= 0 && ny >= 0 && (nx as usize) < feat_w && (ny as usize) < feat_h {
+                        let a_idx = offset + (ny as usize) * feat_w + (nx as usize);
+                        if a_idx < num_anchors && obj_target[b * num_anchors + a_idx] < 0.5 {
+                            chosen = Some((nx as usize, ny as usize));
+                            break 'probe;
+                        }
+                    }
+                }
+            }
+
+            let (grid_x, grid_y) = chosen.unwrap_or((gx0, gy0));
             let anchor_idx = offset + grid_y * feat_w + grid_x;
 
             if anchor_idx < num_anchors {
@@ -325,7 +389,7 @@ fn build_batch_targets(
     (obj_target, cls_target, reg_target, obj_mask)
 }
 
-fn compute_batch_loss<Bk: Backend>(
+fn compute_batch_loss<Bk: burn::tensor::backend::AutodiffBackend>(
     obj_pred: Tensor<Bk, 3>,
     cls_pred: Tensor<Bk, 3>,
     reg_pred: Tensor<Bk, 3>,
@@ -338,9 +402,7 @@ fn compute_batch_loss<Bk: Backend>(
     num_anchors: usize,
     device: &Bk::Device,
 ) -> Tensor<Bk, 1> {
-    let bce = BinaryCrossEntropyLossConfig::new()
-        .with_logits(true)
-        .init::<Bk>(device);
+    let pos_count = obj_target_vec.iter().filter(|&&v| v > 0.5).count().max(1) as f32;
 
     let obj_target: Tensor<Bk, 3> = Tensor::<Bk, 1>::from_floats(obj_target_vec.as_slice(), device)
         .reshape([bs, 1, num_anchors]);
@@ -351,33 +413,88 @@ fn compute_batch_loss<Bk: Backend>(
     let reg_mask: Tensor<Bk, 3> =
         Tensor::<Bk, 1>::from_floats(obj_mask_vec.as_slice(), device).reshape([bs, 4, num_anchors]);
 
-    let obj_loss = bce.forward(obj_pred, obj_target.int());
-    let cls_loss = bce.forward(cls_pred, cls_target.int());
+    // Numerically stable logit BCE + detached Focal modulation (prevents deep autodiff tape overflow)
+    let obj_x = obj_pred.clamp(-12.0, 12.0);
+    let obj_bce = obj_x.clone().clamp_min(0.0) - obj_x.clone() * obj_target.clone()
+        + (-obj_x.clone().abs()).exp().log1p();
+    let p_obj_det = burn::tensor::activation::sigmoid(obj_x.detach());
+    let ones_det = Tensor::ones_like(&p_obj_det);
+    let t_det = obj_target.clone().detach();
+    let pt_det = t_det.clone() * p_obj_det.clone() + (ones_det.clone() - t_det.clone()) * (ones_det.clone() - p_obj_det);
+    let alpha_det = t_det.clone() * 0.25 + (ones_det.clone() - t_det) * 0.75;
+    let focal_w = alpha_det * (ones_det - pt_det).powf_scalar(2.0);
+    let obj_loss = (focal_w * obj_bce).sum() / pos_count;
 
-    // Apply sigmoid to dx, dy (first 2 reg channels) to match [0, 1] grid offset targets
-    let reg_xy =
-        burn::tensor::activation::sigmoid(reg_pred.clone().slice([0..bs, 0..2, 0..num_anchors]));
-    let reg_wh = reg_pred.slice([0..bs, 2..4, 0..num_anchors]);
+    // Mask classification BCE strictly to POSITIVE anchors (obj_target == 1)
+    let cls_x = cls_pred.clamp(-12.0, 12.0);
+    let cls_bce = cls_x.clone().clamp_min(0.0) - cls_x.clone() * cls_target
+        + (-cls_x.abs()).exp().log1p();
+    let cls_pos_mask = obj_target.expand([bs, num_classes, num_anchors]);
+    let cls_loss = (cls_bce * cls_pos_mask).sum() / (pos_count * num_classes.max(1) as f32);
+
+    // Coordinate regression normalized per positive object count
+    let reg_xy = burn::tensor::activation::sigmoid(
+        reg_pred.clone().slice([0..bs, 0..2, 0..num_anchors]).clamp(-12.0, 12.0),
+    );
+    let reg_wh = reg_pred.slice([0..bs, 2..4, 0..num_anchors]).clamp(-8.0, 8.0);
     let reg_decoded = Tensor::cat(vec![reg_xy, reg_wh], 1);
 
-    let diff = (reg_decoded - reg_target) * reg_mask.clone();
-    let pos_count = (reg_mask.sum().into_scalar_elem::<f32>()).max(1.0);
+    let diff = (reg_decoded - reg_target) * reg_mask;
     let reg_loss = diff.powf_scalar(2.0).sum() / pos_count;
 
-    obj_loss + cls_loss + reg_loss * 2.0
+    (obj_loss + cls_loss + reg_loss * 5.0).reshape([1])
 }
 
-trait ScalarElem {
-    fn into_scalar_elem<T: burn::tensor::Element>(self) -> f32;
+fn compute_val_loss_inner<Bk: Backend>(
+    obj_pred: Tensor<Bk, 3>,
+    cls_pred: Tensor<Bk, 3>,
+    reg_pred: Tensor<Bk, 3>,
+    obj_target_vec: Vec<f32>,
+    cls_target_vec: Vec<f32>,
+    reg_target_vec: Vec<f32>,
+    obj_mask_vec: Vec<f32>,
+    bs: usize,
+    num_classes: usize,
+    num_anchors: usize,
+    device: &Bk::Device,
+) -> Tensor<Bk, 1> {
+    let pos_count = obj_target_vec.iter().filter(|&&v| v > 0.5).count().max(1) as f32;
+    let obj_target: Tensor<Bk, 3> = Tensor::<Bk, 1>::from_floats(obj_target_vec.as_slice(), device)
+        .reshape([bs, 1, num_anchors]);
+    let cls_target: Tensor<Bk, 3> = Tensor::<Bk, 1>::from_floats(cls_target_vec.as_slice(), device)
+        .reshape([bs, num_classes, num_anchors]);
+    let reg_target: Tensor<Bk, 3> = Tensor::<Bk, 1>::from_floats(reg_target_vec.as_slice(), device)
+        .reshape([bs, 4, num_anchors]);
+    let reg_mask: Tensor<Bk, 3> =
+        Tensor::<Bk, 1>::from_floats(obj_mask_vec.as_slice(), device).reshape([bs, 4, num_anchors]);
+
+    let obj_x = obj_pred.clamp(-12.0, 12.0);
+    let obj_bce = obj_x.clone().clamp_min(0.0) - obj_x.clone() * obj_target.clone()
+        + (-obj_x.abs()).exp().log1p();
+    let cls_x = cls_pred.clamp(-12.0, 12.0);
+    let cls_bce = cls_x.clone().clamp_min(0.0) - cls_x.clone() * cls_target
+        + (-cls_x.abs()).exp().log1p();
+    let cls_loss = (cls_bce * obj_target.expand([bs, num_classes, num_anchors])).sum()
+        / (pos_count * num_classes.max(1) as f32);
+    let reg_xy = burn::tensor::activation::sigmoid(
+        reg_pred.clone().slice([0..bs, 0..2, 0..num_anchors]).clamp(-12.0, 12.0),
+    );
+    let reg_wh = reg_pred.slice([0..bs, 2..4, 0..num_anchors]).clamp(-8.0, 8.0);
+    let diff = (Tensor::cat(vec![reg_xy, reg_wh], 1) - reg_target) * reg_mask;
+    (obj_bce.sum() / pos_count + cls_loss + (diff.powf_scalar(2.0).sum() / pos_count) * 5.0).reshape([1])
 }
-impl<Bk: Backend> ScalarElem for Tensor<Bk, 1> {
-    fn into_scalar_elem<T: burn::tensor::Element>(self) -> f32 {
-        self.into_data()
-            .to_vec::<f32>()
-            .ok()
-            .and_then(|v| v.into_iter().next())
-            .unwrap_or(0.0)
+
+fn cosine_warmup_lr(base_lr: f64, epoch: usize, total_epochs: usize) -> f64 {
+    let min_lr = base_lr * 0.05;
+    let warmup = (total_epochs / 10).clamp(1, 3);
+    if epoch < warmup {
+        return base_lr * ((epoch + 1) as f64 / warmup as f64);
     }
+    if total_epochs <= warmup {
+        return base_lr;
+    }
+    let progress = ((epoch - warmup) as f64 / (total_epochs - warmup) as f64).clamp(0.0, 1.0);
+    min_lr + 0.5 * (base_lr - min_lr) * (1.0 + (std::f64::consts::PI * progress).cos())
 }
 
 enum YoloxOptim<Bk: burn::tensor::backend::AutodiffBackend> {
@@ -407,6 +524,7 @@ pub fn train_yolox(
     classes: &[(usize, String)],
     config: &TrainConfig,
     output_dir: &str,
+    model_filename: Option<&str>,
     app_handle: Option<&tauri::AppHandle>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<TrainResult, String> {
@@ -414,13 +532,30 @@ pub fn train_yolox(
         return Err("No training items found".to_string());
     }
 
-    // Clamp input_size to multiple of 32
+    if config.epochs == 0 {
+        return Err("Epochs must be at least 1.".to_string());
+    }
+    if config.batch_size == 0 {
+        return Err("Batch size must be at least 1.".to_string());
+    }
+    if !config.learning_rate.is_finite() || config.learning_rate <= 0.0 {
+        return Err("Learning rate must be a finite number greater than 0.".to_string());
+    }
+    if !config.val_split.is_finite() || config.val_split < 0.0 || config.val_split >= 0.9 {
+        return Err("Validation split must be between 0.0 and 0.9.".to_string());
+    }
+
+    let out_path = Path::new(output_dir);
+    std::fs::create_dir_all(out_path).map_err(|e| e.to_string())?;
+
     let input_size = ((config.input_size.max(128) + 16) / 32) * 32;
-    let batch_size = config.batch_size.max(1);
+    let batch_size = config.batch_size.clamp(1, 32);
     let device = Default::default();
     let depth_mult = yolox_depth_mult(&config.model_size);
+    let seed = config.seed.unwrap_or(42);
 
-    let (train_ds, val_ds, _) = dataset.split_shuffled(config.val_split, 0.0);
+    let (train_ds, val_ds, _) = dataset.split_shuffled_with_seed(config.val_split, 0.0, seed);
+    let val_images: Vec<String> = val_ds.items().iter().map(|i| i.image_path.clone()).collect();
     let train_cached = cache_items(train_ds.items(), input_size);
     let val_cached = cache_items(val_ds.items(), input_size);
 
@@ -428,7 +563,17 @@ pub fn train_yolox(
         return Err("No readable images found in training set".to_string());
     }
 
+    let recorder = BinGzFileRecorder::<FullPrecisionSettings>::default();
     let mut model: YoloxModel<AB> = YoloxModel::new(config.num_classes, depth_mult, &device);
+    if let Some(ref resume_path) = config.resume_from {
+        let trimmed = resume_path.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+            let stem = burn_record_stem(Path::new(trimmed));
+            model = model
+                .load_file(&stem, &recorder, &device)
+                .map_err(|e| format!("Failed to load resume checkpoint '{}': {:?}", trimmed, e))?;
+        }
+    }
     let mut optim = match config.optimizer.to_lowercase().as_str() {
         "adamw" => {
             let cfg = AdamWConfig::new()
@@ -455,31 +600,30 @@ pub fn train_yolox(
         + (input_size / 16) * (input_size / 16)
         + (input_size / 32) * (input_size / 32);
 
-    let out_path = Path::new(output_dir);
-    std::fs::create_dir_all(out_path).map_err(|e| e.to_string())?;
-    let model_file = out_path.join("yolox_model.bin.gz");
+    let fname = model_filename.unwrap_or("yolox_model.bin.gz");
+    let model_file = out_path.join(fname);
     let model_stem = burn_record_stem(&model_file);
-    let recorder = BinGzFileRecorder::<FullPrecisionSettings>::default();
 
     let mut loss_history = Vec::new();
     let mut val_loss_history = Vec::new();
     let mut best_metric = f32::INFINITY;
+    let mut saved_best_in_run = false;
     let mut epochs_no_improve = 0usize;
     let mut last_loss = 0.0f32;
     let mut last_val_map = None;
+    let mut last_per_class: Vec<ClassMetric> = Vec::new();
+    let mut last_cm: Vec<Vec<usize>> = Vec::new();
     let mut cancelled = false;
-    let mut rng = rand::thread_rng();
+    let mut rng: rand::rngs::StdRng = rand::SeedableRng::seed_from_u64(seed);
     let start_time = Instant::now();
 
     for epoch in 0..config.epochs {
-        if cancel_flag
-            .map(|f| f.load(Ordering::Relaxed))
-            .unwrap_or(false)
-        {
+        if cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
             cancelled = true;
             break;
         }
 
+        let eff_lr = cosine_warmup_lr(config.learning_rate, epoch, config.epochs);
         let mut indices: Vec<usize> = (0..train_cached.len()).collect();
         indices.shuffle(&mut rng);
 
@@ -487,10 +631,7 @@ pub fn train_yolox(
         let mut num_batches = 0usize;
 
         for chunk in indices.chunks(batch_size) {
-            if cancel_flag
-                .map(|f| f.load(Ordering::Relaxed))
-                .unwrap_or(false)
-            {
+            if cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
                 cancelled = true;
                 break;
             }
@@ -501,14 +642,9 @@ pub fn train_yolox(
 
             for &idx in chunk {
                 let sample = &train_cached[idx];
-                if config.augment {
-                    let (aug_chw, aug_boxes) = augment_sample(sample, &mut rng);
-                    batch_chw.extend_from_slice(&aug_chw);
-                    batch_boxes.push(aug_boxes);
-                } else {
-                    batch_chw.extend_from_slice(&sample.chw);
-                    batch_boxes.push(sample.bboxes.clone());
-                }
+                let (chw, boxes) = augment_sample(sample, &mut rng, config.augment);
+                batch_chw.extend_from_slice(&chw);
+                batch_boxes.push(boxes);
             }
 
             let input: Tensor<AB, 4> = Tensor::<AB, 1>::from_floats(batch_chw.as_slice(), &device)
@@ -532,10 +668,14 @@ pub fn train_yolox(
                 &device,
             );
 
-            last_loss = loss.clone().into_scalar();
+            let loss_scalar = loss.clone().into_scalar();
+            if !loss_scalar.is_finite() {
+                continue;
+            }
+            last_loss = loss_scalar;
             let grads = loss.backward();
             let grads = GradientsParams::from_grads(grads, &model);
-            model = optim.step(config.learning_rate, model, grads);
+            model = optim.step(eff_lr, model, grads);
 
             epoch_loss += last_loss;
             num_batches += 1;
@@ -545,23 +685,27 @@ pub fn train_yolox(
             break;
         }
 
-        let avg_train_loss = if num_batches > 0 {
-            epoch_loss / num_batches as f32
-        } else {
-            0.0
-        };
+        if num_batches == 0 {
+            return Err("Training diverged: all batch losses were NaN/Inf. Try lowering the learning rate.".to_string());
+        }
+        let avg_train_loss = epoch_loss / num_batches as f32;
         loss_history.push(avg_train_loss);
 
-        // Validation evaluation on inner valid model
-        let (val_loss, val_map) = if !val_cached.is_empty() {
+        let (val_loss, val_map, epoch_per_class, epoch_cm) = if !val_cached.is_empty() {
             let valid_model = model.valid();
             let mut v_loss = 0.0f32;
             let mut tp = 0usize;
             let mut fp = 0usize;
             let mut total_gt = 0usize;
+            let nc = config.num_classes.max(1);
+            let mut cls_tp = vec![0usize; nc];
+            let mut cls_fp = vec![0usize; nc];
+            let mut cls_gt = vec![0usize; nc];
+            let mut cm = vec![vec![0usize; nc + 1]; nc + 1];
 
             for vs in &val_cached {
-                let input = Tensor::<B, 1>::from_floats(vs.chw.as_slice(), &device).reshape([
+                let chw_f32: Vec<f32> = vs.chw_u8.iter().map(|&b| b as f32 / 255.0).collect();
+                let input = Tensor::<B, 1>::from_floats(chw_f32.as_slice(), &device).reshape([
                     1i64,
                     3,
                     input_size as i64,
@@ -574,7 +718,7 @@ pub fn train_yolox(
                     input_size,
                 );
                 let (obj_pred, cls_pred, reg_pred) = valid_model.forward(input);
-                let l = compute_batch_loss(
+                let l = compute_val_loss_inner(
                     obj_pred.clone(),
                     cls_pred.clone(),
                     reg_pred.clone(),
@@ -587,9 +731,11 @@ pub fn train_yolox(
                     num_anchors,
                     &device,
                 );
-                v_loss += l.into_scalar();
+                let lv = l.into_scalar();
+                if lv.is_finite() {
+                    v_loss += lv;
+                }
 
-                // Quick mAP@0.5 proxy on validation image
                 let obj_vec: Vec<f32> = obj_pred.into_data().to_vec().unwrap_or_default();
                 let cls_vec: Vec<f32> = cls_pred.into_data().to_vec().unwrap_or_default();
                 let reg_vec: Vec<f32> = reg_pred.into_data().to_vec().unwrap_or_default();
@@ -608,12 +754,19 @@ pub fn train_yolox(
                 let preds: Vec<BBox> = keep.into_iter().map(|i| raw_preds[i].clone()).collect();
 
                 total_gt += vs.bboxes.len();
+                for g in &vs.bboxes {
+                    if g.class_id < nc {
+                        cls_gt[g.class_id] += 1;
+                    }
+                }
                 let mut matched_gt = vec![false; vs.bboxes.len()];
                 for p in &preds {
                     let mut best_iou = 0.0f32;
                     let mut best_gi = None;
+                    let mut best_any_iou = 0.0f32;
+                    let mut best_any_gi = None;
                     for (gi, g) in vs.bboxes.iter().enumerate() {
-                        if matched_gt[gi] || g.class_id != p.class_id {
+                        if matched_gt[gi] {
                             continue;
                         }
                         let gb = BBox {
@@ -625,7 +778,11 @@ pub fn train_yolox(
                             confidence: 1.0,
                         };
                         let iou = super::yolox::compute_iou(p, &gb);
-                        if iou > best_iou {
+                        if iou > best_any_iou {
+                            best_any_iou = iou;
+                            best_any_gi = Some(gi);
+                        }
+                        if g.class_id == p.class_id && iou > best_iou {
                             best_iou = iou;
                             best_gi = Some(gi);
                         }
@@ -634,38 +791,76 @@ pub fn train_yolox(
                         if let Some(gi) = best_gi {
                             matched_gt[gi] = true;
                             tp += 1;
+                            if p.class_id < nc {
+                                cls_tp[p.class_id] += 1;
+                                cm[p.class_id][p.class_id] += 1;
+                            }
                         }
                     } else {
                         fp += 1;
+                        if p.class_id < nc {
+                            cls_fp[p.class_id] += 1;
+                            if best_any_iou >= 0.5 {
+                                if let Some(gi) = best_any_gi {
+                                    let gt_c = vs.bboxes[gi].class_id.min(nc);
+                                    cm[gt_c][p.class_id] += 1;
+                                    matched_gt[gi] = true;
+                                } else {
+                                    cm[nc][p.class_id] += 1;
+                                }
+                            } else {
+                                cm[nc][p.class_id] += 1;
+                            }
+                        }
+                    }
+                }
+                for (gi, g) in vs.bboxes.iter().enumerate() {
+                    if !matched_gt[gi] && g.class_id < nc {
+                        cm[g.class_id][nc] += 1;
                     }
                 }
             }
 
             let avg_v = v_loss / val_cached.len() as f32;
             val_loss_history.push(avg_v);
-            let precision = if tp + fp > 0 {
-                tp as f32 / (tp + fp) as f32
-            } else {
-                0.0
-            };
-            let recall = if total_gt > 0 {
-                tp as f32 / total_gt as f32
-            } else {
-                0.0
-            };
+            let precision = if tp + fp > 0 { tp as f32 / (tp + fp) as f32 } else { 0.0 };
+            let recall = if total_gt > 0 { tp as f32 / total_gt as f32 } else { 0.0 };
             let f1 = if precision + recall > 0.0 {
                 2.0 * precision * recall / (precision + recall)
             } else {
                 0.0
             };
-            (Some(avg_v), Some(f1))
+            let per_cls: Vec<ClassMetric> = classes
+                .iter()
+                .enumerate()
+                .map(|(i, (_, name))| {
+                    let c_tp = cls_tp.get(i).copied().unwrap_or(0);
+                    let c_fp = cls_fp.get(i).copied().unwrap_or(0);
+                    let c_gt = cls_gt.get(i).copied().unwrap_or(0);
+                    let p = if c_tp + c_fp > 0 { c_tp as f32 / (c_tp + c_fp) as f32 } else { 0.0 };
+                    let r = if c_gt > 0 { c_tp as f32 / c_gt as f32 } else { 0.0 };
+                    let cf1 = if p + r > 0.0 { 2.0 * p * r / (p + r) } else { 0.0 };
+                    ClassMetric {
+                        class_name: name.clone(),
+                        precision: p,
+                        recall: r,
+                        f1: cf1,
+                        support: c_gt,
+                    }
+                })
+                .collect();
+            (Some(avg_v), Some(f1), per_cls, cm)
         } else {
-            (None, None)
+            (None, None, Vec::new(), Vec::new())
         };
 
         last_val_map = val_map;
+        if !epoch_per_class.is_empty() {
+            last_per_class = epoch_per_class;
+            last_cm = epoch_cm;
+        }
         let tracked = val_loss.unwrap_or(avg_train_loss);
-        let improved = tracked < best_metric;
+        let improved = tracked.is_finite() && tracked < best_metric;
         if improved {
             best_metric = tracked;
             epochs_no_improve = 0;
@@ -673,6 +868,7 @@ pub fn train_yolox(
             best_model
                 .save_file(&model_stem, &recorder)
                 .map_err(|e| format!("Failed to save YOLOX checkpoint: {:?}", e))?;
+            saved_best_in_run = true;
         } else {
             epochs_no_improve += 1;
         }
@@ -688,19 +884,21 @@ pub fn train_yolox(
         if let Some(app) = app_handle {
             let msg = match val_loss {
                 Some(vl) => format!(
-                    "Epoch {}/{} — Train: {:.4} | Val: {:.4} | F1@0.5: {:.1}%{}",
+                    "Epoch {}/{} — Train: {:.4} | Val: {:.4} | F1@0.5: {:.1}% | LR: {:.5}{}",
                     done,
                     config.epochs,
                     avg_train_loss,
                     vl,
                     val_map.unwrap_or(0.0) * 100.0,
+                    eff_lr,
                     if improved { " ★" } else { "" }
                 ),
                 None => format!(
-                    "Epoch {}/{} — Train Loss: {:.4}{}",
+                    "Epoch {}/{} — Train Loss: {:.4} | LR: {:.5}{}",
                     done,
                     config.epochs,
                     avg_train_loss,
+                    eff_lr,
                     if improved { " ★" } else { "" }
                 ),
             };
@@ -712,10 +910,12 @@ pub fn train_yolox(
                     loss: avg_train_loss,
                     val_loss,
                     val_map,
-                    lr: config.learning_rate,
+                    lr: eff_lr,
                     elapsed_ms,
                     eta_ms,
-                    best_val_loss: Some(best_metric),
+                    best_val_loss: if best_metric.is_finite() { Some(best_metric) } else { None },
+                    per_class_metrics: last_per_class.clone(),
+                    confusion_matrix: last_cm.clone(),
                     message: msg,
                 },
             );
@@ -731,10 +931,12 @@ pub fn train_yolox(
                         loss: avg_train_loss,
                         val_loss,
                         val_map,
-                        lr: config.learning_rate,
+                        lr: eff_lr,
                         elapsed_ms,
                         eta_ms: 0,
-                        best_val_loss: Some(best_metric),
+                        best_val_loss: if best_metric.is_finite() { Some(best_metric) } else { None },
+                        per_class_metrics: last_per_class.clone(),
+                        confusion_matrix: last_cm.clone(),
                         message: format!(
                             "Early stopping triggered at epoch {} (no improvement for {} epochs)",
                             done, config.patience
@@ -746,8 +948,21 @@ pub fn train_yolox(
         }
     }
 
-    // Ensure final model is saved if no epoch improved
-    if !model_file.exists() {
+    if !saved_best_in_run {
+        if cancelled {
+            return Ok(TrainResult {
+                epochs_trained: loss_history.len(),
+                final_loss: loss_history.last().copied().unwrap_or(0.0),
+                best_val_loss: None,
+                val_map50: None,
+                loss_history,
+                val_loss_history,
+                model_path: String::new(),
+                cancelled: true,
+                per_class_metrics: Vec::new(),
+                confusion_matrix: Vec::new(),
+            });
+        }
         let valid_model = model.no_grad().valid();
         valid_model
             .save_file(&model_stem, &recorder)
@@ -762,10 +977,15 @@ pub fn train_yolox(
         classes: class_names,
         model_path: model_file.to_string_lossy().to_string(),
         epochs_trained: loss_history.len(),
-        best_loss: best_metric,
+        best_loss: if best_metric.is_finite() { best_metric } else { last_loss },
         val_loss: val_loss_history.last().copied(),
         val_map50: last_val_map,
         created_at: chrono::Utc::now().to_rfc3339(),
+        feature_settings: None,
+        per_class_metrics: last_per_class.clone(),
+        confusion_matrix: last_cm.clone(),
+        seed: Some(seed),
+        val_images,
     };
     save_model_metadata(&model_file, &meta)?;
 
@@ -782,19 +1002,24 @@ pub fn train_yolox(
         val_loss_history,
         model_path: model_file.to_string_lossy().to_string(),
         cancelled,
+        per_class_metrics: last_per_class,
+        confusion_matrix: last_cm,
     })
 }
 
-pub fn predict_yolox_image(
+pub struct LoadedYoloxPredictor {
+    model: YoloxModel<B>,
+    pub eff_classes: Vec<String>,
+    eff_input: usize,
+    num_classes: usize,
+}
+
+pub fn load_yolox_predictor(
     model_path: &str,
-    image_path: &str,
     classes: &[String],
     model_size: &str,
     input_size: usize,
-    conf_threshold: f32,
-    nms_threshold: f32,
-    tiled: bool,
-) -> Result<Vec<BBox>, String> {
+) -> Result<LoadedYoloxPredictor, String> {
     let device = Default::default();
     let path = Path::new(model_path);
     if !path.exists() {
@@ -824,8 +1049,28 @@ pub fn predict_yolox_image(
         .load_file(&stem, &recorder, &device)
         .map_err(|e| format!("Failed to load YOLOX model weights: {:?}", e))?;
 
+    Ok(LoadedYoloxPredictor {
+        model,
+        eff_classes,
+        eff_input,
+        num_classes,
+    })
+}
+
+pub fn predict_yolox_with_predictor(
+    predictor: &LoadedYoloxPredictor,
+    image_path: &str,
+    conf_threshold: f32,
+    nms_threshold: f32,
+    tiled: bool,
+) -> Result<Vec<BBox>, String> {
     let img = image::open(image_path).map_err(|e| format!("Failed to open image: {}", e))?;
     let (orig_w, orig_h) = img.dimensions();
+    let eff_input = predictor.eff_input;
+    let num_classes = predictor.num_classes;
+    let dev: burn::backend::ndarray::NdArrayDevice = Default::default();
+    let device = &dev;
+    let model = &predictor.model;
 
     let num_anchors = (eff_input / 8) * (eff_input / 8)
         + (eff_input / 16) * (eff_input / 16)
@@ -863,7 +1108,7 @@ pub fn predict_yolox_image(
                 let crop = img.crop_imm(tx as u32, ty as u32, cw, ch);
                 let (chw, scale, pad_x, pad_y) = letterbox_image(&crop, eff_input, eff_input);
 
-                let input = Tensor::<B, 1>::from_floats(chw.as_slice(), &device).reshape([
+                let input = Tensor::<B, 1>::from_floats(chw.as_slice(), device).reshape([
                     1i64,
                     3,
                     eff_input as i64,
@@ -898,7 +1143,7 @@ pub fn predict_yolox_image(
         }
     } else {
         let (chw, scale, pad_x, pad_y) = letterbox_image(&img, eff_input, eff_input);
-        let input = Tensor::<B, 1>::from_floats(chw.as_slice(), &device).reshape([
+        let input = Tensor::<B, 1>::from_floats(chw.as_slice(), device).reshape([
             1i64,
             3,
             eff_input as i64,
@@ -935,70 +1180,94 @@ pub fn predict_yolox_image(
     Ok(keep.into_iter().map(|i| all_boxes[i].clone()).collect())
 }
 
+pub fn predict_yolox_image(
+    model_path: &str,
+    image_path: &str,
+    classes: &[String],
+    model_size: &str,
+    input_size: usize,
+    conf_threshold: f32,
+    nms_threshold: f32,
+    tiled: bool,
+) -> Result<Vec<BBox>, String> {
+    let predictor = load_yolox_predictor(model_path, classes, model_size, input_size)?;
+    predict_yolox_with_predictor(&predictor, image_path, conf_threshold, nms_threshold, tiled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn test_yolox_train_save_and_predict_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let img_path = dir.path().join("sample.png");
-        let img = image::RgbImage::from_pixel(96, 80, image::Rgb([180, 120, 160]));
-        image::DynamicImage::ImageRgb8(img).save(&img_path).unwrap();
+        let handle = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let img_path = dir.path().join("sample.png");
+                let img = image::RgbImage::from_pixel(96, 80, image::Rgb([180, 120, 160]));
+                image::DynamicImage::ImageRgb8(img).save(&img_path).unwrap();
 
-        let mut ds = DetectionDataset::new();
-        ds.add_item(DetectionItem {
-            image_path: img_path.to_string_lossy().to_string(),
-            image_width: 96,
-            image_height: 80,
-            bboxes: vec![BBoxAnnotation {
-                class_id: 0,
-                x_center: 0.5,
-                y_center: 0.5,
-                width: 0.25,
-                height: 0.25,
-            }],
-        });
+                let mut ds = DetectionDataset::new();
+                ds.add_item(DetectionItem {
+                    image_path: img_path.to_string_lossy().to_string(),
+                    image_width: 96,
+                    image_height: 80,
+                    bboxes: vec![BBoxAnnotation {
+                        class_id: 0,
+                        x_center: 0.5,
+                        y_center: 0.5,
+                        width: 0.25,
+                        height: 0.25,
+                    }],
+                });
 
-        let out_dir = dir.path().join("out");
-        let cfg = TrainConfig {
-            num_classes: 2,
-            epochs: 1,
-            batch_size: 1,
-            learning_rate: 0.001,
-            weight_decay: 0.0001,
-            optimizer: "adam".to_string(),
-            model_size: "yolox-micro".to_string(),
-            input_size: 128,
-            val_split: 0.0,
-            augment: false,
-            patience: 0,
-        };
-        let classes = vec![(0, "Nucleus".to_string()), (1, "Tumor".to_string())];
-        let res = train_yolox(&ds, &classes, &cfg, out_dir.to_str().unwrap(), None, None).unwrap();
-        assert_eq!(res.epochs_trained, 1);
-        assert!(Path::new(&res.model_path).exists());
-        let meta = load_model_metadata(Path::new(&res.model_path)).unwrap();
-        assert_eq!(meta.arch, "yolox");
-        assert_eq!(
-            meta.classes,
-            vec!["Nucleus".to_string(), "Tumor".to_string()]
-        );
+                let out_dir = dir.path().join("out");
+                let cfg = TrainConfig {
+                    num_classes: 2,
+                    epochs: 1,
+                    batch_size: 1,
+                    learning_rate: 0.001,
+                    weight_decay: 0.0001,
+                    optimizer: "adam".to_string(),
+                    model_size: "yolox-micro".to_string(),
+                    input_size: 128,
+                    val_split: 0.0,
+                    augment: false,
+                    patience: 0,
+                    seed: Some(42),
+                    resume_from: None,
+                };
+                let classes = vec![(0, "Nucleus".to_string()), (1, "Tumor".to_string())];
+                let res =
+                    train_yolox(&ds, &classes, &cfg, out_dir.to_str().unwrap(), None, None, None)
+                        .unwrap();
+                assert_eq!(res.epochs_trained, 1);
+                assert!(Path::new(&res.model_path).exists());
+                let meta = load_model_metadata(Path::new(&res.model_path)).unwrap();
+                assert_eq!(meta.arch, "yolox");
+                assert_eq!(
+                    meta.classes,
+                    vec!["Nucleus".to_string(), "Tumor".to_string()]
+                );
 
-        let preds = predict_yolox_image(
-            &res.model_path,
-            img_path.to_str().unwrap(),
-            &["Nucleus".to_string(), "Tumor".to_string()],
-            "yolox-micro",
-            128,
-            0.01,
-            0.45,
-            false,
-        )
-        .unwrap();
-        for p in preds {
-            assert!(p.x1 >= 0.0 && p.x2 <= 96.0);
-            assert!(p.y1 >= 0.0 && p.y2 <= 80.0);
-        }
+                let preds = predict_yolox_image(
+                    &res.model_path,
+                    img_path.to_str().unwrap(),
+                    &["Nucleus".to_string(), "Tumor".to_string()],
+                    "yolox-micro",
+                    128,
+                    0.01,
+                    0.45,
+                    false,
+                )
+                .unwrap();
+                for p in preds {
+                    assert!(p.x1 >= 0.0 && p.x2 <= 96.0);
+                    assert!(p.y1 >= 0.0 && p.y2 <= 80.0);
+                }
+            })
+            .unwrap();
+        handle.join().unwrap();
     }
 }

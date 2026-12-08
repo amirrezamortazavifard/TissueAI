@@ -104,6 +104,19 @@ impl SegmentationProjectService {
         Ok(project)
     }
 
+    /// Delete a saved project directory safely by ID.
+    pub fn delete_project(&self, project_id: &str) -> Result<(), String> {
+        let clean = project_id.trim();
+        if clean.is_empty() || clean.contains("..") || clean.contains('/') || clean.contains('\\') {
+            return Err("Invalid project ID".to_string());
+        }
+        let project_dir = self.data_path.join(clean);
+        if project_dir.exists() {
+            fs::remove_dir_all(&project_dir).map_err(|e| format!("Failed to delete project: {}", e))?;
+        }
+        Ok(())
+    }
+
     /// Get the absolute path to the source image of a project.
     pub fn get_source_image_path(&self, project: &SegmentationProject) -> PathBuf {
         PathBuf::from(&project.source_image_path)

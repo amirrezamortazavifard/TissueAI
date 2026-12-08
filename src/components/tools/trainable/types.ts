@@ -24,6 +24,7 @@ export interface ImageItem {
   height: number;
   has_labels?: boolean;
   label_count?: number;
+  verified_negative?: boolean;
 }
 
 export interface TrainingClass {
@@ -40,11 +41,12 @@ export type Tool =
   | "point"
   | "line"
   | "linestrip"
+  | "wand"
   | "edit";
 
 export type DragMode = "none" | "vertex" | "edge" | "body" | "create" | "pan";
 export type Tab = "annotate" | "train" | "predict";
-export type TrainArch = "pixel_mlp" | "yolox" | "ssd";
+export type TrainArch = "pixel_mlp" | "pixel_rf" | "yolox" | "ssd";
 
 export interface FeatureSettings {
   gaussian_enabled: boolean;
@@ -53,6 +55,16 @@ export interface FeatureSettings {
   sobel_sigmas: number[];
   laplacian_enabled: boolean;
   laplacian_sigmas: number[];
+  stain_od_enabled?: boolean;
+  structure_tensor_enabled?: boolean;
+}
+
+export interface ClassMetric {
+  class_name: string;
+  precision: number;
+  recall: number;
+  f1: number;
+  support: number;
 }
 
 export interface TrainingProgressPayload {
@@ -65,6 +77,8 @@ export interface TrainingProgressPayload {
   elapsed_ms: number;
   eta_ms: number;
   best_val_loss: number | null;
+  per_class_metrics?: ClassMetric[];
+  confusion_matrix?: number[][];
   message: string;
 }
 
@@ -79,6 +93,26 @@ export interface TrainableModelMetadata {
   val_loss: number | null;
   val_map50: number | null;
   created_at: string;
+  feature_settings?: FeatureSettings | null;
+  per_class_metrics?: ClassMetric[];
+  confusion_matrix?: number[][];
+  seed?: number | null;
+  val_images?: string[];
+}
+
+export interface TrainableModelListItem {
+  path: string;
+  name: string;
+  arch: TrainArch | string;
+  size_bytes: number;
+  modified_ms?: number;
+  metadata?: TrainableModelMetadata | null;
+}
+
+export interface CachedImagePrediction {
+  boxes?: DetectionBoxResult[];
+  pixelResult?: PixelOverlayPredictionResult | null;
+  count: number;
 }
 
 export interface DetectionBoxResult {
@@ -99,12 +133,31 @@ export interface PixelClassStat {
   percentage: number;
 }
 
+export interface PixelEvalClassRow {
+  class_name: string;
+  color: string;
+  gt_pixels: number;
+  pred_pixels: number;
+  intersection: number;
+  dice: number;
+  iou: number;
+}
+
+export interface PixelEvalSummary {
+  evaluated_pixels: number;
+  pixel_accuracy: number;
+  mean_dice: number;
+  mean_iou: number;
+  per_class: PixelEvalClassRow[];
+}
+
 export interface PixelOverlayPredictionResult {
   width: number;
   height: number;
   overlay_data_url: string;
   class_stats: PixelClassStat[];
   processing_time_ms: number;
+  pixel_eval?: PixelEvalSummary | null;
 }
 
 export interface TrainableImagePayload {
@@ -194,12 +247,22 @@ export function shapeToPixelBox(
     };
   }
 
-  const xs = s.points.map((pt) => pt[0]);
-  const ys = s.points.map((pt) => pt[1]);
-  const x1 = Math.max(0, Math.min(...xs));
-  const y1 = Math.max(0, Math.min(...ys));
-  const x2 = Math.min(imgW, Math.max(...xs));
-  const y2 = Math.min(imgH, Math.max(...ys));
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of s.points) {
+    if (pt.length < 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+    if (pt[0] < minX) minX = pt[0];
+    if (pt[1] < minY) minY = pt[1];
+    if (pt[0] > maxX) maxX = pt[0];
+    if (pt[1] > maxY) maxY = pt[1];
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  const x1 = Math.max(0, minX);
+  const y1 = Math.max(0, minY);
+  const x2 = Math.min(imgW, maxX);
+  const y2 = Math.min(imgH, maxY);
   if (x2 <= x1 + 0.5 || y2 <= y1 + 0.5) {
     return {
       x1,
@@ -305,7 +368,37 @@ export function formatDuration(ms: number): string {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
+export function contrastTextForHex(hex: string): string {
+  const clean = hex.trim().replace("#", "");
+  if (clean.length !== 6) return "#080D18";
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if ([r, g, b].some(Number.isNaN)) return "#080D18";
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum < 0.52 ? "#F8FAFC" : "#080D18";
+}
+
+export interface AnnotateViewPrefs {
+  tool: Tool;
+  brushWidth: number;
+  zoom: number;
+  brightness: number;
+  contrast: number;
+}
+
+export interface PredictViewPrefs {
+  inferArch: TrainArch;
+  confThreshold: number;
+  nmsThreshold: number;
+  tiledInference: boolean;
+  showGtOverlay: boolean;
+  maskOpacity: number;
+  zoom: number;
+}
+
 export const UI = {
+  canvasBg: "var(--color-bg-0)",
   panelBg: "var(--color-bg-1)",
   cardBg: "var(--color-surface-1)",
   elevatedBg: "var(--color-surface-2)",

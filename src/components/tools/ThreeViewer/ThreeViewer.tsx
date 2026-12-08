@@ -1,9 +1,15 @@
 import { useState, useCallback, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import { useSceneStore } from "@/stores/sceneStore";
+import { useSessionState } from "@/lib/workspaceSession";
+import { useAppSettings } from "@/hooks/useAppSettings";
+import { useNotification } from "@/contexts/NotificationContext";
+import { defaultExportPath } from "@/lib/exportPath";
 import SceneViewport from "./SceneViewport";
 import ModelLibrary from "./panels/ModelLibrary";
 import ToolsPanel from "./panels/ToolsPanel";
-import FilePanel from "./panels/FilePanel";
+import FilePanel, { captureThreeViewportPng } from "./panels/FilePanel";
 import SceneHierarchy from "./panels/SceneHierarchy";
 import {
   Box,
@@ -19,6 +25,8 @@ import {
   Undo2,
   Redo2,
   Trash2,
+  RefreshCw,
+  Camera,
 } from "lucide-react";
 
 type TabId = "models" | "tools" | "file" | "scene";
@@ -31,8 +39,10 @@ const tabs: { id: TabId; label: string; icon: React.ReactNode }[] = [
 ];
 
 export default function ThreeViewer() {
-  const [activeTab, setActiveTab] = useState<TabId>("models");
+  const [activeTab, setActiveTab] = useSessionState<TabId>("tab:three_viewer:active_tab", "models");
   const [showHelp, setShowHelp] = useState(false);
+  const reportsDir = useAppSettings((s) => s.settings.reports_dir);
+  const notif = useNotification();
 
   const selectedId = useSceneStore((s) => s.selectedId);
   const gizmoMode = useSceneStore((s) => s.gizmoMode);
@@ -40,13 +50,37 @@ export default function ThreeViewer() {
   const measureMode = useSceneStore((s) => s.measureMode);
   const setMeasureMode = useSceneStore((s) => s.setMeasureMode);
   const measurePoints = useSceneStore((s) => s.measurePoints);
+  const measurements = useSceneStore((s) => s.measurements);
   const clearMeasurePoints = useSceneStore((s) => s.clearMeasurePoints);
+  const autoRotate = useSceneStore((s) => s.autoRotate);
+  const setAutoRotate = useSceneStore((s) => s.setAutoRotate);
   const requestFocusSelected = useSceneStore((s) => s.requestFocusSelected);
+  const requestCameraPreset = useSceneStore((s) => s.requestCameraPreset);
+  const duplicateObject = useSceneStore((s) => s.duplicateObject);
   const removeObject = useSceneStore((s) => s.removeObject);
   const undo = useSceneStore((s) => s.undo);
   const redo = useSceneStore((s) => s.redo);
   const canUndo = useSceneStore((s) => s.past.length > 0);
   const canRedo = useSceneStore((s) => s.future.length > 0);
+
+  const handleQuickSnapshot = async () => {
+    const dataUrl = captureThreeViewportPng();
+    if (!dataUrl) {
+      notif.error("Could not capture WebGL viewport.");
+      return;
+    }
+    try {
+      const outPath = await save({
+        filters: [{ name: "PNG Image", extensions: ["png"] }],
+        defaultPath: defaultExportPath(reportsDir, `tissueai-3d-${Date.now()}.png`),
+      });
+      if (!outPath) return;
+      await invoke("save_editor_image", { path: outPath, base64Data: dataUrl });
+      notif.success("3D Viewport snapshot saved.");
+    } catch (e) {
+      notif.error(`Snapshot failed: ${String(e)}`);
+    }
+  };
 
   // Global keyboard shortcuts (Gizmo modes W/E/R, Focus F, Undo/Redo, Delete)
   useEffect(() => {
@@ -65,19 +99,26 @@ export default function ThreeViewer() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && lower === "d" && selectedId) {
+        e.preventDefault();
+        duplicateObject(selectedId);
+        return;
+      }
+
       if (lower === "w") setGizmoMode("translate");
       else if (lower === "e") setGizmoMode("rotate");
       else if (lower === "r") setGizmoMode("scale");
       else if (lower === "f") requestFocusSelected();
       else if (e.key === "Escape") {
         setMeasureMode(false);
+        useSceneStore.getState().setIsDraggingGizmo(false);
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
         removeObject(selectedId);
       }
     };
     window.addEventListener("keydown", onGlobalKey);
     return () => window.removeEventListener("keydown", onGlobalKey);
-  }, [selectedId, setGizmoMode, requestFocusSelected, setMeasureMode, removeObject]);
+  }, [selectedId, setGizmoMode, requestFocusSelected, setMeasureMode, removeObject, duplicateObject]);
 
   // Arrow keys nudge selected object cleanly
   const handleViewportKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -195,16 +236,52 @@ export default function ThreeViewer() {
             <span className="hidden sm:inline">Measure</span>
           </button>
 
-          {measurePoints.length > 0 && (
+          {(measurePoints.length > 0 || measurements.length > 0) && (
             <button
               type="button"
               onClick={clearMeasurePoints}
               className="px-2 py-1 rounded-lg text-[10px] text-red-300 hover:bg-red-500/15"
-              title="Clear ruler points"
+              title="Clear all 3D rulers"
             >
-              Clear
+              Clear ({measurements.length})
             </button>
           )}
+
+          <div className="w-px h-4 bg-white/10 mx-0.5" />
+
+          {(["iso", "top", "front", "side"] as const).map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => requestCameraPreset(preset)}
+              className="px-2 py-1 rounded-lg text-[10px] font-mono uppercase text-[#8998AE] hover:text-[#32D5E8] hover:bg-white/[0.05] transition-colors"
+              title={`Camera view: ${preset.toUpperCase()}`}
+            >
+              {preset}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            onClick={() => setAutoRotate(!autoRotate)}
+            className="p-1.5 rounded-lg transition-colors"
+            style={{
+              background: autoRotate ? "rgba(50, 213, 232, 0.16)" : "transparent",
+              color: autoRotate ? "#32D5E8" : "#8998AE",
+            }}
+            title="Toggle 3D Turntable Spin"
+          >
+            <RefreshCw size={13} className={autoRotate ? "animate-spin" : ""} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleQuickSnapshot}
+            className="p-1.5 rounded-lg text-[#8998AE] hover:text-[#32D5E8] transition-colors"
+            title="Capture Viewport PNG"
+          >
+            <Camera size={13} />
+          </button>
 
           <button
             type="button"
@@ -259,6 +336,7 @@ export default function ThreeViewer() {
               <div><span className="text-[#32D5E8] font-mono">W / E / R</span> — Move / Rotate / Scale gizmo</div>
               <div><span className="text-[#32D5E8] font-mono">F</span> — Focus selected object</div>
               <div><span className="text-[#32D5E8] font-mono">Ctrl+Z / Ctrl+Y</span> — Undo / Redo</div>
+              <div><span className="text-[#32D5E8] font-mono">Ctrl+D</span> — Duplicate selected object</div>
               <div><span className="text-[#32D5E8] font-mono">Arrows / PgUp-Dn</span> — Nudge selected object</div>
               <div><span className="text-[#32D5E8] font-mono">1–6</span> — Orthogonal camera presets</div>
               <div><span className="text-[#32D5E8] font-mono">Del</span> — Delete selected object</div>
@@ -291,7 +369,7 @@ export default function ThreeViewer() {
       </div>
 
       {/* Right: Side Panel */}
-      <div className="w-[290px] shrink-0 flex flex-col glass-sidebar border-l border-white/[0.07]">
+      <div className="w-[308px] shrink-0 flex flex-col glass-sidebar border-l border-white/[0.07]">
         {/* Tab Bar */}
         <div className="flex gap-1 p-2 border-b border-white/[0.06]">
           {tabs.map((tab) => {
@@ -315,7 +393,7 @@ export default function ThreeViewer() {
         </div>
 
         {/* Tab Content */}
-        <div className="flex-1 overflow-y-auto p-3.5">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-3.5">
           {activeTab === "models" && <ModelLibrary />}
           {activeTab === "tools" && <ToolsPanel />}
           {activeTab === "file" && <FilePanel />}

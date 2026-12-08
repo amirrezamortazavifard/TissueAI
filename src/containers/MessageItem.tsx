@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { memo, useState, useCallback, useEffect, cloneElement } from 'react'
+import { useNavigate } from 'react-router-dom'
 import type { UIMessage, ChatStatus } from 'ai'
+import { classifyChatError } from '@/lib/networkError'
 import { RenderMarkdown } from './RenderMarkdown'
 import { cn } from '@/lib/utils'
 import { twMerge } from 'tailwind-merge'
@@ -114,7 +116,9 @@ export const MessageItem = memo(
     onSwitchVersion,
   }: MessageItemProps) => {
     const { t } = useTranslation()
+    const navigate = useNavigate()
     const selectedModel = useModelProvider((state) => state.selectedModel)
+    const selectedProvider = useModelProvider((state) => state.selectedProvider)
     const coloredUserBubble = useInterfaceSettings((s) => s.coloredUserBubble)
     const metadata = message.metadata as Record<string, unknown> | undefined
     const messageError = useMessageErrors((s) => s.errors[message.id])
@@ -811,34 +815,64 @@ export const MessageItem = memo(
             </div>
           )}
 
-        {typeof messageError === 'string' && messageError.length > 0 && (
-          <div className="mt-2 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm">
-            <IconAlertTriangle
-              size={16}
-              className="mt-0.5 shrink-0 text-destructive"
-            />
-            <div className="flex-1 min-w-0">
-              <div className="font-medium text-destructive">
-                Generation failed
+        {typeof messageError === 'string' && messageError.length > 0 && (() => {
+          const classified = classifyChatError(messageError, selectedProvider)
+          return (
+            <div className="mt-2 flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm">
+              <div className="flex items-start gap-2.5">
+                <IconAlertTriangle
+                  size={16}
+                  className="mt-0.5 shrink-0 text-destructive"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="font-semibold text-destructive">
+                    {classified.title}
+                  </div>
+                  <div className="text-xs text-muted-foreground break-words mt-0.5">
+                    {classified.message}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground/80 break-words mt-1">
+                    {classified.hint}
+                  </div>
+                </div>
               </div>
-              <div className="text-muted-foreground break-words">
-                {messageError}
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                {selectedModel && onRegenerate && status !== CHAT_STATUS.STREAMING &&
+                  status !== CHAT_STATUS.SUBMITTED && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleRegenerate}
+                      className="h-7 text-xs shrink-0"
+                    >
+                      <IconRefresh size={13} />
+                      <span>Retry</span>
+                    </Button>
+                  )}
+                {classified.actionType === 'provider_settings' && selectedProvider && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate(`/settings/providers/${selectedProvider}`)}
+                    className="h-7 text-xs shrink-0"
+                  >
+                    <span>Provider Settings</span>
+                  </Button>
+                )}
+                {classified.actionType === 'local_models' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate('/llm?tab=local')}
+                    className="h-7 text-xs shrink-0"
+                  >
+                    <span>Model Manager</span>
+                  </Button>
+                )}
               </div>
             </div>
-            {selectedModel && onRegenerate && status !== CHAT_STATUS.STREAMING &&
-              status !== CHAT_STATUS.SUBMITTED && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleRegenerate}
-                  className="shrink-0"
-                >
-                  <IconRefresh size={14} />
-                  <span>Regenerate</span>
-                </Button>
-              )}
-          </div>
-        )}
+          )
+        })()}
 
         {/* Message actions for user messages */}
         {message.role === 'user' && !hideActions && (

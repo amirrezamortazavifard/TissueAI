@@ -4,10 +4,21 @@ import { NavRail } from "@/components/left-sidebar/NavRail"
 import { LeftSidebar } from "@/components/left-sidebar"
 import { WindowControls } from "@/components/Layout/WindowControls"
 import Logo from "@/components/ui/Logo"
-import { ArrowLeft } from "lucide-react"
+import { ArrowLeft, Download, RefreshCw, RotateCcw } from "lucide-react"
+import { useAppUpdaterStore } from "@/hooks/useAppUpdater"
+import { useAppSettings } from "@/hooks/useAppSettings"
 
 export default function ChatLayout() {
   const navigate = useNavigate()
+  const { snapshot: updateSnap, openDialog: openUpdateDialog } = useAppUpdaterStore()
+  const skippedVersion = useAppSettings((s) => s.settings.skipped_update_version)
+  const relUpdate = updateSnap.latest_release
+  const hasVisibleUpdate =
+    Boolean(relUpdate) &&
+    !(relUpdate?.version === skippedVersion && updateSnap.phase === "available") &&
+    ["available", "downloading", "paused", "verifying", "ready_to_install", "installing"].includes(
+      updateSnap.phase
+    )
 
   return (
     <div className="app-layout bg-[#080D18]">
@@ -35,6 +46,42 @@ export default function ChatLayout() {
         </div>
 
         <div data-tauri-drag-region="false" className="flex items-center gap-2">
+          {hasVisibleUpdate && relUpdate && (
+            <button
+              type="button"
+              data-tauri-drag-region="false"
+              onClick={openUpdateDialog}
+              className="h-7 px-2.5 rounded-lg flex items-center gap-1.5 text-[10.5px] font-bold transition-all cursor-pointer"
+              style={{
+                background:
+                  updateSnap.phase === "ready_to_install"
+                    ? "linear-gradient(135deg, rgba(32,201,151,0.22), rgba(50,213,232,0.18))"
+                    : "rgba(50, 213, 232, 0.14)",
+                color: updateSnap.phase === "ready_to_install" ? "#20C997" : "#32D5E8",
+                border: `1px solid ${
+                  updateSnap.phase === "ready_to_install"
+                    ? "rgba(32,201,151,0.45)"
+                    : "rgba(50,213,232,0.32)"
+                }`,
+              }}
+              title={`TissueAI v${relUpdate.version} — Click to open Updater`}
+            >
+              {updateSnap.phase === "ready_to_install" || updateSnap.phase === "installing" ? (
+                <RotateCcw size={12} />
+              ) : updateSnap.phase === "downloading" || updateSnap.phase === "verifying" ? (
+                <RefreshCw size={12} className="animate-spin" />
+              ) : (
+                <Download size={12} />
+              )}
+              <span>
+                {updateSnap.phase === "ready_to_install"
+                  ? "Restart & Update"
+                  : updateSnap.phase === "downloading"
+                    ? `${Math.round(updateSnap.percentage)}%`
+                    : `v${relUpdate.version}`}
+              </span>
+            </button>
+          )}
           <WindowControls />
         </div>
       </header>

@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
-use std::io::Cursor;
+use std::io::{BufWriter, Cursor};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use base64::Engine;
 use image::ImageFormat;
 use serde::Deserialize;
+use tauri::Emitter;
 
 use crate::commands::roi::RoiState;
 use crate::roi::geometry::RoiShape;
@@ -17,7 +19,7 @@ use crate::tools::detection::bounding_box::{
     ModelMetadataInfo, RefilterResult,
 };
 use crate::tools::detection::exemplar::{
-    detect_by_exemplars, ExemplarBoxInput, ExemplarSearchConfig,
+    detect_by_exemplars_with_progress, ExemplarBoxInput, ExemplarSearchConfig,
 };
 use crate::tools::detection::yolo_model::YoloModel;
 
@@ -43,6 +45,7 @@ pub struct DetectionState {
     pub cached_model: Arc<Mutex<Option<CachedYoloModel>>>,
     pub last_raw_session: Arc<Mutex<Option<CachedDetectionSession>>>,
     pub last_detection_results: Arc<Mutex<Vec<DetectionInfo>>>,
+    pub active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl DetectionState {
@@ -51,23 +54,107 @@ impl DetectionState {
             cached_model: Arc::new(Mutex::new(None)),
             last_raw_session: Arc::new(Mutex::new(None)),
             last_detection_results: Arc::new(Mutex::new(Vec::new())),
+            active_cancel: Arc::new(Mutex::new(None)),
         }
     }
 }
 
-fn dir_has_onnx(dir: &Path) -> bool {
-    dir.is_dir()
-        && std::fs::read_dir(dir)
-            .map(|mut r| {
-                r.any(|e| {
-                    e.ok().map_or(false, |f| {
-                        f.path()
-                            .extension()
-                            .map_or(false, |ext| ext.eq_ignore_ascii_case("onnx"))
-                    })
-                })
+fn is_wsi_or_tiff_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "svs" | "tif" | "tiff" | "ndpi" | "mrxs" | "scn" | "vms" | "vmu"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Decodes standard raster images or falls back to WSI slide reader for `.svs`/`.tiff`/`.ndpi`/etc.
+fn decode_detection_image(image_path: &str) -> Result<image::DynamicImage, String> {
+    let path = Path::new(image_path);
+    if !path.exists() {
+        return Err(format!("Image file not found: {}", image_path));
+    }
+
+    if !is_wsi_or_tiff_ext(path) {
+        if let Ok(reader) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
+            if let Ok(img) = reader.decode() {
+                return Ok(img);
+            }
+        }
+    }
+
+    // Try WSI reader first for SVS/TIFF or as fallback when standard decode fails
+    match crate::wsi::open_slide_auto(image_path, 256) {
+        Ok(wsi) => {
+            let meta = wsi.metadata().clone();
+            let region_bytes = wsi.read_region(0, 0, 0, meta.level_0_width, meta.level_0_height)?;
+            image::load_from_memory(&region_bytes)
+                .map_err(|e| format!("Failed to decode slide level 0 image: {}", e))
+        }
+        Err(wsi_err) => {
+            let reader = image::ImageReader::open(path)
+                .map_err(|e| format!("Failed to open image '{}': {} ({})", image_path, e, wsi_err))?
+                .with_guessed_format()
+                .map_err(|e| format!("Failed to probe image format: {} ({})", e, wsi_err))?;
+            reader.decode().map_err(|e| {
+                format!(
+                    "Failed to decode image '{}': {} / WSI: {}",
+                    image_path, e, wsi_err
+                )
             })
-            .unwrap_or(false)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cancel_detection(state: tauri::State<'_, DetectionState>) -> Result<bool, String> {
+    if let Ok(guard) = state.active_cancel.lock() {
+        if let Some(flag) = guard.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn dir_has_onnx(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    std::fs::read_dir(dir)
+        .map(|mut r| {
+            r.any(|e| {
+                let Ok(entry) = e else { return false };
+                let p = entry.path();
+                if p.is_file() {
+                    return p
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map_or(false, |ext| ext.eq_ignore_ascii_case("onnx"));
+                }
+                if p.is_dir() {
+                    return std::fs::read_dir(&p)
+                        .map(|mut sub| {
+                            sub.any(|se| {
+                                se.ok().map_or(false, |sf| {
+                                    sf.path().is_file()
+                                        && sf
+                                            .path()
+                                            .extension()
+                                            .and_then(|ext| ext.to_str())
+                                            .map_or(false, |ext| ext.eq_ignore_ascii_case("onnx"))
+                                })
+                            })
+                        })
+                        .unwrap_or(false);
+                }
+                false
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn tissueai_data_root() -> Option<PathBuf> {
@@ -112,10 +199,17 @@ pub fn seed_bundled_models(resource_dir: Option<&Path>) {
             candidate_dirs.push(exe_dir.join("models").join("detect"));
             candidate_dirs.push(exe_dir.join("_up_").join("models").join("detect"));
             // macOS .app bundle Contents/MacOS -> Contents/Resources
-            candidate_dirs.push(exe_dir.join("..").join("Resources").join("models").join("detect"));
+            candidate_dirs.push(
+                exe_dir
+                    .join("..")
+                    .join("Resources")
+                    .join("models")
+                    .join("detect"),
+            );
         }
     }
     candidate_dirs.push(PathBuf::from("models").join("detect"));
+    candidate_dirs.push(PathBuf::from("..").join("models").join("detect"));
 
     for src_dir in candidate_dirs {
         if !src_dir.is_dir() {
@@ -156,7 +250,11 @@ fn get_models_dir() -> PathBuf {
                 if dir_has_onnx(&bundled) {
                     return bundled;
                 }
-                let mac_res = exe_dir.join("..").join("Resources").join("models").join("detect");
+                let mac_res = exe_dir
+                    .join("..")
+                    .join("Resources")
+                    .join("models")
+                    .join("detect");
                 if dir_has_onnx(&mac_res) {
                     return mac_res;
                 }
@@ -168,8 +266,25 @@ fn get_models_dir() -> PathBuf {
             return local_dir;
         }
 
+        // During `tauri dev`, CWD is `src-tauri/` while repo weights live under `../models/detect`
+        let repo_dir = PathBuf::from("..").join("models").join("detect");
+        if dir_has_onnx(&repo_dir) {
+            return repo_dir;
+        }
+
+        if let Some(local_data) = dirs::data_local_dir() {
+            let local_app_data = local_data.join("TissueAI").join("models").join("detect");
+            if dir_has_onnx(&local_app_data) {
+                return local_app_data;
+            }
+        }
+
         let _ = std::fs::create_dir_all(&app_data);
         return app_data;
+    }
+    let repo_fallback = PathBuf::from("..").join("models").join("detect");
+    if dir_has_onnx(&repo_fallback) {
+        return repo_fallback;
     }
     PathBuf::from("models").join("detect")
 }
@@ -220,10 +335,7 @@ fn ensure_cached_model<'a>(
     Ok(&mut guard.as_mut().unwrap().model)
 }
 
-fn update_last_detection_info(
-    target: &Mutex<Vec<DetectionInfo>>,
-    detections: &[BoundingBox],
-) {
+fn update_last_detection_info(target: &Mutex<Vec<DetectionInfo>>, detections: &[BoundingBox]) {
     if let Ok(mut stored) = target.lock() {
         *stored = detections
             .iter()
@@ -245,8 +357,8 @@ pub fn get_models_directory() -> Result<String, String> {
 
 #[tauri::command]
 pub fn load_detection_model(model_path: String) -> Result<String, String> {
-    let model = YoloModel::from_file(&model_path)
-        .map_err(|e| format!("Failed to load model: {}", e))?;
+    let model =
+        YoloModel::from_file(&model_path).map_err(|e| format!("Failed to load model: {}", e))?;
 
     let class_count = model.class_names.len();
     let class_names = model.class_names.clone();
@@ -272,9 +384,7 @@ pub async fn inspect_detection_model(
     let cache_arc = Arc::clone(&state.cached_model);
 
     tokio::task::spawn_blocking(move || {
-        let file_size_bytes = std::fs::metadata(&resolved)
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let file_size_bytes = std::fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0);
         let file_name = resolved
             .file_name()
             .and_then(|n| n.to_str())
@@ -340,33 +450,53 @@ pub struct AdvancedDetectionParams {
 
 #[tauri::command]
 pub async fn run_detection_advanced(
+    app: tauri::AppHandle,
     params: AdvancedDetectionParams,
     state: tauri::State<'_, DetectionState>,
     job_state: tauri::State<'_, crate::commands::jobs::JobManagerState>,
 ) -> Result<AdvancedDetectionResult, String> {
-    let resolved_model = resolve_model_path(params.model_path, params.models_dir, params.model_name)?;
+    let resolved_model =
+        resolve_model_path(params.model_path, params.models_dir, params.model_name)?;
     let model_path_str = resolved_model.to_string_lossy().to_string();
-    let provider = params.execution_provider.unwrap_or_else(|| "cpu".to_string());
+    let provider = params
+        .execution_provider
+        .unwrap_or_else(|| "cpu".to_string());
     let tiled = params.tiled_enabled.unwrap_or(false);
     let tile_size = params.tile_size.unwrap_or(640);
     let tile_overlap = params.tile_overlap.unwrap_or(96);
 
     let job_manager = job_state.manager.clone();
-    let (job_id, _cancel_token) = job_manager.create_job("AI Cell Detection", 1);
+    let (job_id, cancel_token) = job_manager.create_job("AI Cell Detection", 1);
     job_manager.start_job(&job_id);
-    job_manager.update_progress(&job_id, 0, "Running ONNX detection...");
+    job_manager.update_progress(&job_id, 0, "Decoding image & loading model...");
+    let _ = app.emit(
+        "detection-progress",
+        serde_json::json!({ "current": 0, "total": 1, "percentage": 0.0, "message": "Decoding image & loading model..." }),
+    );
+
+    if let Ok(mut cancel_guard) = state.active_cancel.lock() {
+        *cancel_guard = Some(cancel_token.clone());
+    }
 
     let cache_arc = Arc::clone(&state.cached_model);
     let raw_arc = Arc::clone(&state.last_raw_session);
     let last_info_arc = Arc::clone(&state.last_detection_results);
+    let active_cancel_arc = Arc::clone(&state.active_cancel);
+    let cancel_for_worker = cancel_token.clone();
+    let app_for_worker = app.clone();
+    let jm_for_worker = job_manager.clone();
+    let job_id_for_worker = job_id.clone();
 
     let res: Result<AdvancedDetectionResult, String> = tokio::task::spawn_blocking(move || {
-        let img = image::ImageReader::open(&params.image_path)
-            .map_err(|e| format!("Failed to open image '{}': {}", params.image_path, e))?
-            .with_guessed_format()
-            .map_err(|e| format!("Failed to probe image format: {}", e))?
-            .decode()
-            .map_err(|e| format!("Failed to decode image '{}': {}", params.image_path, e))?;
+        if cancel_for_worker.load(Ordering::Relaxed) {
+            return Err("Detection cancelled by user".to_string());
+        }
+
+        let img = decode_detection_image(&params.image_path)?;
+
+        if cancel_for_worker.load(Ordering::Relaxed) {
+            return Err("Detection cancelled by user".to_string());
+        }
 
         let (result, raw_boxes) = {
             let mut guard = cache_arc
@@ -374,7 +504,7 @@ pub async fn run_detection_advanced(
                 .map_err(|_| "Detection model cache lock poisoned".to_string())?;
             let model = ensure_cached_model(&mut guard, &model_path_str, &provider)?;
             model
-                .detect_objects_advanced(
+                .detect_objects_advanced_with_progress(
                     &img,
                     &params.image_path,
                     params.confidence_threshold,
@@ -383,6 +513,24 @@ pub async fn run_detection_advanced(
                     tiled,
                     tile_size,
                     tile_overlap,
+                    Some(&cancel_for_worker),
+                    |cur, tot, msg| {
+                        let pct = if tot > 0 {
+                            (cur as f64 / tot as f64) * 100.0
+                        } else {
+                            0.0
+                        };
+                        jm_for_worker.update_progress(&job_id_for_worker, cur as u32, msg);
+                        let _ = app_for_worker.emit(
+                            "detection-progress",
+                            serde_json::json!({
+                                "current": cur,
+                                "total": tot,
+                                "percentage": pct,
+                                "message": msg
+                            }),
+                        );
+                    },
                 )
                 .map_err(|e| format!("Detection failed: {}", e))?
         };
@@ -402,8 +550,18 @@ pub async fn run_detection_advanced(
     .await
     .map_err(|e| format!("Detection worker failed: {}", e))?;
 
+    if let Ok(mut cancel_guard) = active_cancel_arc.lock() {
+        *cancel_guard = None;
+    }
+
     match &res {
-        Ok(r) => job_manager.finish_job(&job_id, Some(serde_json::json!({ "detections": r.detections.len() }))),
+        Ok(r) => job_manager.finish_job(
+            &job_id,
+            Some(serde_json::json!({ "detections": r.detections.len() })),
+        ),
+        Err(e) if e.contains("cancelled by user") => {
+            let _ = job_manager.cancel_job(&job_id);
+        }
         Err(e) => job_manager.fail_job(&job_id, e),
     }
 
@@ -424,26 +582,39 @@ pub struct ExemplarDetectionParams {
 
 #[tauri::command]
 pub async fn run_exemplar_detection(
+    app: tauri::AppHandle,
     params: ExemplarDetectionParams,
     state: tauri::State<'_, DetectionState>,
     job_state: tauri::State<'_, crate::commands::jobs::JobManagerState>,
 ) -> Result<AdvancedDetectionResult, String> {
     let job_manager = job_state.manager.clone();
-    let (job_id, _cancel_token) = job_manager.create_job("Exemplar Cell Detection", 1);
+    let (job_id, cancel_token) = job_manager.create_job("Exemplar Cell Detection", 1);
     job_manager.start_job(&job_id);
     job_manager.update_progress(&job_id, 0, "Matching exemplar across image...");
+    let _ = app.emit(
+        "detection-progress",
+        serde_json::json!({ "current": 0, "total": 1, "percentage": 0.0, "message": "Matching exemplar templates..." }),
+    );
+
+    if let Ok(mut cancel_guard) = state.active_cancel.lock() {
+        *cancel_guard = Some(cancel_token.clone());
+    }
 
     let raw_arc = Arc::clone(&state.last_raw_session);
     let last_info_arc = Arc::clone(&state.last_detection_results);
+    let active_cancel_arc = Arc::clone(&state.active_cancel);
+    let cancel_for_worker = cancel_token.clone();
+    let app_for_worker = app.clone();
+    let jm_for_worker = job_manager.clone();
+    let job_id_for_worker = job_id.clone();
 
     let res: Result<AdvancedDetectionResult, String> = tokio::task::spawn_blocking(move || {
         let start = Instant::now();
-        let img = image::ImageReader::open(&params.image_path)
-            .map_err(|e| format!("Failed to open image '{}': {}", params.image_path, e))?
-            .with_guessed_format()
-            .map_err(|e| format!("Failed to probe image format: {}", e))?
-            .decode()
-            .map_err(|e| format!("Failed to decode image '{}': {}", params.image_path, e))?;
+        if cancel_for_worker.load(Ordering::Relaxed) {
+            return Err("Detection cancelled by user".to_string());
+        }
+
+        let img = decode_detection_image(&params.image_path)?;
 
         let pos: Vec<ExemplarBoxInput> = params
             .exemplars
@@ -472,7 +643,30 @@ pub async fn run_exemplar_detection(
             class_name: class_name.clone(),
         };
 
-        let (raw_boxes, orig_w, orig_h) = detect_by_exemplars(&img, &pos, &neg, &cfg)?;
+        let (raw_boxes, orig_w, orig_h) = detect_by_exemplars_with_progress(
+            &img,
+            &pos,
+            &neg,
+            &cfg,
+            Some(&cancel_for_worker),
+            |cur, tot, msg| {
+                let pct = if tot > 0 {
+                    (cur as f64 / tot as f64) * 100.0
+                } else {
+                    0.0
+                };
+                jm_for_worker.update_progress(&job_id_for_worker, cur as u32, msg);
+                let _ = app_for_worker.emit(
+                    "detection-progress",
+                    serde_json::json!({
+                        "current": cur,
+                        "total": tot,
+                        "percentage": pct,
+                        "message": msg
+                    }),
+                );
+            },
+        )?;
         let raw_candidate_count = raw_boxes.len();
         let detections = YoloModel::filter_and_nms(
             &raw_boxes,
@@ -508,8 +702,18 @@ pub async fn run_exemplar_detection(
     .await
     .map_err(|e| format!("Exemplar detection worker failed: {}", e))?;
 
+    if let Ok(mut cancel_guard) = active_cancel_arc.lock() {
+        *cancel_guard = None;
+    }
+
     match &res {
-        Ok(r) => job_manager.finish_job(&job_id, Some(serde_json::json!({ "detections": r.detections.len() }))),
+        Ok(r) => job_manager.finish_job(
+            &job_id,
+            Some(serde_json::json!({ "detections": r.detections.len() })),
+        ),
+        Err(e) if e.contains("cancelled by user") => {
+            let _ = job_manager.cancel_job(&job_id);
+        }
         Err(e) => job_manager.fail_job(&job_id, e),
     }
 
@@ -532,11 +736,8 @@ pub fn refilter_detection_results(
         .as_ref()
         .ok_or_else(|| "No cached detection session available".to_string())?;
 
-    let filtered = YoloModel::filter_and_nms(
-        &session.raw_boxes,
-        confidence_threshold,
-        nms_threshold,
-    );
+    let filtered =
+        YoloModel::filter_and_nms(&session.raw_boxes, confidence_threshold, nms_threshold);
     update_last_detection_info(&state.last_detection_results, &filtered);
 
     Ok(RefilterResult {
@@ -563,51 +764,104 @@ pub async fn load_detection_image_info(
             .unwrap_or("")
             .to_lowercase();
 
-        // Try standard image crate decoding first; fall back to WSI slide reader if needed
+        // Probe SVS / TIFF / WSI through WsiReader first to preserve spatial calibration metadata (MPP/Mag)
+        let cap = max_preview_dim.unwrap_or(4096).clamp(512, 8192);
         let (width, height, preview_img, mpp_x, mpp_y, mag, is_calibrated, format_label) =
-            match image::ImageReader::open(path)
-                .and_then(|r| r.with_guessed_format())
-            {
-                Ok(reader) => {
-                    let guessed_fmt = reader
-                        .format()
-                        .map(|f| format!("{:?}", f))
-                        .unwrap_or_else(|| ext.to_uppercase());
-                    match reader.decode() {
-                        Ok(img) => {
-                            let w = img.width();
-                            let h = img.height();
-                            let cap = max_preview_dim.unwrap_or(4096).clamp(512, 8192);
-                            let preview = if w > cap || h > cap {
-                                img.resize(cap, cap, image::imageops::FilterType::Triangle)
-                            } else {
-                                img
-                            };
-                            (w, h, preview, 0.0, 0.0, 0.0, false, guessed_fmt)
-                        }
-                        Err(decode_err) => {
-                            let wsi = crate::wsi::open_slide_auto(&image_path, 256).map_err(|wsi_err| {
-                                format!("Failed to decode image ({}) / WSI ({})", decode_err, wsi_err)
+            if is_wsi_or_tiff_ext(path) {
+                match crate::wsi::open_slide_auto(&image_path, 256) {
+                    Ok(wsi) => {
+                        let meta = wsi.metadata().clone();
+                        let thumb_bytes = wsi.get_thumbnail(cap)?;
+                        let thumb = image::load_from_memory(&thumb_bytes)
+                            .map_err(|e| format!("Failed to decode slide thumbnail: {}", e))?;
+                        (
+                            meta.level_0_width,
+                            meta.level_0_height,
+                            thumb,
+                            meta.mpp_x,
+                            meta.mpp_y,
+                            meta.magnification,
+                            meta.is_calibrated,
+                            meta.vendor_format,
+                        )
+                    }
+                    Err(wsi_err) => {
+                        let reader = image::ImageReader::open(path)
+                            .and_then(|r| r.with_guessed_format())
+                            .map_err(|e| {
+                                format!(
+                                    "Failed to open slide '{}': {} ({})",
+                                    image_path, e, wsi_err
+                                )
                             })?;
-                            let meta = wsi.metadata().clone();
-                            let thumb_bytes = wsi.get_thumbnail(max_preview_dim.unwrap_or(2048))?;
-                            let thumb = image::load_from_memory(&thumb_bytes)
-                                .map_err(|e| format!("Failed to decode slide thumbnail: {}", e))?;
-                            (
-                                meta.level_0_width,
-                                meta.level_0_height,
-                                thumb,
-                                meta.mpp_x,
-                                meta.mpp_y,
-                                meta.magnification,
-                                meta.is_calibrated,
-                                meta.vendor_format,
-                            )
-                        }
+                        let guessed_fmt = reader
+                            .format()
+                            .map(|f| format!("{:?}", f))
+                            .unwrap_or_else(|| ext.to_uppercase());
+                        let img = reader.decode().map_err(|e| {
+                            format!("Failed to decode slide ({}) / WSI ({})", e, wsi_err)
+                        })?;
+                        let w = img.width();
+                        let h = img.height();
+                        let preview = if w > cap || h > cap {
+                            img.resize(cap, cap, image::imageops::FilterType::Triangle)
+                        } else {
+                            img
+                        };
+                        (w, h, preview, 0.0, 0.0, 0.0, false, guessed_fmt)
                     }
                 }
-                Err(open_err) => {
-                    return Err(format!("Failed to open image '{}': {}", image_path, open_err));
+            } else {
+                match image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
+                    Ok(reader) => {
+                        let guessed_fmt = reader
+                            .format()
+                            .map(|f| format!("{:?}", f))
+                            .unwrap_or_else(|| ext.to_uppercase());
+                        match reader.decode() {
+                            Ok(img) => {
+                                let w = img.width();
+                                let h = img.height();
+                                let preview = if w > cap || h > cap {
+                                    img.resize(cap, cap, image::imageops::FilterType::Triangle)
+                                } else {
+                                    img
+                                };
+                                (w, h, preview, 0.0, 0.0, 0.0, false, guessed_fmt)
+                            }
+                            Err(decode_err) => {
+                                let wsi = crate::wsi::open_slide_auto(&image_path, 256).map_err(
+                                    |wsi_err| {
+                                        format!(
+                                            "Failed to decode image ({}) / WSI ({})",
+                                            decode_err, wsi_err
+                                        )
+                                    },
+                                )?;
+                                let meta = wsi.metadata().clone();
+                                let thumb_bytes = wsi.get_thumbnail(cap)?;
+                                let thumb = image::load_from_memory(&thumb_bytes).map_err(|e| {
+                                    format!("Failed to decode slide thumbnail: {}", e)
+                                })?;
+                                (
+                                    meta.level_0_width,
+                                    meta.level_0_height,
+                                    thumb,
+                                    meta.mpp_x,
+                                    meta.mpp_y,
+                                    meta.magnification,
+                                    meta.is_calibrated,
+                                    meta.vendor_format,
+                                )
+                            }
+                        }
+                    }
+                    Err(open_err) => {
+                        return Err(format!(
+                            "Failed to open image '{}': {}",
+                            image_path, open_err
+                        ));
+                    }
                 }
             };
 
@@ -739,7 +993,12 @@ fn render_boxes_on_rgb(
 
         if show_labels {
             let label = if show_confidence {
-                format!("#{} {} {:.0}%", idx + 1, box_item.class_name, box_item.confidence * 100.0)
+                format!(
+                    "#{} {} {:.0}%",
+                    idx + 1,
+                    box_item.class_name,
+                    box_item.confidence * 100.0
+                )
             } else {
                 format!("#{} {}", idx + 1, box_item.class_name)
             };
@@ -795,10 +1054,7 @@ fn render_boxes_on_rgb(
 }
 
 #[tauri::command]
-pub fn draw_bounding_boxes(
-    image_path: String,
-    boxes: Vec<BoundingBox>,
-) -> Result<String, String> {
+pub fn draw_bounding_boxes(image_path: String, boxes: Vec<BoundingBox>) -> Result<String, String> {
     let img = image::open(&image_path).map_err(|e| format!("Failed to open image: {}", e))?;
     let mut rgb_img = img.to_rgb8();
 
@@ -828,12 +1084,7 @@ pub async fn export_annotated_image(
     show_confidence: Option<bool>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        let img = image::ImageReader::open(&image_path)
-            .map_err(|e| format!("Failed to open image: {}", e))?
-            .with_guessed_format()
-            .map_err(|e| format!("Failed to probe image format: {}", e))?
-            .decode()
-            .map_err(|e| format!("Failed to decode image: {}", e))?;
+        let img = decode_detection_image(&image_path)?;
 
         let mut rgb_img = img.to_rgb8();
         render_boxes_on_rgb(
@@ -843,6 +1094,23 @@ pub async fn export_annotated_image(
             show_confidence.unwrap_or(true),
             false,
         );
+
+        if let Some(target_path) = save_path.filter(|s| !s.trim().is_empty()) {
+            let file = std::fs::File::create(&target_path).map_err(|e| {
+                format!("Failed to create annotated image '{}': {}", target_path, e)
+            })?;
+            let writer = BufWriter::new(file);
+            let encoder = image::codecs::png::PngEncoder::new(writer);
+            image::ImageEncoder::write_image(
+                encoder,
+                rgb_img.as_raw(),
+                rgb_img.width(),
+                rgb_img.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| format!("Failed to encode PNG: {}", e))?;
+            return Ok(target_path);
+        }
 
         let mut buffer: Vec<u8> = Vec::new();
         let encoder = image::codecs::png::PngEncoder::new(&mut buffer);
@@ -855,12 +1123,6 @@ pub async fn export_annotated_image(
         )
         .map_err(|e| format!("Failed to encode PNG: {}", e))?;
 
-        if let Some(target_path) = save_path.filter(|s| !s.trim().is_empty()) {
-            std::fs::write(&target_path, &buffer)
-                .map_err(|e| format!("Failed to write annotated image: {}", e))?;
-            return Ok(target_path);
-        }
-
         let b64 = base64::engine::general_purpose::STANDARD.encode(&buffer);
         Ok(format!("data:image/png;base64,{}", b64))
     })
@@ -869,7 +1131,9 @@ pub async fn export_annotated_image(
 }
 
 #[tauri::command]
-pub fn get_detection_results(state: tauri::State<'_, DetectionState>) -> Result<Vec<DetectionInfo>, String> {
+pub fn get_detection_results(
+    state: tauri::State<'_, DetectionState>,
+) -> Result<Vec<DetectionInfo>, String> {
     Ok(state.last_detection_results.lock().unwrap().clone())
 }
 
@@ -982,7 +1246,9 @@ pub fn export_detection_formats(
         "coco" => {
             let mut cat_map: BTreeMap<i32, String> = BTreeMap::new();
             for d in &detections {
-                cat_map.entry(d.class_id).or_insert_with(|| d.class_name.clone());
+                cat_map
+                    .entry(d.class_id)
+                    .or_insert_with(|| d.class_name.clone());
             }
             let categories: Vec<_> = cat_map
                 .iter()
@@ -1091,6 +1357,7 @@ pub fn send_detections_to_rois(
     slide_id: Option<String>,
     mpp_x: Option<f64>,
     mpp_y: Option<f64>,
+    group_name: Option<String>,
     roi_state: tauri::State<'_, RoiState>,
 ) -> Result<usize, String> {
     let resolved_slide = slide_id.filter(|s| !s.trim().is_empty()).or_else(|| {
@@ -1099,6 +1366,9 @@ pub fn send_detections_to_rois(
             .and_then(|n| n.to_str())
             .map(|s| s.to_string())
     });
+    let resolved_group = group_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "AI Detections".to_string());
 
     let calibration = match (mpp_x, mpp_y) {
         (Some(mx), Some(my)) if mx > 0.0 && my > 0.0 => Some(SpatialCalibration {
@@ -1127,7 +1397,7 @@ pub fn send_detections_to_rois(
                 height: det.height.max(1.0) as f64,
             },
             color: box_color_hex(det.class_id),
-            group_name: "YOLO Detections".to_string(),
+            group_name: resolved_group.clone(),
             slide_id: resolved_slide.clone(),
             parent_id: None,
             class_id: Some(det.class_id.to_string()),
@@ -1161,7 +1431,36 @@ pub fn list_models_in_directory(directory: String) -> Result<Vec<String>, String
             if path.is_file() {
                 if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                     if ext.eq_ignore_ascii_case("onnx") {
-                        models.push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
+                        models.push(
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string(),
+                        );
+                    }
+                }
+            } else if path.is_dir() {
+                let sub_name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if sub_name.is_empty() {
+                    continue;
+                }
+                if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                    for sub_entry in sub_entries.flatten() {
+                        let sp = sub_entry.path();
+                        if sp.is_file()
+                            && sp
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .map(|s| s.eq_ignore_ascii_case("onnx"))
+                                .unwrap_or(false)
+                        {
+                            let fname = sp.file_name().unwrap_or_default().to_string_lossy();
+                            models.push(format!("{}/{}", sub_name, fname));
+                        }
                     }
                 }
             }
@@ -1178,101 +1477,101 @@ pub fn read_file_bytes(path: String) -> Result<Vec<u8>, String> {
 }
 
 const FONT_8X8: [[u8; 8]; 95] = [
-    [0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
-    [0x18,0x3C,0x3C,0x18,0x18,0x00,0x18,0x00],
-    [0x36,0x36,0x00,0x00,0x00,0x00,0x00,0x00],
-    [0x36,0x36,0x7F,0x36,0x7F,0x36,0x36,0x00],
-    [0x0C,0x3E,0x03,0x1E,0x30,0x1F,0x0C,0x00],
-    [0x00,0x63,0x33,0x18,0x0C,0x66,0x63,0x00],
-    [0x1C,0x36,0x1C,0x6E,0x3B,0x33,0x6E,0x00],
-    [0x06,0x06,0x03,0x00,0x00,0x00,0x00,0x00],
-    [0x18,0x0C,0x06,0x06,0x06,0x0C,0x18,0x00],
-    [0x06,0x0C,0x18,0x18,0x18,0x0C,0x06,0x00],
-    [0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00],
-    [0x00,0x0C,0x0C,0x3F,0x0C,0x0C,0x00,0x00],
-    [0x00,0x00,0x00,0x00,0x00,0x0C,0x0C,0x06],
-    [0x00,0x00,0x00,0x3F,0x00,0x00,0x00,0x00],
-    [0x00,0x00,0x00,0x00,0x00,0x0C,0x0C,0x00],
-    [0x60,0x30,0x18,0x0C,0x06,0x03,0x01,0x00],
-    [0x3E,0x63,0x73,0x7B,0x6F,0x67,0x3E,0x00],
-    [0x0C,0x0E,0x0C,0x0C,0x0C,0x0C,0x3F,0x00],
-    [0x1E,0x33,0x30,0x1C,0x06,0x33,0x3F,0x00],
-    [0x1E,0x33,0x30,0x1C,0x30,0x33,0x1E,0x00],
-    [0x38,0x3C,0x36,0x33,0x7F,0x30,0x78,0x00],
-    [0x3F,0x03,0x1F,0x30,0x30,0x33,0x1E,0x00],
-    [0x1C,0x06,0x03,0x1F,0x33,0x33,0x1E,0x00],
-    [0x3F,0x33,0x18,0x0C,0x0C,0x0C,0x0C,0x00],
-    [0x1E,0x33,0x33,0x1E,0x33,0x33,0x1E,0x00],
-    [0x1E,0x33,0x33,0x3E,0x30,0x18,0x0E,0x00],
-    [0x00,0x0C,0x0C,0x00,0x00,0x0C,0x0C,0x00],
-    [0x00,0x0C,0x0C,0x00,0x00,0x0C,0x0C,0x06],
-    [0x18,0x0C,0x06,0x03,0x06,0x0C,0x18,0x00],
-    [0x00,0x00,0x3F,0x00,0x00,0x3F,0x00,0x00],
-    [0x06,0x0C,0x18,0x30,0x18,0x0C,0x06,0x00],
-    [0x1E,0x33,0x30,0x18,0x0C,0x00,0x0C,0x00],
-    [0x3E,0x63,0x7B,0x7B,0x7B,0x03,0x1E,0x00],
-    [0x0C,0x1E,0x33,0x33,0x3F,0x33,0x33,0x00],
-    [0x3F,0x66,0x66,0x3E,0x66,0x66,0x3F,0x00],
-    [0x3C,0x66,0x03,0x03,0x03,0x66,0x3C,0x00],
-    [0x1F,0x36,0x66,0x66,0x66,0x36,0x1F,0x00],
-    [0x7F,0x46,0x16,0x1E,0x16,0x46,0x7F,0x00],
-    [0x7F,0x46,0x16,0x1E,0x16,0x06,0x0F,0x00],
-    [0x3C,0x66,0x03,0x03,0x73,0x66,0x7C,0x00],
-    [0x33,0x33,0x33,0x3F,0x33,0x33,0x33,0x00],
-    [0x1E,0x0C,0x0C,0x0C,0x0C,0x0C,0x1E,0x00],
-    [0x78,0x30,0x30,0x30,0x33,0x33,0x1E,0x00],
-    [0x67,0x66,0x36,0x1E,0x36,0x66,0x67,0x00],
-    [0x0F,0x06,0x06,0x06,0x46,0x66,0x7F,0x00],
-    [0x63,0x77,0x7F,0x7F,0x6B,0x63,0x63,0x00],
-    [0x63,0x73,0x7B,0x6F,0x67,0x63,0x63,0x00],
-    [0x1C,0x36,0x63,0x63,0x63,0x36,0x1C,0x00],
-    [0x3F,0x66,0x66,0x3E,0x06,0x06,0x0F,0x00],
-    [0x1E,0x33,0x33,0x33,0x3B,0x1E,0x38,0x00],
-    [0x3F,0x66,0x66,0x3E,0x36,0x66,0x67,0x00],
-    [0x1E,0x33,0x07,0x0E,0x38,0x33,0x1E,0x00],
-    [0x3F,0x2D,0x0C,0x0C,0x0C,0x0C,0x1E,0x00],
-    [0x33,0x33,0x33,0x33,0x33,0x33,0x3F,0x00],
-    [0x33,0x33,0x33,0x33,0x33,0x1E,0x0C,0x00],
-    [0x63,0x63,0x63,0x6B,0x7F,0x77,0x63,0x00],
-    [0x63,0x63,0x36,0x1C,0x1C,0x36,0x63,0x00],
-    [0x33,0x33,0x33,0x1E,0x0C,0x0C,0x1E,0x00],
-    [0x7F,0x63,0x31,0x18,0x4C,0x66,0x7F,0x00],
-    [0x1E,0x06,0x06,0x06,0x06,0x06,0x1E,0x00],
-    [0x03,0x06,0x0C,0x18,0x30,0x60,0x40,0x00],
-    [0x1E,0x18,0x18,0x18,0x18,0x18,0x1E,0x00],
-    [0x08,0x1C,0x36,0x63,0x00,0x00,0x00,0x00],
-    [0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF],
-    [0x0C,0x0C,0x18,0x00,0x00,0x00,0x00,0x00],
-    [0x00,0x00,0x1E,0x30,0x3E,0x33,0x6E,0x00],
-    [0x07,0x06,0x06,0x3E,0x66,0x66,0x3B,0x00],
-    [0x00,0x00,0x1E,0x33,0x03,0x33,0x1E,0x00],
-    [0x38,0x30,0x30,0x3E,0x33,0x33,0x6E,0x00],
-    [0x00,0x00,0x1E,0x33,0x3F,0x03,0x1E,0x00],
-    [0x1C,0x36,0x06,0x0F,0x06,0x06,0x0F,0x00],
-    [0x00,0x00,0x6E,0x33,0x33,0x3E,0x30,0x1F],
-    [0x07,0x06,0x36,0x6E,0x66,0x66,0x67,0x00],
-    [0x0C,0x00,0x0E,0x0C,0x0C,0x0C,0x1E,0x00],
-    [0x30,0x00,0x30,0x30,0x30,0x33,0x33,0x1E],
-    [0x07,0x06,0x66,0x36,0x1E,0x36,0x67,0x00],
-    [0x0E,0x0C,0x0C,0x0C,0x0C,0x0C,0x1E,0x00],
-    [0x00,0x00,0x33,0x7F,0x7F,0x6B,0x63,0x00],
-    [0x00,0x00,0x1F,0x33,0x33,0x33,0x33,0x00],
-    [0x00,0x00,0x1E,0x33,0x33,0x33,0x1E,0x00],
-    [0x00,0x00,0x3B,0x66,0x66,0x3E,0x06,0x0F],
-    [0x00,0x00,0x6E,0x33,0x33,0x3E,0x30,0x78],
-    [0x00,0x00,0x3B,0x6E,0x66,0x06,0x0F,0x00],
-    [0x00,0x00,0x3E,0x03,0x1E,0x30,0x1F,0x00],
-    [0x08,0x0C,0x3E,0x0C,0x0C,0x2C,0x18,0x00],
-    [0x00,0x00,0x33,0x33,0x33,0x33,0x6E,0x00],
-    [0x00,0x00,0x33,0x33,0x33,0x1E,0x0C,0x00],
-    [0x00,0x00,0x63,0x6B,0x7F,0x7F,0x36,0x00],
-    [0x00,0x00,0x63,0x36,0x1C,0x36,0x63,0x00],
-    [0x00,0x00,0x33,0x33,0x33,0x3E,0x30,0x1F],
-    [0x00,0x00,0x3F,0x19,0x0C,0x26,0x3F,0x00],
-    [0x38,0x0C,0x0C,0x07,0x0C,0x0C,0x38,0x00],
-    [0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x00],
-    [0x07,0x0C,0x0C,0x38,0x0C,0x0C,0x07,0x00],
-    [0x6E,0x3B,0x00,0x00,0x00,0x00,0x00,0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x18, 0x3C, 0x3C, 0x18, 0x18, 0x00, 0x18, 0x00],
+    [0x36, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00],
+    [0x0C, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x0C, 0x00],
+    [0x00, 0x63, 0x33, 0x18, 0x0C, 0x66, 0x63, 0x00],
+    [0x1C, 0x36, 0x1C, 0x6E, 0x3B, 0x33, 0x6E, 0x00],
+    [0x06, 0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x18, 0x0C, 0x06, 0x06, 0x06, 0x0C, 0x18, 0x00],
+    [0x06, 0x0C, 0x18, 0x18, 0x18, 0x0C, 0x06, 0x00],
+    [0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00],
+    [0x00, 0x0C, 0x0C, 0x3F, 0x0C, 0x0C, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x06],
+    [0x00, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x00],
+    [0x60, 0x30, 0x18, 0x0C, 0x06, 0x03, 0x01, 0x00],
+    [0x3E, 0x63, 0x73, 0x7B, 0x6F, 0x67, 0x3E, 0x00],
+    [0x0C, 0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x3F, 0x00],
+    [0x1E, 0x33, 0x30, 0x1C, 0x06, 0x33, 0x3F, 0x00],
+    [0x1E, 0x33, 0x30, 0x1C, 0x30, 0x33, 0x1E, 0x00],
+    [0x38, 0x3C, 0x36, 0x33, 0x7F, 0x30, 0x78, 0x00],
+    [0x3F, 0x03, 0x1F, 0x30, 0x30, 0x33, 0x1E, 0x00],
+    [0x1C, 0x06, 0x03, 0x1F, 0x33, 0x33, 0x1E, 0x00],
+    [0x3F, 0x33, 0x18, 0x0C, 0x0C, 0x0C, 0x0C, 0x00],
+    [0x1E, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x1E, 0x00],
+    [0x1E, 0x33, 0x33, 0x3E, 0x30, 0x18, 0x0E, 0x00],
+    [0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x00],
+    [0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x06],
+    [0x18, 0x0C, 0x06, 0x03, 0x06, 0x0C, 0x18, 0x00],
+    [0x00, 0x00, 0x3F, 0x00, 0x00, 0x3F, 0x00, 0x00],
+    [0x06, 0x0C, 0x18, 0x30, 0x18, 0x0C, 0x06, 0x00],
+    [0x1E, 0x33, 0x30, 0x18, 0x0C, 0x00, 0x0C, 0x00],
+    [0x3E, 0x63, 0x7B, 0x7B, 0x7B, 0x03, 0x1E, 0x00],
+    [0x0C, 0x1E, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x00],
+    [0x3F, 0x66, 0x66, 0x3E, 0x66, 0x66, 0x3F, 0x00],
+    [0x3C, 0x66, 0x03, 0x03, 0x03, 0x66, 0x3C, 0x00],
+    [0x1F, 0x36, 0x66, 0x66, 0x66, 0x36, 0x1F, 0x00],
+    [0x7F, 0x46, 0x16, 0x1E, 0x16, 0x46, 0x7F, 0x00],
+    [0x7F, 0x46, 0x16, 0x1E, 0x16, 0x06, 0x0F, 0x00],
+    [0x3C, 0x66, 0x03, 0x03, 0x73, 0x66, 0x7C, 0x00],
+    [0x33, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x33, 0x00],
+    [0x1E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
+    [0x78, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E, 0x00],
+    [0x67, 0x66, 0x36, 0x1E, 0x36, 0x66, 0x67, 0x00],
+    [0x0F, 0x06, 0x06, 0x06, 0x46, 0x66, 0x7F, 0x00],
+    [0x63, 0x77, 0x7F, 0x7F, 0x6B, 0x63, 0x63, 0x00],
+    [0x63, 0x73, 0x7B, 0x6F, 0x67, 0x63, 0x63, 0x00],
+    [0x1C, 0x36, 0x63, 0x63, 0x63, 0x36, 0x1C, 0x00],
+    [0x3F, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x0F, 0x00],
+    [0x1E, 0x33, 0x33, 0x33, 0x3B, 0x1E, 0x38, 0x00],
+    [0x3F, 0x66, 0x66, 0x3E, 0x36, 0x66, 0x67, 0x00],
+    [0x1E, 0x33, 0x07, 0x0E, 0x38, 0x33, 0x1E, 0x00],
+    [0x3F, 0x2D, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
+    [0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x3F, 0x00],
+    [0x33, 0x33, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00],
+    [0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00],
+    [0x63, 0x63, 0x36, 0x1C, 0x1C, 0x36, 0x63, 0x00],
+    [0x33, 0x33, 0x33, 0x1E, 0x0C, 0x0C, 0x1E, 0x00],
+    [0x7F, 0x63, 0x31, 0x18, 0x4C, 0x66, 0x7F, 0x00],
+    [0x1E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x1E, 0x00],
+    [0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x40, 0x00],
+    [0x1E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x1E, 0x00],
+    [0x08, 0x1C, 0x36, 0x63, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF],
+    [0x0C, 0x0C, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x00, 0x00, 0x1E, 0x30, 0x3E, 0x33, 0x6E, 0x00],
+    [0x07, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x3B, 0x00],
+    [0x00, 0x00, 0x1E, 0x33, 0x03, 0x33, 0x1E, 0x00],
+    [0x38, 0x30, 0x30, 0x3E, 0x33, 0x33, 0x6E, 0x00],
+    [0x00, 0x00, 0x1E, 0x33, 0x3F, 0x03, 0x1E, 0x00],
+    [0x1C, 0x36, 0x06, 0x0F, 0x06, 0x06, 0x0F, 0x00],
+    [0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x1F],
+    [0x07, 0x06, 0x36, 0x6E, 0x66, 0x66, 0x67, 0x00],
+    [0x0C, 0x00, 0x0E, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
+    [0x30, 0x00, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E],
+    [0x07, 0x06, 0x66, 0x36, 0x1E, 0x36, 0x67, 0x00],
+    [0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
+    [0x00, 0x00, 0x33, 0x7F, 0x7F, 0x6B, 0x63, 0x00],
+    [0x00, 0x00, 0x1F, 0x33, 0x33, 0x33, 0x33, 0x00],
+    [0x00, 0x00, 0x1E, 0x33, 0x33, 0x33, 0x1E, 0x00],
+    [0x00, 0x00, 0x3B, 0x66, 0x66, 0x3E, 0x06, 0x0F],
+    [0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x78],
+    [0x00, 0x00, 0x3B, 0x6E, 0x66, 0x06, 0x0F, 0x00],
+    [0x00, 0x00, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x00],
+    [0x08, 0x0C, 0x3E, 0x0C, 0x0C, 0x2C, 0x18, 0x00],
+    [0x00, 0x00, 0x33, 0x33, 0x33, 0x33, 0x6E, 0x00],
+    [0x00, 0x00, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00],
+    [0x00, 0x00, 0x63, 0x6B, 0x7F, 0x7F, 0x36, 0x00],
+    [0x00, 0x00, 0x63, 0x36, 0x1C, 0x36, 0x63, 0x00],
+    [0x00, 0x00, 0x33, 0x33, 0x33, 0x3E, 0x30, 0x1F],
+    [0x00, 0x00, 0x3F, 0x19, 0x0C, 0x26, 0x3F, 0x00],
+    [0x38, 0x0C, 0x0C, 0x07, 0x0C, 0x0C, 0x38, 0x00],
+    [0x18, 0x18, 0x18, 0x00, 0x18, 0x18, 0x18, 0x00],
+    [0x07, 0x0C, 0x0C, 0x38, 0x0C, 0x0C, 0x07, 0x00],
+    [0x6E, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
 ];
 
 #[cfg(test)]
@@ -1289,6 +1588,26 @@ mod tests {
 
         let models = list_models_in_directory(path.to_str().unwrap().to_string()).unwrap();
         assert_eq!(models, vec!["model_a.onnx".to_string()]);
+    }
+
+    #[test]
+    fn test_list_models_includes_one_level_subdirectories() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path();
+        let detect_sub = root.join("detect");
+        std::fs::create_dir_all(&detect_sub).unwrap();
+        std::fs::write(root.join("root_model.onnx"), b"onnx").unwrap();
+        std::fs::write(detect_sub.join("sub_model.onnx"), b"onnx").unwrap();
+
+        let models = list_models_in_directory(root.to_str().unwrap().to_string()).unwrap();
+        assert_eq!(
+            models,
+            vec![
+                "detect/sub_model.onnx".to_string(),
+                "root_model.onnx".to_string(),
+            ]
+        );
+        assert!(dir_has_onnx(root));
     }
 
     #[test]

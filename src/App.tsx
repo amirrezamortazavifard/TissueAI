@@ -1,12 +1,17 @@
-import { Suspense, lazy, useEffect } from "react";
-import { Routes, Route, Navigate, useParams } from "react-router-dom";
+import { Suspense, lazy, useEffect, useRef } from "react";
+import { Routes, Route, Navigate, useParams, useLocation, useNavigate } from "react-router-dom";
 import { NotificationProvider } from "./contexts/NotificationContext";
 import ToastContainer from "./components/ToastContainer";
+import { Toaster } from "./components/ui/sonner";
 import MainLayout from "./components/Layout/MainLayout";
 import ChatLayout from "./components/Layout/ChatLayout";
 import Home from "./components/pages/Home";
 import { useChatHydration } from "./hooks/useChatHydration";
 import { useAppSettings } from "./hooks/useAppSettings";
+import { useAppUpdaterStore } from "./hooks/useAppUpdater";
+import { useInterfaceSettings } from "./hooks/useInterfaceSettings";
+import { getSessionValue, setSessionValue } from "./lib/workspaceSession";
+import UpdateDialog from "./components/updater/UpdateDialog";
 import ErrorDialog from "./containers/dialogs/ErrorDialog";
 import OutOfContextPromiseModal from "./containers/dialogs/OutOfContextDialog";
 
@@ -49,12 +54,75 @@ function PageLoader() {
 
 function App() {
   useChatHydration();
+  const notificationPosition = useInterfaceSettings((s) => s.notificationPosition);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const restoredRouteRef = useRef(false);
+
+  // Restore last active route on initial app startup (like VS Code reopen)
+  useEffect(() => {
+    if (restoredRouteRef.current) return;
+    restoredRouteRef.current = true;
+    const savedRoute = getSessionValue<string>("app:last_route", "/");
+    if (
+      savedRoute &&
+      savedRoute !== "/" &&
+      location.pathname === "/" &&
+      !location.search
+    ) {
+      navigate(savedRoute, { replace: true });
+    }
+  }, []);
+
+  // Continuously persist active route across all tabs & layouts
+  useEffect(() => {
+    if (!restoredRouteRef.current) return;
+    const fullRoute = `${location.pathname}${location.search}`;
+    setSessionValue("app:last_route", fullRoute, 200);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     useAppSettings.getState().loadSettings();
     if (typeof window !== "undefined" && (window as any).__splashExit) {
       (window as any).__splashExit();
     }
+  }, []);
+
+  // Global Telegram-style App Updater lifecycle: event bridge, startup check, 4h polling & reconnect retry
+  useEffect(() => {
+    const store = useAppUpdaterStore.getState();
+    const stopListener = store.initUpdaterListener();
+
+    let startupTimer: number | null = null;
+    if (useAppSettings.getState().settings.check_updates_on_startup) {
+      startupTimer = window.setTimeout(() => {
+        void useAppUpdaterStore.getState().checkForUpdate(false);
+      }, 3500);
+    }
+
+    const periodicTimer = window.setInterval(() => {
+      if (useAppSettings.getState().settings.check_updates_on_startup) {
+        void useAppUpdaterStore.getState().checkForUpdate(false);
+      }
+    }, 4 * 60 * 60 * 1000);
+
+    const onOnline = () => {
+      const snap = useAppUpdaterStore.getState().snapshot;
+      if (
+        snap.phase === "error" &&
+        (snap.error?.code === "network" || snap.error?.code === "timeout")
+      ) {
+        void useAppUpdaterStore.getState().checkForUpdate(false);
+      }
+    };
+    window.addEventListener("online", onOnline);
+
+    return () => {
+      if (startupTimer !== null) window.clearTimeout(startupTimer);
+      window.clearInterval(periodicTimer);
+      window.removeEventListener("online", onOnline);
+      stopListener();
+    };
   }, []);
 
   // Desktop Keyboard Shortcuts & Context Menu Handlers (P0-07)
@@ -105,6 +173,13 @@ function App() {
   return (
     <NotificationProvider>
       <ToastContainer />
+      <Toaster
+        position={notificationPosition}
+        offset={notificationPosition.startsWith("top") ? 56 : 38}
+        closeButton
+        richColors
+      />
+      <UpdateDialog />
       <Routes>
       <Route path="/" element={<MainLayout />}>
         <Route index element={<Home />} />

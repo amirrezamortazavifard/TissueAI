@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -22,6 +22,8 @@ import {
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { defaultExportPath } from "../../lib/exportPath";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
+import { buildMorphometryHtmlReport } from "./morphometry/morphometryHtmlReport";
 import {
   SkeletonFileResponse,
   WatershedMorphometryResponse,
@@ -75,63 +77,269 @@ interface HistoMorphFeatureDto {
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"];
 const basename = (p: string | null) => (p ? p.split(/[/\\]/).pop() || p : "");
 
+interface MorphometrySessionState {
+  activeTab: ActiveTab;
+  pixelSizeUm: number;
+  maskPath: string | null;
+  skelThreshMode: ThreshMode;
+  skelManualThresh: number;
+  skelInvert: boolean;
+  minBranchPx: number;
+  skelViewMode: "overlay" | "skeleton";
+  selectedBranchId: number | null;
+  skelResp: SkeletonFileResponse | null;
+  wsPath: string | null;
+  wsThreshMode: ThreshMode;
+  wsManualThresh: number;
+  wsInvert: boolean;
+  minSeedDist: number;
+  minAreaPx: number;
+  wsViewMode: "labels" | "edt" | "source";
+  wsResp: WatershedMorphometryResponse | null;
+  generatedReport: string | null;
+  slideName: string;
+  specimenId: string;
+  totalNuclei: number;
+  meanArea: number;
+  areaStd?: number;
+  medianArea?: number;
+  cellDensity?: number;
+  meanCircularity: number;
+  posFraction: number;
+  notes: string;
+  manualStepCmd: string;
+  manualStepParams: string;
+  activeAssetId: string;
+  labelAssetId: string;
+  pxInspectX: number;
+  pxInspectY: number;
+  tissueThreshold: number;
+  histoDeconvStats: HistoDeconvSummary[];
+  histoFeatures: HistoMorphFeatureDto[];
+}
+
 export default function Morphometry() {
   const notif = useNotification();
   const appSettings = useAppSettings((s) => s.settings);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("skeleton");
+  const initialSession = useRef(
+    getSessionValue<Partial<MorphometrySessionState>>("tab:morphometry", {})
+  ).current;
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    () => initialSession.activeTab ?? "skeleton"
+  );
   const [error, setError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [pixelSizeUm, setPixelSizeUm] = useState<number>(() => appSettings.default_um_per_px || 0.25);
+  const [pixelSizeUm, setPixelSizeUm] = useState<number>(
+    () => initialSession.pixelSizeUm ?? (appSettings.default_um_per_px || 0.25)
+  );
 
   // ================= TAB 1: SKELETON =================
-  const [maskPath, setMaskPath] = useState<string | null>(null);
+  const [maskPath, setMaskPath] = useState<string | null>(() => initialSession.maskPath ?? null);
   const [maskInfo, setMaskInfo] = useState<SpatialImageInfo | null>(null);
-  const [skelThreshMode, setSkelThreshMode] = useState<ThreshMode>("otsu");
-  const [skelManualThresh, setSkelManualThresh] = useState(128);
-  const [skelInvert, setSkelInvert] = useState(false);
-  const [minBranchPx, setMinBranchPx] = useState(4);
-  const [skelViewMode, setSkelViewMode] = useState<"overlay" | "skeleton">("overlay");
-  const [selectedBranchId, setSelectedBranchId] = useState<number | null>(null);
-  const [skelResp, setSkelResp] = useState<SkeletonFileResponse | null>(null);
+  const [skelThreshMode, setSkelThreshMode] = useState<ThreshMode>(
+    () => initialSession.skelThreshMode ?? "otsu"
+  );
+  const [skelManualThresh, setSkelManualThresh] = useState<number>(
+    () => initialSession.skelManualThresh ?? 128
+  );
+  const [skelInvert, setSkelInvert] = useState<boolean>(() => initialSession.skelInvert ?? false);
+  const [minBranchPx, setMinBranchPx] = useState<number>(
+    () => initialSession.minBranchPx ?? 4
+  );
+  const [skelViewMode, setSkelViewMode] = useState<"overlay" | "skeleton">(
+    () => initialSession.skelViewMode ?? "overlay"
+  );
+  const [selectedBranchId, setSelectedBranchId] = useState<number | null>(
+    () => initialSession.selectedBranchId ?? null
+  );
+  const [skelResp, setSkelResp] = useState<SkeletonFileResponse | null>(
+    () => initialSession.skelResp ?? null
+  );
 
   // ================= TAB 2: WATERSHED & CELL MORPHOMETRY =================
-  const [wsPath, setWsPath] = useState<string | null>(null);
+  const [wsPath, setWsPath] = useState<string | null>(() => initialSession.wsPath ?? null);
   const [wsInfo, setWsInfo] = useState<SpatialImageInfo | null>(null);
-  const [wsThreshMode, setWsThreshMode] = useState<ThreshMode>("otsu");
-  const [wsManualThresh, setWsManualThresh] = useState(128);
-  const [wsInvert, setWsInvert] = useState(false);
-  const [minSeedDist, setMinSeedDist] = useState(3.5);
-  const [minAreaPx, setMinAreaPx] = useState(15);
-  const [wsViewMode, setWsViewMode] = useState<"labels" | "edt" | "source">("labels");
-  const [wsResp, setWsResp] = useState<WatershedMorphometryResponse | null>(null);
+  const [wsThreshMode, setWsThreshMode] = useState<ThreshMode>(
+    () => initialSession.wsThreshMode ?? "otsu"
+  );
+  const [wsManualThresh, setWsManualThresh] = useState<number>(
+    () => initialSession.wsManualThresh ?? 128
+  );
+  const [wsInvert, setWsInvert] = useState<boolean>(() => initialSession.wsInvert ?? false);
+  const [minSeedDist, setMinSeedDist] = useState<number>(
+    () => initialSession.minSeedDist ?? 3.5
+  );
+  const [minAreaPx, setMinAreaPx] = useState<number>(() => initialSession.minAreaPx ?? 15);
+  const [wsViewMode, setWsViewMode] = useState<"labels" | "edt" | "source">(
+    () => initialSession.wsViewMode ?? "labels"
+  );
+  const [wsResp, setWsResp] = useState<WatershedMorphometryResponse | null>(
+    () => initialSession.wsResp ?? null
+  );
 
   // ================= TAB 3: WORKFLOW, ROI EXPORTS & REPORT =================
   const [pipeline, setPipeline] = useState<WorkflowPipeline | null>(null);
-  const [generatedReport, setGeneratedReport] = useState<string | null>(null);
-  const [slideName, setSlideName] = useState("Biopsy_Specimen_A1");
-  const [specimenId, setSpecimenId] = useState("SPEC-2026-001");
-  const [totalNuclei, setTotalNuclei] = useState(0);
-  const [meanArea, setMeanArea] = useState(0);
-  const [areaStd, setAreaStd] = useState<number | undefined>(undefined);
-  const [medianArea, setMedianArea] = useState<number | undefined>(undefined);
-  const [cellDensity, setCellDensity] = useState<number | undefined>(undefined);
-  const [meanCircularity, setMeanCircularity] = useState(0.85);
-  const [posFraction, setPosFraction] = useState(0.24);
-  const [notes, setNotes] = useState("");
-  const [manualStepCmd, setManualStepCmd] = useState("custom_observation");
-  const [manualStepParams, setManualStepParams] = useState('{"note":"verified region"}');
+  const [generatedReport, setGeneratedReport] = useState<string | null>(
+    () => initialSession.generatedReport ?? null
+  );
+  const [slideName, setSlideName] = useState<string>(
+    () => initialSession.slideName ?? "Biopsy_Specimen_A1"
+  );
+  const [specimenId, setSpecimenId] = useState<string>(
+    () => initialSession.specimenId ?? "SPEC-2026-001"
+  );
+  const [totalNuclei, setTotalNuclei] = useState<number>(() => initialSession.totalNuclei ?? 0);
+  const [meanArea, setMeanArea] = useState<number>(() => initialSession.meanArea ?? 0);
+  const [areaStd, setAreaStd] = useState<number | undefined>(() => initialSession.areaStd);
+  const [medianArea, setMedianArea] = useState<number | undefined>(() => initialSession.medianArea);
+  const [cellDensity, setCellDensity] = useState<number | undefined>(
+    () => initialSession.cellDensity
+  );
+  const [meanCircularity, setMeanCircularity] = useState<number>(
+    () => initialSession.meanCircularity ?? 0.85
+  );
+  const [posFraction, setPosFraction] = useState<number>(() => initialSession.posFraction ?? 0.24);
+  const [notes, setNotes] = useState<string>(() => initialSession.notes ?? "");
+  const [manualStepCmd, setManualStepCmd] = useState<string>(
+    () => initialSession.manualStepCmd ?? "custom_observation"
+  );
+  const [manualStepParams, setManualStepParams] = useState<string>(
+    () => initialSession.manualStepParams ?? '{"note":"verified region"}'
+  );
 
   // ================= TAB 4: SCI-IMAGE & HISTOLOGY =================
   const [sciAssets, setSciAssets] = useState<SciImageAssetDto[]>([]);
-  const [activeAssetId, setActiveAssetId] = useState<string>("");
-  const [labelAssetId, setLabelAssetId] = useState<string>("");
+  const [activeAssetId, setActiveAssetId] = useState<string>(
+    () => initialSession.activeAssetId ?? ""
+  );
+  const [labelAssetId, setLabelAssetId] = useState<string>(
+    () => initialSession.labelAssetId ?? ""
+  );
   const [sciHistogram, setSciHistogram] = useState<SciHistogramDto | null>(null);
-  const [pxInspectX, setPxInspectX] = useState(0);
-  const [pxInspectY, setPxInspectY] = useState(0);
+  const [pxInspectX, setPxInspectX] = useState<number>(() => initialSession.pxInspectX ?? 0);
+  const [pxInspectY, setPxInspectY] = useState<number>(() => initialSession.pxInspectY ?? 0);
   const [pxValues, setPxValues] = useState<number[] | null>(null);
-  const [tissueThreshold, setTissueThreshold] = useState(235);
-  const [histoDeconvStats, setHistoDeconvStats] = useState<HistoDeconvSummary[]>([]);
-  const [histoFeatures, setHistoFeatures] = useState<HistoMorphFeatureDto[]>([]);
+  const [tissueThreshold, setTissueThreshold] = useState<number>(
+    () => initialSession.tissueThreshold ?? 235
+  );
+  const [histoDeconvStats, setHistoDeconvStats] = useState<HistoDeconvSummary[]>(
+    () => initialSession.histoDeconvStats ?? []
+  );
+  const [histoFeatures, setHistoFeatures] = useState<HistoMorphFeatureDto[]>(
+    () => initialSession.histoFeatures ?? []
+  );
+
+  // Restore previews for saved maskPath / wsPath on mount
+  useEffect(() => {
+    let cancelled = false;
+    if (initialSession.maskPath) {
+      invoke<SpatialImageInfo>("spatial_load_image_preview", {
+        path: initialSession.maskPath,
+        maxDim: 1024,
+      })
+        .then((info) => {
+          if (!cancelled) setMaskInfo(info);
+        })
+        .catch(() => {});
+    }
+    if (initialSession.wsPath) {
+      invoke<SpatialImageInfo>("spatial_load_image_preview", {
+        path: initialSession.wsPath,
+        maxDim: 1024,
+      })
+        .then((info) => {
+          if (!cancelled) setWsInfo(info);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Continuously checkpoint Morphometry tab state
+  useEffect(() => {
+    setSessionValue<MorphometrySessionState>("tab:morphometry", {
+      activeTab,
+      pixelSizeUm,
+      maskPath,
+      skelThreshMode,
+      skelManualThresh,
+      skelInvert,
+      minBranchPx,
+      skelViewMode,
+      selectedBranchId,
+      skelResp,
+      wsPath,
+      wsThreshMode,
+      wsManualThresh,
+      wsInvert,
+      minSeedDist,
+      minAreaPx,
+      wsViewMode,
+      wsResp,
+      generatedReport,
+      slideName,
+      specimenId,
+      totalNuclei,
+      meanArea,
+      areaStd,
+      medianArea,
+      cellDensity,
+      meanCircularity,
+      posFraction,
+      notes,
+      manualStepCmd,
+      manualStepParams,
+      activeAssetId,
+      labelAssetId,
+      pxInspectX,
+      pxInspectY,
+      tissueThreshold,
+      histoDeconvStats,
+      histoFeatures,
+    });
+  }, [
+    activeTab,
+    pixelSizeUm,
+    maskPath,
+    skelThreshMode,
+    skelManualThresh,
+    skelInvert,
+    minBranchPx,
+    skelViewMode,
+    selectedBranchId,
+    skelResp,
+    wsPath,
+    wsThreshMode,
+    wsManualThresh,
+    wsInvert,
+    minSeedDist,
+    minAreaPx,
+    wsViewMode,
+    wsResp,
+    generatedReport,
+    slideName,
+    specimenId,
+    totalNuclei,
+    meanArea,
+    areaStd,
+    medianArea,
+    cellDensity,
+    meanCircularity,
+    posFraction,
+    notes,
+    manualStepCmd,
+    manualStepParams,
+    activeAssetId,
+    labelAssetId,
+    pxInspectX,
+    pxInspectY,
+    tissueThreshold,
+    histoDeconvStats,
+    histoFeatures,
+  ]);
 
   const pickImageAndPreview = async (): Promise<{ path: string; info: SpatialImageInfo } | null> => {
     const sel = await open({
@@ -334,17 +542,38 @@ export default function Morphometry() {
         filters: [
           format === "md"
             ? { name: "Markdown Report", extensions: ["md"] }
-            : { name: "HTML Report", extensions: ["html"] },
+            : { name: "Interactive HTML Report", extensions: ["html", "htm"] },
         ],
-        defaultPath: defaultExportPath(appSettings.reports_dir, `${specimenId}_report.${format}`),
+        defaultPath: defaultExportPath(
+          appSettings.reports_dir,
+          format === "md" ? `${specimenId}_report.md` : `${specimenId}_morphometry_report.html`
+        ),
       });
       if (!outPath) return;
       const content =
         format === "md"
           ? generatedReport || (await invoke<string>("workflow_generate_report", { input: buildReportInput() }))
-          : await invoke<string>("workflow_generate_html_report", { input: buildReportInput() });
+          : buildMorphometryHtmlReport({
+              slideName,
+              specimenId,
+              pixelSizeUm,
+              notes,
+              maskPreviewBase64: maskInfo?.preview_base64 ?? null,
+              skelResp,
+              wsPreviewBase64: wsInfo?.preview_base64 ?? null,
+              wsResp,
+              pipeline,
+              reportInput: buildReportInput(),
+              sciHistogramBins: sciHistogram?.bins ?? null,
+              histoDeconvStats,
+              histoFeatures,
+            });
       await invoke("workflow_save_text_file", { filePath: outPath, content });
-      notif.success(`Saved ${format.toUpperCase()} report to ${basename(outPath)}.`);
+      notif.success(
+        format === "html"
+          ? `Saved Interactive HTML Report to ${basename(outPath)}.`
+          : `Saved MD report to ${basename(outPath)}.`
+      );
     } catch (e) {
       notif.error(`Save report failed: ${String(e)}`);
     }
@@ -433,6 +662,16 @@ export default function Morphometry() {
         >
           <FlaskConical size={18} />
         </button>
+
+        <div className="mt-auto">
+          <button
+            onClick={() => handleSaveReport("html")}
+            title="Export Interactive HTML Report"
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-[var(--text-4)] hover:text-[#32D5E8] hover:bg-white/[0.05] transition-all cursor-pointer"
+          >
+            <FileCode2 size={18} />
+          </button>
+        </div>
       </div>
 
       {/* Main Split Workspace */}

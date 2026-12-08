@@ -50,6 +50,9 @@ export interface BatchSlidePreviewInfo {
   format: string;
   file_size_bytes: number;
   preview_data_url: string;
+  mpp_x?: number;
+  mpp_y?: number;
+  is_calibrated?: boolean;
 }
 
 export interface ImageItem {
@@ -60,6 +63,9 @@ export interface ImageItem {
   height?: number;
   format?: string;
   fileSizeBytes?: number;
+  mpp_x?: number;
+  mpp_y?: number;
+  is_calibrated?: boolean;
   status: "queued" | "scanning" | "completed" | "error";
   detectionCount?: number;
   scanTimeMs?: number;

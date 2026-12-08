@@ -1,695 +1,799 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import gsap from "gsap";
+import { useNavigate } from "react-router-dom";
+import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
+  Activity,
   ArrowRight,
   BookOpen,
-  Bookmark,
-  BrainCircuit,
-  ChevronDown,
-  CircleHelp,
-  Compass,
+  Box,
+  Download,
   FileText,
-  Heart,
-  LibraryBig,
+  FlaskConical,
+  Layers,
   Microscope,
   NotebookPen,
-  Play,
   Search,
-  Share2,
   Sparkles,
+  SplitSquareHorizontal,
+  Star,
   Stethoscope,
   X,
 } from "lucide-react";
-import { OrganViewer } from "./OrganViewer";
-import { organById, organs, categories, type Organ, type OrganId, type CategoryId } from "../../lib/anatomy/anatomy-data";
+import {
+  categories,
+  organById,
+  organs,
+  type CategoryId,
+  type Hotspot,
+  type Organ,
+  type OrganId,
+} from "../../lib/anatomy/anatomy-data";
+import {
+  getOrganPathologyProfile,
+  matchOrganToCaseContext,
+} from "../../lib/anatomy/pathology-profiles";
+import { useCaseContextStore } from "../../stores/case-context-store";
+import { useSceneStore } from "../../stores/sceneStore";
+import { buildAnatomyHtmlReport } from "./anatomyHtmlReport";
+import { OrganViewer, type OrganViewerHandle } from "./OrganViewer";
+import "../../styles/anatomy.css";
 
-type Modal = "lesson" | "quiz" | "animation" | "system" | "notes" | "profile" | null;
-type NavSection = "explore" | "systems" | "lessons" | "library" | "notes";
+type WorkspaceNav = "atlas" | "matrix" | "bookmarks";
+type InspectorTab = "histology" | "gross" | "notes";
 
-function OrganArt({
-  organ,
-  asset,
-  alt,
-  size,
-}: {
-  organ: Organ;
-  asset: "thumb" | "organ" | "microscopic" | "compare" | "location";
-  alt: string;
-  size?: number;
-}) {
-  if (!organ.illustrated) {
-    const labelling = alt ? { role: "img", "aria-label": alt } : { "aria-hidden": true };
-    return (
-      <span className="anat-art-fallback" style={{ "--art-accent": organ.accent } as React.CSSProperties} {...labelling}>
-        {organ.icon}
-      </span>
-    );
+const PREFS_KEY = "tissueai-anatomy-prefs-v2";
+
+interface AnatomyPrefs {
+  bookmarks: OrganId[];
+  notes: Partial<Record<OrganId, string>>;
+}
+
+function loadPrefs(): AnatomyPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return { bookmarks: [], notes: {} };
+    const parsed = JSON.parse(raw) as Partial<AnatomyPrefs>;
+    return {
+      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      notes: parsed.notes && typeof parsed.notes === "object" ? parsed.notes : {},
+    };
+  } catch {
+    return { bookmarks: [], notes: {} };
   }
-  return (
-    <img
-      key={`${organ.id}-${asset}`}
-      src={`/anatomy/${organ.id}/${asset}.webp`}
-      alt={alt}
-      width={size}
-      height={size}
-      loading={asset === "thumb" ? "eager" : "lazy"}
-      decoding="async"
-    />
-  );
+}
+
+function defaultCompareTarget(primary: Organ): OrganId {
+  const sameCategory = organs.find((o) => o.categoryId === primary.categoryId && o.id !== primary.id);
+  if (sameCategory) return sameCategory.id;
+  return primary.id === "liver" ? "pancreas" : "liver";
+}
+
+function resolveWorkflowRoute(workflow: string): string {
+  if (workflow === "Detection") return "/detection";
+  if (workflow === "Color Analysis") return "/color-analysis";
+  if (workflow === "Trainable AI") return "/trainable";
+  return "/segmentation";
 }
 
 export function AnatomyApp() {
-  const [organId, setOrganId] = useState<OrganId>("heart");
-  const [autoRotate, setAutoRotate] = useState(true);
-  const [compare, setCompare] = useState(false);
-  const [modal, setModal] = useState<Modal>(null);
-  const [query, setQuery] = useState("");
-  const [mobileLibrary, setMobileLibrary] = useState(false);
-  const [expandedCategories, setExpandedCategories] = useState<Set<CategoryId>>(new Set(["cardiovascular"]));
-  const [activeNav, setActiveNav] = useState<NavSection>("explore");
-  const [savedOnly, setSavedOnly] = useState(false);
-  const [bookmarkedIds, setBookmarkedIds] = useState<Set<OrganId>>(() => {
-    try {
-      const raw = localStorage.getItem("tissueai_anatomy_bookmarks");
-      return raw ? new Set(JSON.parse(raw) as OrganId[]) : new Set<OrganId>(["heart", "brain"]);
-    } catch {
-      return new Set<OrganId>(["heart", "brain"]);
-    }
-  });
-  const [organNotes, setOrganNotes] = useState<Record<string, string>>(() => {
-    try {
-      const raw = localStorage.getItem("tissueai_anatomy_notes");
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
-  const [quizScore, setQuizScore] = useState<{ answered: number; correct: number }>(() => {
-    try {
-      const raw = localStorage.getItem("tissueai_anatomy_quiz_score");
-      return raw ? JSON.parse(raw) : { answered: 0, correct: 0 };
-    } catch {
-      return { answered: 0, correct: 0 };
-    }
-  });
-  const contentRef = useRef<HTMLDivElement>(null);
-  const libraryRef = useRef<HTMLElement>(null);
-  const prefetched = useRef(new Set<OrganId>());
-  const organ = organById[organId];
-  const reference = organById[organId === "heart" ? "brain" : "heart"];
-  const filteredOrgans = useMemo(
-    () =>
-      organs.filter((item) => {
-        if (savedOnly && !bookmarkedIds.has(item.id)) return false;
-        return `${item.name} ${item.system} ${item.tissue}`.toLowerCase().includes(query.toLowerCase());
-      }),
-    [query, savedOnly, bookmarkedIds],
+  const navigate = useNavigate();
+  const activeCaseContext = useCaseContextStore((s) => s.activeContext);
+  const addSceneObject = useSceneStore((s) => s.addObject);
+  const requestFocusSelected = useSceneStore((s) => s.requestFocusSelected);
+
+  const viewerHandleRef = useRef<OrganViewerHandle>(null);
+
+  const matchedCaseOrgan = useMemo(
+    () => matchOrganToCaseContext(organs, activeCaseContext),
+    [activeCaseContext],
   );
 
-  const toggleBookmark = (id: OrganId) => {
-    setBookmarkedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      try {
-        localStorage.setItem("tissueai_anatomy_bookmarks", JSON.stringify(Array.from(next)));
-      } catch {}
-      return next;
-    });
-  };
+  const [selectedId, setSelectedId] = useState<OrganId>(() => matchedCaseOrgan?.id ?? "liver");
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareId, setCompareId] = useState<OrganId>(() =>
+    defaultCompareTarget(organById[matchedCaseOrgan?.id ?? "liver"]),
+  );
+  const [navMode, setNavMode] = useState<WorkspaceNav>("atlas");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("histology");
+  const [categoryFilter, setCategoryFilter] = useState<"all" | CategoryId>("all");
+  const [query, setQuery] = useState("");
+  const [activeHotspot, setActiveHotspot] = useState<Hotspot | null>(null);
+  const [lastSnapshot, setLastSnapshot] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [exportingHtml, setExportingHtml] = useState(false);
 
-  const saveOrganNote = (id: OrganId, text: string) => {
-    setOrganNotes((prev) => {
-      const next = { ...prev, [id]: text };
-      try {
-        localStorage.setItem("tissueai_anatomy_notes", JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  };
-
-  const recordQuizAttempt = (isCorrect: boolean) => {
-    setQuizScore((prev) => {
-      const next = { answered: prev.answered + 1, correct: prev.correct + (isCorrect ? 1 : 0) };
-      try {
-        localStorage.setItem("tissueai_anatomy_quiz_score", JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  };
-
-  const groupedOrgans = useMemo(() => {
-    const groups: { category: typeof categories[number]; organs: Organ[] }[] = [];
-    for (const cat of categories) {
-      const catOrgans = filteredOrgans.filter((o) => o.categoryId === cat.id);
-      if (catOrgans.length > 0) {
-        groups.push({ category: cat, organs: catOrgans });
-      }
-    }
-    return groups;
-  }, [filteredOrgans]);
-
-  const toggleCategory = (id: CategoryId) => {
-    setExpandedCategories((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+  const [prefs, setPrefs] = useState<AnatomyPrefs>(loadPrefs);
 
   useEffect(() => {
-    if (!contentRef.current) return;
-    gsap.fromTo(contentRef.current.querySelectorAll("[data-reveal]"),
-      { opacity: 0, y: 8 },
-      { opacity: 1, y: 0, duration: 0.48, stagger: 0.035, ease: "power2.out", overwrite: true },
-    );
-  }, [organId]);
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [prefs]);
+
+  useEffect(() => {
+    if (!statusNotice) return;
+    const t = setTimeout(() => setStatusNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [statusNotice]);
+
+  const organ = organById[selectedId] ?? organs[0];
+  const profile = useMemo(() => getOrganPathologyProfile(organ), [organ]);
+  const compareOrgan = compareMode ? organById[compareId] ?? null : null;
+  const compareProfile = useMemo(
+    () => (compareOrgan ? getOrganPathologyProfile(compareOrgan) : null),
+    [compareOrgan],
+  );
+
+  const isBookmarked = prefs.bookmarks.includes(organ.id);
+  const currentNote = prefs.notes[organ.id] ?? "";
+
+  const toggleBookmark = (id: OrganId) => {
+    setPrefs((prev) => {
+      const exists = prev.bookmarks.includes(id);
+      return {
+        ...prev,
+        bookmarks: exists ? prev.bookmarks.filter((item) => item !== id) : [...prev.bookmarks, id],
+      };
+    });
+  };
+
+  const updateNote = (id: OrganId, text: string) => {
+    setPrefs((prev) => ({
+      ...prev,
+      notes: { ...prev.notes, [id]: text },
+    }));
+  };
 
   const selectOrgan = (id: OrganId) => {
-    if (organById[id].illustrated) {
-      ["organ", "microscopic", "compare", "location"].forEach((asset) => {
-        const image = new Image();
-        image.src = `/anatomy/${id}/${asset}.webp`;
-      });
+    setSelectedId(id);
+    setActiveHotspot(null);
+    if (compareId === id) {
+      setCompareId(defaultCompareTarget(organById[id]));
     }
-    setOrganId(id);
-    setMobileLibrary(false);
-    setCompare(false);
+    if (navMode === "matrix") {
+      setNavMode("atlas");
+    }
   };
 
-  const prefetchOrgan = (id: OrganId) => {
-    if (id === organId || prefetched.current.has(id)) return;
-    prefetched.current.add(id);
-    void fetch(organById[id].model, { priority: "low" } as RequestInit).catch(() => {});
+  const filteredOrgans = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return organs.filter((item) => {
+      if (navMode === "bookmarks" && !prefs.bookmarks.includes(item.id)) return false;
+      if (categoryFilter !== "all" && item.categoryId !== categoryFilter) return false;
+      if (!q) return true;
+
+      const prof = getOrganPathologyProfile(item);
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.scientificName.toLowerCase().includes(q) ||
+        item.system.toLowerCase().includes(q) ||
+        prof.specialty.toLowerCase().includes(q) ||
+        prof.ihcPanels.some((m) => m.toLowerCase().includes(q)) ||
+        prof.keyStains.some((s) => s.toLowerCase().includes(q)) ||
+        prof.diagnosticEntities.some((d) => d.toLowerCase().includes(q)) ||
+        item.hotspots.some((h) => h.label.toLowerCase().includes(q) || h.detail.toLowerCase().includes(q))
+      );
+    });
+  }, [navMode, categoryFilter, query, prefs.bookmarks]);
+
+  const handleSendTo3DStudio = () => {
+    addSceneObject({
+      name: `${organ.name} (Gross Specimen)`,
+      modelType: "custom",
+      modelPath: organ.model,
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      color: organ.accent,
+      visible: true,
+      wireframe: false,
+      opacity: 0.96,
+      materialStyle: "standard",
+      preserveOriginalMaterial: true,
+    });
+    requestFocusSelected();
+    navigate("/three");
+  };
+
+  const handleOpenWorkflow = () => {
+    navigate(resolveWorkflowRoute(profile.recommendedWorkflow));
+  };
+
+  const handleOpenKnowledge = () => {
+    navigate("/knowledge", {
+      state: { searchQuery: profile.knowledgeQuery, specialty: profile.specialty },
+    });
+  };
+
+  const handleExportHtmlReport = async () => {
+    if (exportingHtml) return;
+    setExportingHtml(true);
+    try {
+      const freshSnap = viewerHandleRef.current?.captureSnapshot() ?? lastSnapshot;
+      if (freshSnap) setLastSnapshot(freshSnap);
+
+      const caseLabel = activeCaseContext
+        ? `${activeCaseContext.accessionNumber} · ${activeCaseContext.specialtyDomain}`
+        : undefined;
+
+      const html = buildAnatomyHtmlReport({
+        generatedAt: new Date().toLocaleString(),
+        organ,
+        profile,
+        compareOrgan,
+        compareProfile,
+        snapshotDataUrl: freshSnap,
+        notes: currentNote,
+        caseLabel,
+      });
+
+      const defaultName = `tissueai-specimen-${organ.id}-reference.html`;
+      const targetPath = await save({
+        title: "Export Interactive Specimen Reference Sheet",
+        defaultPath: defaultName,
+        filters: [{ name: "Interactive HTML", extensions: ["html"] }],
+      });
+      if (!targetPath) return;
+
+      await invoke("write_text_file", { path: targetPath, content: html });
+      setStatusNotice(`Exported interactive HTML reference sheet for ${organ.name}.`);
+    } catch (err) {
+      setStatusNotice(`HTML export failed: ${String(err)}`);
+    } finally {
+      setExportingHtml(false);
+    }
   };
 
   return (
-    <main className="anat-app-shell">
+    <div className="anat-app-shell">
+      {/* Top Clinical Toolbar */}
       <header className="anat-topbar">
-        <button className="anat-brand" type="button" onClick={() => selectOrgan("heart")} aria-label="Anatomy home">
-          <strong>Anatomy Atelier<sup>✦</sup></strong>
-          <em>Learn anatomy like an artist</em>
-        </button>
-        <nav className="anat-main-nav" aria-label="Primary navigation">
+        <div className="anat-brand">
+          <div className="anat-brand-icon">
+            <Stethoscope size={18} />
+          </div>
+          <div>
+            <div className="anat-brand-title">
+              <strong>Specimen &amp; Pathology Atlas</strong>
+              <span className="anat-count-pill">{organs.length} 3D Specimens</span>
+            </div>
+            <p className="anat-brand-sub">Gross-to-histology reference, IHC panels &amp; CAP sampling protocols</p>
+          </div>
+        </div>
+
+        <nav className="anat-main-nav" aria-label="Atlas workspace views">
           <button
             type="button"
-            className={activeNav === "explore" ? "active" : ""}
-            onClick={() => {
-              setActiveNav("explore");
-              setSavedOnly(false);
-              setQuery("");
-            }}
+            className={navMode === "atlas" ? "active" : ""}
+            onClick={() => setNavMode("atlas")}
           >
-            <Compass size={17} /> <span>Explore</span>
+            <Box size={14} />
+            <span>3D Workstation</span>
           </button>
           <button
             type="button"
-            className={activeNav === "systems" || modal === "system" ? "active" : ""}
-            onClick={() => {
-              setActiveNav("systems");
-              setExpandedCategories(new Set(categories.map((c) => c.id)));
-              setModal("system");
-            }}
+            className={navMode === "matrix" ? "active" : ""}
+            onClick={() => setNavMode("matrix")}
           >
-            <BrainCircuit size={17} /> <span>Systems</span>
+            <Layers size={14} />
+            <span>Systems &amp; IHC Index</span>
           </button>
           <button
             type="button"
-            className={activeNav === "lessons" || modal === "lesson" ? "active" : ""}
-            onClick={() => {
-              setActiveNav("lessons");
-              setModal("lesson");
-            }}
+            className={navMode === "bookmarks" ? "active" : ""}
+            onClick={() => setNavMode("bookmarks")}
           >
-            <BookOpen size={17} /> <span>Lessons</span>
-          </button>
-          <button
-            type="button"
-            className={activeNav === "library" ? "active" : ""}
-            onClick={() => {
-              setActiveNav("library");
-              setSavedOnly(false);
-              setExpandedCategories(new Set(categories.map((c) => c.id)));
-              setMobileLibrary(true);
-              libraryRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-            }}
-          >
-            <LibraryBig size={17} /> <span>Library</span>
-          </button>
-          <button
-            type="button"
-            className={activeNav === "notes" || modal === "notes" ? "active" : ""}
-            onClick={() => {
-              setActiveNav("notes");
-              setModal("notes");
-            }}
-          >
-            <NotebookPen size={17} /> <span>Notes</span>
+            <Star size={14} />
+            <span>Pinned ({prefs.bookmarks.length})</span>
           </button>
         </nav>
-        <label className="anat-search-box">
-          <Search size={17} />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search organs, topics…" />
-        </label>
-        <button
-          type="button"
-          className="anat-profile"
-          onClick={() => setModal("profile")}
-          aria-label="Open learner profile"
-          title="Study Progress & Saved Organs"
-        >
-          <span>{quizScore.answered > 0 ? `${quizScore.correct}/${quizScore.answered}` : "MA"}</span>
-          <ChevronDown size={15} />
-        </button>
-        <button className="anat-mobile-library-trigger" onClick={() => setMobileLibrary(true)} aria-label="Open organ library"><LibraryBig size={20} /></button>
+
+        <div className="anat-topbar-right">
+          <label className="anat-search-box">
+            <Search size={14} />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search organ, IHC (TTF-1, PAX8), stain, lesion..."
+            />
+            {query && (
+              <button
+                type="button"
+                className="anat-clear-search"
+                onClick={() => setQuery("")}
+                aria-label="Clear filter"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </label>
+
+          <button
+            type="button"
+            className="anat-export-btn"
+            onClick={handleExportHtmlReport}
+            disabled={exportingHtml}
+            title="Export Interactive HTML Specimen Reference Sheet"
+          >
+            <Download size={14} />
+            <span>{exportingHtml ? "Exporting..." : "HTML Report"}</span>
+          </button>
+        </div>
       </header>
 
-      <div className="anat-workspace">
-        <aside ref={libraryRef} className={`anat-organ-library ${mobileLibrary ? "open" : ""}`}>
-          <div className="anat-panel-heading">
-            <span>{savedOnly ? `Saved organs (${bookmarkedIds.size})` : "Organ library"}</span>
-            <button aria-label="Close library" className="anat-mobile-close" onClick={() => setMobileLibrary(false)}><X size={17} /></button>
-            <button
-              type="button"
-              aria-label="Saved organs"
-              title={savedOnly ? "Show all organs" : "Filter saved / bookmarked organs"}
-              onClick={() => {
-                setSavedOnly((v) => !v);
-                setExpandedCategories(new Set(categories.map((c) => c.id)));
-              }}
-              className={savedOnly ? "anat-bookmark-active" : ""}
-            >
-              <Bookmark size={17} fill={savedOnly ? "currentColor" : "none"} />
-            </button>
+      {/* Active Case Context Correlation Bar */}
+      {activeCaseContext && (
+        <div className="anat-case-bar">
+          <div className="anat-case-meta">
+            <Activity size={14} />
+            <span>
+              Active Case <strong>{activeCaseContext.accessionNumber}</strong> ·{" "}
+              {activeCaseContext.specialtyDomain}
+              {activeCaseContext.specimenLabel ? ` (${activeCaseContext.specimenLabel})` : ""}
+            </span>
           </div>
-          <div className="anat-organ-list">
-            {groupedOrgans.map(({ category, organs: catOrgans }) => (
-              <div key={category.id} className="anat-category-group">
+          {matchedCaseOrgan ? (
+            matchedCaseOrgan.id === organ.id ? (
+              <span className="anat-case-badge matched">Viewing Matched Reference Specimen</span>
+            ) : (
+              <button
+                type="button"
+                className="anat-case-jump"
+                onClick={() => selectOrgan(matchedCaseOrgan.id)}
+              >
+                <Sparkles size={13} />
+                <span>Jump to {matchedCaseOrgan.name}</span>
+                <ArrowRight size={13} />
+              </button>
+            )
+          ) : (
+            <span className="anat-case-badge">Use filter bar to select target organ</span>
+          )}
+        </div>
+      )}
+
+      {statusNotice && (
+        <div className="anat-status-toast" role="status">
+          <span>{statusNotice}</span>
+        </div>
+      )}
+
+      {/* Main Content View */}
+      {navMode === "matrix" ? (
+        <section className="anat-matrix-shell" aria-label="Systems and IHC Reference Table">
+          <div className="anat-matrix-header">
+            <div>
+              <h2>Organ Systems &amp; Diagnostic IHC Reference Index</h2>
+              <p>Click any row to open the interactive 3D specimen, section cut viewer, and CAP sampling checklist.</p>
+            </div>
+            <div className="anat-filter-pills">
+              <button
+                type="button"
+                className={categoryFilter === "all" ? "active" : ""}
+                onClick={() => setCategoryFilter("all")}
+              >
+                All ({organs.length})
+              </button>
+              {categories.map((cat) => (
                 <button
+                  key={cat.id}
                   type="button"
-                  className={`anat-category-header ${expandedCategories.has(category.id) ? "expanded" : ""}`}
-                  onClick={() => toggleCategory(category.id)}
-                  style={{ "--cat-color": category.color } as React.CSSProperties}
+                  className={categoryFilter === cat.id ? "active" : ""}
+                  onClick={() => setCategoryFilter(cat.id)}
                 >
-                  <span className="anat-category-icon">{category.icon}</span>
-                  <span className="anat-category-label">{category.label}</span>
-                  <span className="anat-category-count">{catOrgans.length}</span>
-                  <ChevronDown size={14} className="anat-category-chevron" />
+                  {cat.label.replace(" System", "")}
                 </button>
-                {expandedCategories.has(category.id) && (
-                  <div className="anat-category-items">
-                    {catOrgans.map((item) => (
-                      <button
-                        type="button"
-                        key={item.id}
-                        className={`anat-organ-item ${organId === item.id ? "active" : ""}`}
-                        onClick={() => selectOrgan(item.id)}
-                        onPointerEnter={() => prefetchOrgan(item.id)}
-                        onFocus={() => prefetchOrgan(item.id)}
-                        style={{ "--item-accent": item.accent } as React.CSSProperties}
-                      >
-                        <span className="anat-organ-glyph">
-                          <OrganArt organ={item} asset="thumb" alt={`${item.name} thumbnail`} size={47} />
-                        </span>
-                        <span><b>{item.name}</b><small>{item.system}</small></span>
-                        {organId === item.id && <Heart className="anat-favorite" size={14} fill="currentColor" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-          <button className="anat-view-all" onClick={() => setQuery("")}>View all organs <ArrowRight size={14} /></button>
-          <blockquote>
-            <Sparkles size={18} />
-            <p>Learning is<br />an act of curiosity.</p>
-            <em>Keep exploring!</em>
-          </blockquote>
-        </aside>
 
-        <OrganViewer
-          organ={organ}
-          autoRotate={autoRotate}
-          onAutoRotate={setAutoRotate}
-          compare={compare}
-          onCompare={() => setCompare(!compare)}
-        />
-
-        <aside className="anat-info-panel" ref={contentRef}>
-          <div className="anat-info-kicker" data-reveal style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Heart size={13} fill="currentColor" /> The {organ.name}
-            </span>
-            <button
-              type="button"
-              onClick={() => toggleBookmark(organ.id)}
-              title={bookmarkedIds.has(organ.id) ? "Remove bookmark" : "Bookmark this organ"}
-              style={{ border: 0, background: "transparent", cursor: "pointer", color: bookmarkedIds.has(organ.id) ? "var(--anat-coral)" : "var(--anat-muted)" }}
-            >
-              <Bookmark size={14} fill={bookmarkedIds.has(organ.id) ? "currentColor" : "none"} />
-            </button>
+          <div className="anat-matrix-table-wrap">
+            <table className="anat-matrix-table">
+              <thead>
+                <tr>
+                  <th>Specimen</th>
+                  <th>Pathology Specialty</th>
+                  <th>Core IHC Panels</th>
+                  <th>Special Stains</th>
+                  <th>Recommended Module</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredOrgans.map((item) => {
+                  const prof = getOrganPathologyProfile(item);
+                  const active = item.id === organ.id;
+                  return (
+                    <tr
+                      key={item.id}
+                      className={active ? "selected" : ""}
+                      onClick={() => selectOrgan(item.id)}
+                    >
+                      <td>
+                        <div className="anat-table-organ">
+                          <span className="anat-swatch" style={{ background: item.accent }} />
+                          <div>
+                            <strong>{item.name}</strong>
+                            <small>{item.scientificName}</small>
+                          </div>
+                        </div>
+                      </td>
+                      <td>{prof.specialty}</td>
+                      <td>
+                        <div className="anat-mini-tags">
+                          {prof.ihcPanels.slice(0, 3).map((p) => (
+                            <span key={p}>{p}</span>
+                          ))}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="anat-mini-tags stains">
+                          {prof.keyStains.slice(0, 2).map((s) => (
+                            <span key={s}>{s}</span>
+                          ))}
+                        </div>
+                      </td>
+                      <td>
+                        <span className="anat-workflow-badge">{prof.recommendedWorkflow}</span>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="anat-open-row-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectOrgan(item.id);
+                          }}
+                        >
+                          Inspect 3D
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-          <div className="anat-info-title-row" data-reveal>
-            <div><h1>{organ.name}</h1><em>{organ.poetic}</em></div>
-            <span className="anat-specimen-stamp">
-              <OrganArt organ={organ} asset="organ" alt={`${organ.name} anatomical illustration`} size={92} />
-            </span>
-          </div>
-          <p className="anat-description" data-reveal>{organ.description}</p>
-          <div className="anat-rule" />
-          <h2 data-reveal>Key facts</h2>
-          <dl className="anat-key-facts">
-            <div data-reveal><dt><span>◇</span> Size</dt><dd>{organ.size}</dd></div>
-            <div data-reveal><dt><span>♙</span> Weight</dt><dd>{organ.weight}</dd></div>
-            <div data-reveal><dt><span>⌁</span> Daily</dt><dd>{organ.dailyFact}</dd></div>
-            <div data-reveal><dt><span>⌖</span> Location</dt><dd>{organ.location}</dd></div>
-            <div data-reveal><dt><span>❋</span> Blood supply</dt><dd>{organ.bloodSupply}</dd></div>
-            <div data-reveal><dt><span>◈</span> Function</dt><dd>{organ.function}</dd></div>
-          </dl>
-          <div className="anat-medical-note" data-reveal><Stethoscope size={16} /><p><b>Medical importance</b>{organ.medical}</p></div>
-          <div className="anat-fun-note" data-reveal><Sparkles size={15} /><p><b>Did you know</b>{organ.funFact}</p></div>
-          <button className="anat-lesson-button" data-reveal onClick={() => setModal("lesson")}>View lesson <ArrowRight size={16} /></button>
-          <div className="anat-action-grid" data-reveal>
-            <button onClick={() => setModal("animation")}><Play size={15} /> Animate</button>
-            <button onClick={() => setModal("quiz")}><CircleHelp size={15} /> Quiz</button>
-            <button onClick={() => setCompare(!compare)} className={compare ? "active" : ""}><Share2 size={15} /> Compare</button>
-          </div>
-        </aside>
-      </div>
-
-      {compare && (
-        <section className="anat-compare-strip" aria-label="Organ comparison">
-          <div className="anat-compare-organ"><OrganArt organ={organ} asset="thumb" alt="" /><span>Comparing</span><strong>{organ.name}</strong><small>{organ.system}</small></div>
-          <b>vs.</b>
-          <div className="anat-compare-organ"><OrganArt organ={reference} asset="thumb" alt="" /><span>Reference</span><strong>{reference.name}</strong><small>{reference.system}</small></div>
-          <dl><div><dt>Primary role</dt><dd>{organ.function}</dd></div><div><dt>Scale</dt><dd>{organ.size}</dd></div></dl>
-          <button onClick={() => setCompare(false)} aria-label="Close comparison"><X size={16} /></button>
         </section>
-      )}
+      ) : (
+        <main className="anat-workspace">
+          {/* Left Specimen Library */}
+          <aside className="anat-organ-library" aria-label="Specimen Library">
+            <div className="anat-panel-heading">
+              <div>
+                <h3>Specimen Library</h3>
+                <span>{filteredOrgans.length} of {organs.length} models</span>
+              </div>
+              <select
+                className="anat-category-select"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as "all" | CategoryId)}
+                aria-label="Filter by anatomical system"
+              >
+                <option value="all">All Organ Systems</option>
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-      <section className="anat-learning-cards" aria-label={`${organ.name} learning resources`}>
-        <article className="anat-curiosity-card">
-          <span>✿</span><p>Learning is<br />an act of curiosity.</p><em>Keep exploring!</em>
-        </article>
-        <article>
-          <header><div><em>Microscopic view</em><h3>{organ.tissue}</h3></div><Microscope size={17} /></header>
-          <div className="anat-microscope-visual anat-organ-card-image"><OrganArt organ={organ} asset="microscopic" alt={`${organ.name} microscopic tissue view`} /></div>
-          <button onClick={() => setModal("lesson")}>Explore tissue <ArrowRight size={14} /></button>
-        </article>
-        <article>
-          <header><div><em>Compare organs</em><h3>{organ.comparison}</h3></div><Share2 size={17} /></header>
-          <div className="anat-comparison-visual anat-organ-card-image"><OrganArt organ={organ} asset="compare" alt={`${organ.comparison} anatomical comparison`} /></div>
-          <button onClick={() => setCompare(true)}>Open comparison <ArrowRight size={14} /></button>
-        </article>
-        <article>
-          <header><div><em>Function animation</em><h3>{organ.function}</h3></div><Play size={17} /></header>
-          <button
-            type="button"
-            className="anat-function-visual anat-organ-card-image"
-            onClick={() => setModal("animation")}
-            aria-label={`Play the ${organ.name.toLowerCase()} function animation`}
-          >
-            <OrganArt organ={organ} asset="organ" alt="" />
-            <i className="anat-function-pulse" />
-            <span className="anat-play-badge"><Play size={18} fill="currentColor" /></span>
-          </button>
-          <button onClick={() => setModal("animation")}>Play animation <ArrowRight size={14} /></button>
-        </article>
-        <article>
-          <header><div><em>Clinical notes</em><h3>Common conditions</h3></div><FileText size={17} /></header>
-          <ul>{organ.conditions.map((condition) => <li key={condition}>{condition}</li>)}</ul>
-          <button onClick={() => setModal("lesson")}>See all <ArrowRight size={14} /></button>
-        </article>
-        <article className="anat-system-card">
-          <header><div><em>Where it works</em><h3>{organ.system}</h3></div><BrainCircuit size={17} /></header>
-          <button
-            type="button"
-            className="anat-system-visual anat-organ-card-image"
-            onClick={() => setModal("system")}
-            aria-label={`See where the ${organ.name.toLowerCase()} sits in the body`}
-          >
-            <OrganArt organ={organ} asset="location" alt="" />
-          </button>
-          <button onClick={() => setModal("system")}>See the system <ArrowRight size={14} /></button>
-        </article>
-      </section>
-
-      {modal && (
-        <LearningModal
-          type={modal}
-          organ={organ}
-          noteValue={organNotes[organ.id] ?? ""}
-          onSaveNote={(txt) => saveOrganNote(organ.id, txt)}
-          bookmarkedIds={bookmarkedIds}
-          onSelectOrgan={(id) => {
-            selectOrgan(id);
-            setModal(null);
-          }}
-          quizScore={quizScore}
-          onQuizAnswer={recordQuizAttempt}
-          onResetScore={() => {
-            const reset = { answered: 0, correct: 0 };
-            setQuizScore(reset);
-            try {
-              localStorage.setItem("tissueai_anatomy_quiz_score", JSON.stringify(reset));
-            } catch {}
-          }}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {mobileLibrary && <button className="anat-drawer-backdrop" aria-label="Close library" onClick={() => setMobileLibrary(false)} />}
-    </main>
-  );
-}
-
-const MODAL_ICON: Record<Exclude<Modal, null>, string> = {
-  quiz: "?",
-  animation: "▶",
-  system: "⌖",
-  lesson: "✦",
-  notes: "✎",
-  profile: "★",
-};
-
-function LearningModal({
-  type,
-  organ,
-  noteValue,
-  onSaveNote,
-  bookmarkedIds,
-  onSelectOrgan,
-  quizScore,
-  onQuizAnswer,
-  onResetScore,
-  onClose,
-}: {
-  type: Exclude<Modal, null>;
-  organ: Organ;
-  noteValue: string;
-  onSaveNote: (text: string) => void;
-  bookmarkedIds: Set<OrganId>;
-  onSelectOrgan: (id: OrganId) => void;
-  quizScore: { answered: number; correct: number };
-  onQuizAnswer: (isCorrect: boolean) => void;
-  onResetScore: () => void;
-  onClose: () => void;
-}) {
-  const organName = organ.name;
-  const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
-  const [questionIndex, setQuestionIndex] = useState(0);
-
-  const quizQuestions = useMemo(() => {
-    const others = organs.filter((o) => o.id !== organ.id);
-    const d1 = others[organ.name.length % others.length];
-    const d2 = others[(organ.name.length * 3 + 2) % others.length];
-    return [
-      {
-        prompt: `What is the primary physiological function of the ${organ.name.toLowerCase()}?`,
-        options: [
-          { text: organ.function, correct: true },
-          { text: d1.function, correct: false },
-          { text: d2.function, correct: false },
-        ],
-        explanation: `${organ.name} (${organ.scientificName}) serves: ${organ.function}.`,
-      },
-      {
-        prompt: `Which histological tissue characterizes the ${organ.name.toLowerCase()}?`,
-        options: [
-          { text: d1.tissue, correct: false },
-          { text: organ.tissue, correct: true },
-          { text: d2.tissue, correct: false },
-        ],
-        explanation: `Key histology: ${organ.tissue}. Medical note: ${organ.medical}`,
-      },
-    ];
-  }, [organ]);
-
-  const currentQ = quizQuestions[questionIndex % quizQuestions.length];
-  const title =
-    type === "quiz" ? `${organName} quick quiz`
-    : type === "animation" ? `${organName} in motion`
-    : type === "system" ? `${organName} in the body`
-    : type === "notes" ? `${organName} study notes`
-    : type === "profile" ? "Learner study progress"
-    : `Inside the ${organName.toLowerCase()}`;
-  return (
-    <div className="anat-modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <section
-        className={`anat-learning-modal ${type === "system" || type === "notes" ? "wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="anat-modal-title"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <button className="anat-modal-close" onClick={onClose} aria-label="Close"><X size={18} /></button>
-        <span className="anat-modal-icon">{MODAL_ICON[type]}</span>
-        <em>{type === "profile" ? "Portfolio" : "Guided discovery"}</em>
-        <h2 id="anat-modal-title">{title}</h2>
-        {type === "quiz" ? (
-          <div className="anat-quiz-options">
-            <p>{currentQ.prompt}</p>
-            {currentQ.options.map((opt, idx) => {
-              const chosen = selectedChoice === idx;
-              const reveal = selectedChoice !== null;
-              const stateClass = reveal
-                ? opt.correct
-                  ? "anat-quiz-correct"
-                  : chosen
-                  ? "anat-quiz-wrong"
-                  : ""
-                : "";
-              return (
-                <button
-                  key={idx}
-                  type="button"
-                  className={stateClass}
-                  disabled={selectedChoice !== null}
-                  onClick={() => {
-                    setSelectedChoice(idx);
-                    onQuizAnswer(opt.correct);
-                  }}
-                >
-                  {opt.text}
-                </button>
-              );
-            })}
-            {selectedChoice !== null && (
-              <div className="anat-quiz-feedback">
-                <strong>
-                  {currentQ.options[selectedChoice]?.correct ? "✓ Correct!" : "✗ Not quite"}
-                </strong>
-                <p style={{ marginTop: 4, fontSize: 13 }}>{currentQ.explanation}</p>
-                <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            <div className="anat-organ-list">
+              {filteredOrgans.length === 0 ? (
+                <div className="anat-empty-list">
+                  <p>No specimen matches "{query}"</p>
                   <button
                     type="button"
-                    className="anat-lesson-button"
-                    style={{ marginTop: 0, flex: 1 }}
                     onClick={() => {
-                      setSelectedChoice(null);
-                      setQuestionIndex((i) => i + 1);
+                      setQuery("");
+                      setCategoryFilter("all");
+                      setNavMode("atlas");
                     }}
                   >
-                    Next question <ArrowRight size={15} />
+                    Reset Filters
                   </button>
-                  <button type="button" onClick={onClose} style={{ minWidth: 90 }}>
-                    Done
-                  </button>
+                </div>
+              ) : (
+                filteredOrgans.map((item) => {
+                  const prof = getOrganPathologyProfile(item);
+                  const active = item.id === organ.id;
+                  const starred = prefs.bookmarks.includes(item.id);
+                  const isCaseMatch = matchedCaseOrgan?.id === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`anat-organ-item ${active ? "active" : ""} ${isCaseMatch ? "case-match" : ""}`}
+                      style={{ "--item-accent": item.accent } as React.CSSProperties}
+                    >
+                      <button
+                        type="button"
+                        className="anat-organ-select-btn"
+                        onClick={() => selectOrgan(item.id)}
+                      >
+                        <span className="anat-organ-dot" style={{ background: item.accent }} />
+                        <span className="anat-organ-meta">
+                          <strong>{item.name}</strong>
+                          <small>{prof.specialty}</small>
+                        </span>
+                        <span className="anat-organ-badges">
+                          {isCaseMatch && <i className="anat-case-dot" title="Matches Active Case" />}
+                          <span className="anat-hotspot-count">{item.hotspots.length}</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`anat-star-btn ${starred ? "active" : ""}`}
+                        onClick={() => toggleBookmark(item.id)}
+                        title={starred ? "Remove bookmark" : "Bookmark specimen"}
+                        aria-label={`Bookmark ${item.name}`}
+                      >
+                        <Star size={13} fill={starred ? "currentColor" : "none"} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          {/* Center Interactive 3D Specimen Viewport */}
+          <OrganViewer
+            ref={viewerHandleRef}
+            organ={organ}
+            compareMode={compareMode}
+            onToggleCompare={() => setCompareMode((v) => !v)}
+            onSelectHotspot={setActiveHotspot}
+            onSnapshotSaved={(url) => {
+              setLastSnapshot(url);
+              setStatusNotice(`Saved PNG snapshot of ${organ.name}.`);
+            }}
+          />
+
+          {/* Right Pathology & Clinical Dossier */}
+          <aside className="anat-info-panel" aria-label="Pathology Specimen Details">
+            <div className="anat-dossier-header">
+              <div>
+                <span className="anat-specialty-badge">{profile.specialty}</span>
+                <h1>{organ.name}</h1>
+                <p className="anat-latin-sub">{organ.scientificName} · {organ.system}</p>
+              </div>
+              <button
+                type="button"
+                className={`anat-bookmark-btn ${isBookmarked ? "active" : ""}`}
+                onClick={() => toggleBookmark(organ.id)}
+                title="Pin specimen"
+              >
+                <Star size={15} fill={isBookmarked ? "currentColor" : "none"} />
+              </button>
+            </div>
+
+            {activeHotspot && (
+              <div
+                className="anat-active-landmark-card"
+                style={{ "--hotspot-accent": activeHotspot.color } as React.CSSProperties}
+              >
+                <div className="anat-landmark-title">
+                  <span style={{ background: activeHotspot.color }} />
+                  <strong>Landmark: {activeHotspot.label}</strong>
+                </div>
+                <p>{activeHotspot.detail}</p>
+              </div>
+            )}
+
+            <div className="anat-inspector-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === "histology"}
+                className={inspectorTab === "histology" ? "active" : ""}
+                onClick={() => setInspectorTab("histology")}
+              >
+                <Microscope size={13} />
+                <span>Histology &amp; IHC</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === "gross"}
+                className={inspectorTab === "gross" ? "active" : ""}
+                onClick={() => setInspectorTab("gross")}
+              >
+                <FlaskConical size={13} />
+                <span>Gross &amp; CAP</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === "notes"}
+                className={inspectorTab === "notes" ? "active" : ""}
+                onClick={() => setInspectorTab("notes")}
+              >
+                <NotebookPen size={13} />
+                <span>Notes</span>
+              </button>
+            </div>
+
+            {inspectorTab === "histology" && (
+              <div className="anat-dossier-body">
+                <div className="anat-clinical-card">
+                  <h4>Normal Baseline Histology</h4>
+                  <p>{profile.normalHistology}</p>
+                </div>
+
+                <div className="anat-clinical-card">
+                  <h4>Core IHC Antibody Panel</h4>
+                  <div className="anat-chip-cloud ihc">
+                    {profile.ihcPanels.map((marker) => (
+                      <span key={marker}>{marker}</span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="anat-clinical-card">
+                  <h4>Special &amp; Histochemical Stains</h4>
+                  <div className="anat-chip-cloud stains">
+                    {profile.keyStains.map((stain) => (
+                      <span key={stain}>{stain}</span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="anat-clinical-card">
+                  <h4>Key Diagnostic Entities (WHO)</h4>
+                  <ul className="anat-dx-list">
+                    {profile.diagnosticEntities.map((entity) => (
+                      <li key={entity}>{entity}</li>
+                    ))}
+                  </ul>
                 </div>
               </div>
             )}
-          </div>
-        ) : type === "notes" ? (
-          <div className="anat-notes-modal">
-            <div className="anat-medical-note" style={{ textAlign: "left", marginBottom: 12 }}>
-              <Stethoscope size={16} />
-              <p><b>Clinical & histological summary</b>{organ.medical} Histological tissue: {organ.tissue}.</p>
-            </div>
-            <label style={{ display: "block", textAlign: "left", fontSize: 12, marginBottom: 6, color: "var(--anat-muted)" }}>
-              Personal study note for {organ.name} (auto-saved):
-            </label>
-            <textarea
-              className="anat-notes-textarea"
-              rows={5}
-              value={noteValue}
-              onChange={(e) => onSaveNote(e.target.value)}
-              placeholder={`Write pathology highlights, stain characteristics, or mnemonic for ${organ.name}...`}
-            />
-            <button className="anat-lesson-button" onClick={onClose}>Done <ArrowRight size={16} /></button>
-          </div>
-        ) : type === "profile" ? (
-          <div className="anat-profile-modal">
-            <dl className="anat-modal-facts" style={{ marginBottom: 16 }}>
-              <div><dt>Quizzes</dt><dd>{quizScore.answered} answered</dd></div>
-              <div><dt>Accuracy</dt><dd>{quizScore.answered > 0 ? Math.round((quizScore.correct / quizScore.answered) * 100) : 0}%</dd></div>
-              <div><dt>Bookmarks</dt><dd>{bookmarkedIds.size} organs</dd></div>
-            </dl>
-            <p style={{ fontSize: 13, marginBottom: 10 }}>Bookmarked organs:</p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center", marginBottom: 16 }}>
-              {Array.from(bookmarkedIds).map((id) => {
-                const item = organById[id];
-                if (!item) return null;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => onSelectOrgan(id)}
-                    style={{
-                      padding: "6px 12px",
-                      borderRadius: 999,
-                      border: "1px solid var(--anat-line)",
-                      background: "var(--anat-quiz-btn-bg)",
-                      color: "var(--anat-ink)",
-                      cursor: "pointer",
-                      fontSize: 12,
-                    }}
-                  >
-                    {item.icon} {item.name}
-                  </button>
-                );
-              })}
-            </div>
-            {quizScore.answered > 0 && (
+
+            {inspectorTab === "gross" && (
+              <div className="anat-dossier-body">
+                <dl className="anat-key-facts">
+                  <div>
+                    <dt>Gross Size</dt>
+                    <dd>{organ.size}</dd>
+                  </div>
+                  <div>
+                    <dt>Reference Mass</dt>
+                    <dd>{organ.weight}</dd>
+                  </div>
+                  <div>
+                    <dt>Anatomic Location</dt>
+                    <dd>{organ.location}</dd>
+                  </div>
+                  <div>
+                    <dt>Histologic Composition</dt>
+                    <dd>{organ.tissue}</dd>
+                  </div>
+                  <div>
+                    <dt>Vascular Supply</dt>
+                    <dd>{organ.bloodSupply}</dd>
+                  </div>
+                </dl>
+
+                <div className="anat-clinical-card">
+                  <h4>Gross Dissection &amp; CAP Margin Protocol</h4>
+                  <p>{profile.grossSampling}</p>
+                </div>
+
+                <div className="anat-clinical-card">
+                  <h4>Anatomical Summary &amp; Clinical Relevance</h4>
+                  <p>{organ.description}</p>
+                  <p className="anat-medical-highlight">{organ.medical}</p>
+                </div>
+              </div>
+            )}
+
+            {inspectorTab === "notes" && (
+              <div className="anat-dossier-body">
+                <div className="anat-clinical-card">
+                  <h4>Pathologist Bench Notes — {organ.name}</h4>
+                  <textarea
+                    className="anat-notes-textarea"
+                    rows={7}
+                    value={currentNote}
+                    onChange={(e) => updateNote(organ.id, e.target.value)}
+                    placeholder={`Record specimen grossing notes, stain reminders, or case correlation observations for ${organ.name}...`}
+                  />
+                  <small className="anat-notes-hint">
+                    Saved automatically locally and embedded in exported Interactive HTML Reference Sheets.
+                  </small>
+                </div>
+              </div>
+            )}
+
+            {/* TissueAI Bridge Actions */}
+            <div className="anat-bridge-actions">
               <button
                 type="button"
-                onClick={onResetScore}
-                style={{
-                  marginBottom: 8,
-                  border: 0,
-                  background: "transparent",
-                  color: "var(--anat-muted)",
-                  cursor: "pointer",
-                  fontSize: 12,
-                  textDecoration: "underline",
-                }}
+                className="anat-bridge-btn primary"
+                onClick={handleSendTo3DStudio}
+                title="Import this 3D specimen mesh into 3D Tissue Studio for µm measurement and combined scene inspection"
               >
-                Reset quiz stats
+                <Box size={14} />
+                <span>Send to 3D Studio</span>
               </button>
-            )}
-            <button className="anat-lesson-button" onClick={onClose}>Back to atlas <ArrowRight size={16} /></button>
+              <button
+                type="button"
+                className="anat-bridge-btn"
+                onClick={handleOpenWorkflow}
+                title={`Launch recommended TissueAI analysis module: ${profile.recommendedWorkflow}`}
+              >
+                <FileText size={14} />
+                <span>Run {profile.recommendedWorkflow}</span>
+              </button>
+              <button
+                type="button"
+                className="anat-bridge-btn"
+                onClick={handleOpenKnowledge}
+                title="Search WHO / CAP / ICCR guidelines in Pathology Knowledge Library"
+              >
+                <BookOpen size={14} />
+                <span>WHO / CAP Docs</span>
+              </button>
+            </div>
+          </aside>
+        </main>
+      )}
+
+      {/* Side-by-Side Clinical Specimen Comparison Panel */}
+      {compareOrgan && compareProfile && navMode !== "matrix" && (
+        <section className="anat-compare-strip" aria-label="Comparative Organ Pathology">
+          <div className="anat-compare-head">
+            <div className="anat-compare-title">
+              <SplitSquareHorizontal size={15} />
+              <strong>Comparative Reference: {organ.name}</strong>
+              <span>vs</span>
+              <select
+                value={compareId}
+                onChange={(e) => setCompareId(e.target.value as OrganId)}
+                aria-label="Select reference organ for comparison"
+              >
+                {organs
+                  .filter((item) => item.id !== organ.id)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} ({getOrganPathologyProfile(item).specialty})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              className="anat-compare-close"
+              onClick={() => setCompareMode(false)}
+              aria-label="Close comparison panel"
+            >
+              <X size={14} />
+            </button>
           </div>
-        ) : type === "system" ? (
-          <>
-            <p>{organ.location}. Trace how the {organName.toLowerCase()} connects to the rest of the body.</p>
-            <figure className="anat-modal-figure">
-              <OrganArt organ={organ} asset="location" alt={`${organName} shown in place within the ${organ.system.toLowerCase()}`} />
-            </figure>
-            <dl className="anat-modal-facts">
-              <div><dt>System</dt><dd>{organ.system}</dd></div>
-              <div><dt>Primary role</dt><dd>{organ.function}</dd></div>
-              <div><dt>Blood supply</dt><dd>{organ.bloodSupply}</dd></div>
-            </dl>
-            <button className="anat-lesson-button" onClick={onClose}>Continue exploring <ArrowRight size={16} /></button>
-          </>
-        ) : (
-          <>
-            <p>Follow the highlighted structures, rotate the specimen, and connect form with function. This short study moment is designed to build a durable mental model.</p>
-            <div className={`anat-modal-demo ${type === "animation" ? "moving" : ""}`}><OrganArt organ={organ} asset="organ" alt={`${organName} illustration`} /></div>
-            <button className="anat-lesson-button" onClick={onClose}>Continue exploring <ArrowRight size={16} /></button>
-          </>
-        )}
-      </section>
+
+          <div className="anat-compare-grid">
+            <div className="anat-compare-col">
+              <h4>{organ.name} · {profile.specialty}</h4>
+              <p><strong>Baseline:</strong> {profile.normalHistology}</p>
+              <p><strong>IHC:</strong> {profile.ihcPanels.join(", ")}</p>
+              <p><strong>Stains:</strong> {profile.keyStains.join(", ")}</p>
+              <p><strong>Vascular:</strong> {organ.bloodSupply}</p>
+            </div>
+            <div className="anat-compare-col">
+              <h4>{compareOrgan.name} · {compareProfile.specialty}</h4>
+              <p><strong>Baseline:</strong> {compareProfile.normalHistology}</p>
+              <p><strong>IHC:</strong> {compareProfile.ihcPanels.join(", ")}</p>
+              <p><strong>Stains:</strong> {compareProfile.keyStains.join(", ")}</p>
+              <p><strong>Vascular:</strong> {compareOrgan.bloodSupply}</p>
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

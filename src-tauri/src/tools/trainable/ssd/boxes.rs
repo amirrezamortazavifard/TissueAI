@@ -23,14 +23,18 @@ pub fn target_lbls_to_default_boxes<B: Backend>(
     num_default_boxes: usize,
 ) -> Tensor<B, 1, Int> {
     let device = &matching_boxes.device();
+    let zeros = Tensor::<B, 1, Int>::zeros([num_default_boxes], device);
     let mb_mask = matching_boxes.clone().greater_elem(-1);
-    let labels_index = Tensor::cat(mb_mask.clone().nonzero(), 0);
+    let nz = mb_mask.nonzero();
+    if nz.is_empty() {
+        return zeros;
+    }
+    let labels_index = Tensor::cat(nz, 0);
 
     let index_vec: Vec<i32> = (0..num_default_boxes).map(|x| x as i32).collect();
     let index_map = Tensor::<B, 1, Int>::from_data(index_vec.as_slice(), device);
 
     let boxes_index = matching_boxes.clone().select(0, labels_index.clone());
-    let zeros = Tensor::<B, 1, Int>::zeros([num_default_boxes], device);
     let selected_idx = index_map.select(0, labels_index);
     let selected_val = target_labels.select(0, boxes_index);
 
@@ -60,13 +64,13 @@ pub fn get_iou<B: Backend>(gt_boxes: Tensor<B, 2>, dflt_boxes: Tensor<B, 2>) -> 
     let dfy2_b = dfy2.clone().reshape([1, -1]);
     let y2_min = expand_and_min(gty2.clone(), dfy2_b);
 
-    let area_dflt = (gtx2 - gtx1) * (gty2 - gty1);
-    let area_gt = (dfx2 - dfx1) * (dfy2 - dfy1);
+    let area_dflt = (gtx2 - gtx1).clamp_min(0.0) * (gty2 - gty1).clamp_min(0.0);
+    let area_gt = (dfx2 - dfx1).clamp_min(0.0) * (dfy2 - dfy1).clamp_min(0.0);
     let intersection_area = (x2_min - x1_max).clamp_min(0.0) * (y2_min - y1_max).clamp_min(0.0);
 
     let area_gt_b = area_gt.reshape([1, -1]);
     let area_dflt_b = area_dflt.reshape([-1, 1]);
-    let union = area_dflt_b + area_gt_b - intersection_area.clone();
+    let union = (area_dflt_b + area_gt_b - intersection_area.clone()).clamp_min(1e-6);
 
     intersection_area / union
 }
@@ -212,7 +216,11 @@ pub fn xyxy_nms(boxes: &[(f32, f32, f32, f32, f32, usize)], iou_threshold: f32) 
 
     let mut sorted: Vec<(usize, &(f32, f32, f32, f32, f32, usize))> =
         boxes.iter().enumerate().collect();
-    sorted.sort_by(|a, b| b.1 .4.partial_cmp(&a.1 .4).unwrap());
+    sorted.sort_by(|a, b| {
+        b.1 .4
+            .partial_cmp(&a.1 .4)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     let mut keep = Vec::new();
     let mut suppressed = vec![false; boxes.len()];
@@ -224,7 +232,7 @@ pub fn xyxy_nms(boxes: &[(f32, f32, f32, f32, f32, usize)], iou_threshold: f32) 
         keep.push(i);
 
         for (jdx, &(_j, box_j)) in sorted.iter().enumerate().skip(idx + 1) {
-            if suppressed[jdx] {
+            if suppressed[jdx] || box_i.5 != box_j.5 {
                 continue;
             }
             let iou = compute_iou_xyxy(
@@ -253,9 +261,10 @@ pub fn compute_iou_xyxy(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32
 }
 
 fn sk(k: usize) -> f32 {
-    let smin = 0.1;
-    let smax = 0.9;
-    smin + ((smax - smin) / (SSDConvLayers::count() as f32 - smin)) * (k - 1) as f32
+    let smin = 0.1f32;
+    let smax = 0.9f32;
+    let m = (SSDConvLayers::count().saturating_sub(1)).max(1) as f32;
+    (smin + ((smax - smin) / m) * (k.saturating_sub(1) as f32)).clamp(smin, 1.0)
 }
 
 fn ar(layer: &SSDConvLayers) -> Vec<f32> {
@@ -329,4 +338,20 @@ fn cxcywh_to_xyxy<B: Backend>(boxes: Tensor<B, 2>) -> Tensor<B, 2> {
         ],
         1,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_xyxy_nms_class_aware_and_nan_safe() {
+        let boxes = vec![
+            (10.0, 10.0, 50.0, 50.0, 0.9, 1usize),
+            (12.0, 12.0, 52.0, 52.0, 0.85, 2usize), // different class -> must keep!
+            (11.0, 11.0, 51.0, 51.0, 0.7, 1usize),  // same class overlap -> suppress
+        ];
+        let keep = xyxy_nms(&boxes, 0.45);
+        assert_eq!(keep, vec![0, 1]);
+    }
 }

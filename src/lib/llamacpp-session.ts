@@ -96,7 +96,20 @@ export async function getLoadedModels(
   try {
     const status = await invoke<ServerStatus>('llm_get_server_status')
     if (status.type === 'running') {
-      return modelId ? [modelId] : ['loaded']
+      if (modelId) return [modelId]
+      const [cfg, installed] = await Promise.all([
+        invoke<{ selected_model?: string | null }>('llm_get_config').catch(() => ({
+          selected_model: null,
+        })),
+        invoke<Array<{ id: string; path: string; name: string }>>(
+          'llm_list_installed_models'
+        ).catch(() => []),
+      ])
+      if (cfg?.selected_model) {
+        const matched = installed.find((m) => m.path === cfg.selected_model)
+        if (matched) return [matched.id]
+      }
+      return ['loaded']
     }
   } catch {
     // Browser build or backend unavailable.

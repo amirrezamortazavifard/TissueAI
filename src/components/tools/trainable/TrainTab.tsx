@@ -1,26 +1,31 @@
-import React, { useRef, useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Brain,
-  Play,
-  Square as StopIcon,
-  Loader2,
-  Activity,
-  Terminal,
-  FolderOpen,
   ArrowRight,
+  Brain,
+  FolderOpen,
+  Loader2,
+  Play,
+  Sparkles,
+  Square as StopIcon,
 } from "lucide-react";
+import { useNotification } from "../../../contexts/NotificationContext";
+import { TRAINING_PRESETS, type TrainingPreset } from "./presets";
+import PreFlightPanel, { buildPreFlightReport } from "./train/PreFlightPanel";
+import TelemetryCharts from "./train/TelemetryCharts";
+import { SectionCard, ToggleSwitch } from "./ui/Primitives";
 import {
+  ClassMetric,
+  FeatureSettings,
   ImageItem,
   LabelmeShape,
-  TrainingClass,
   TrainArch,
-  FeatureSettings,
+  TrainableModelListItem,
   TrainableModelMetadata,
+  TrainingClass,
   UI,
   shapeToPixelBox,
-  formatDuration,
 } from "./types";
 
 interface TrainTabProps {
@@ -30,7 +35,8 @@ interface TrainTabProps {
   classes: TrainingClass[];
   dirtyLabels: boolean;
   imgRef: React.MutableRefObject<HTMLImageElement | null>;
-  onSaveLabels: () => Promise<void>;
+  defaultOutputBase: string;
+  onSaveLabels: () => Promise<boolean>;
   detectionArch: TrainArch;
   setDetectionArch: (arch: TrainArch) => void;
   yoloxSettings: {
@@ -44,6 +50,7 @@ interface TrainTabProps {
     val_split: number;
     augment: boolean;
     patience: number;
+    skip_unannotated?: boolean;
     output_dir: string;
   };
   setYoloxSettings: React.Dispatch<
@@ -58,9 +65,14 @@ interface TrainTabProps {
       val_split: number;
       augment: boolean;
       patience: number;
+      skip_unannotated?: boolean;
       output_dir: string;
     }>
   >;
+  runName: string;
+  setRunName: (v: string) => void;
+  hiddenLayersStr: string;
+  setHiddenLayersStr: (v: string) => void;
   pixelFeatureSettings: FeatureSettings;
   setPixelFeatureSettings: React.Dispatch<React.SetStateAction<FeatureSettings>>;
   isTraining: boolean;
@@ -71,6 +83,8 @@ interface TrainTabProps {
   setLossHistory: React.Dispatch<React.SetStateAction<number[]>>;
   valLossHistory: number[];
   setValLossHistory: React.Dispatch<React.SetStateAction<number[]>>;
+  valMetricHistory: number[];
+  setValMetricHistory: React.Dispatch<React.SetStateAction<number[]>>;
   currentEpoch: number;
   setCurrentEpoch: (v: number) => void;
   totalEpochs: number;
@@ -85,6 +99,14 @@ interface TrainTabProps {
   setBestValLoss: (v: number | null) => void;
   trainLogs: string[];
   setTrainLogs: React.Dispatch<React.SetStateAction<string[]>>;
+  lrHistory: number[];
+  setLrHistory: React.Dispatch<React.SetStateAction<number[]>>;
+  perClassMetrics: ClassMetric[];
+  setPerClassMetrics: React.Dispatch<React.SetStateAction<ClassMetric[]>>;
+  confusionMatrix: number[][];
+  setConfusionMatrix: React.Dispatch<React.SetStateAction<number[][]>>;
+  backendTrainingActive: boolean;
+  setBackendTrainingActive: (v: boolean) => void;
   onModelTrained: (modelPath: string, meta?: TrainableModelMetadata | null) => void;
   onGoToPredict: () => void;
 }
@@ -96,11 +118,16 @@ export default function TrainTab({
   classes,
   dirtyLabels,
   imgRef,
+  defaultOutputBase,
   onSaveLabels,
   detectionArch,
   setDetectionArch,
   yoloxSettings,
   setYoloxSettings,
+  runName,
+  setRunName,
+  hiddenLayersStr,
+  setHiddenLayersStr,
   pixelFeatureSettings,
   setPixelFeatureSettings,
   isTraining,
@@ -111,6 +138,8 @@ export default function TrainTab({
   setLossHistory,
   valLossHistory,
   setValLossHistory,
+  valMetricHistory,
+  setValMetricHistory,
   currentEpoch,
   setCurrentEpoch,
   totalEpochs,
@@ -125,43 +154,37 @@ export default function TrainTab({
   setBestValLoss,
   trainLogs,
   setTrainLogs,
+  lrHistory,
+  setLrHistory,
+  perClassMetrics,
+  setPerClassMetrics,
+  confusionMatrix,
+  setConfusionMatrix,
+  backendTrainingActive,
+  setBackendTrainingActive,
   onModelTrained,
   onGoToPredict,
 }: TrainTabProps) {
-  const [hiddenLayersStr, setHiddenLayersStr] = useState("64, 32");
+  const notify = useNotification();
   const [trainedPathReady, setTrainedPathReady] = useState("");
-  const logTerminalRef = useRef<HTMLDivElement>(null);
+  const [activePresetId, setActivePresetId] = useState<string>("nuclei-yolox-nano");
+  const [numTrees, setNumTrees] = useState<number>(28);
+  const [maxDepth, setMaxDepth] = useState<number>(10);
+  const [seed, setSeed] = useState<number>(42);
+  const [resumeFrom, setResumeFrom] = useState<string>("");
+  const [savedCheckpoints, setSavedCheckpoints] = useState<TrainableModelListItem[]>([]);
+  const [diskClassCounts, setDiskClassCounts] = useState<Record<string, number>>({});
+  const startingRef = useRef(false);
 
   useEffect(() => {
-    if (logTerminalRef.current) {
-      logTerminalRef.current.scrollTop = logTerminalRef.current.scrollHeight;
-    }
-  }, [trainLogs]);
+    invoke<TrainableModelListItem[]>("list_trainable_models", { customDir: defaultOutputBase || null })
+      .then((items) => setSavedCheckpoints(items))
+      .catch(() => {});
+  }, [defaultOutputBase, trainedPathReady]);
+  const logTerminalRef = useRef<HTMLDivElement>(null);
+  const isPixelArch = detectionArch === "pixel_mlp" || detectionArch === "pixel_rf";
 
-  const inputStyle: React.CSSProperties = {
-    padding: "6px 8px",
-    background: UI.inputBg,
-    border: `1px solid ${UI.borderStrong}`,
-    borderRadius: 5,
-    color: UI.text1,
-    fontSize: 12,
-    width: "100%",
-  };
-
-  const labelStyle: React.CSSProperties = {
-    display: "flex",
-    flexDirection: "column",
-    gap: 4,
-    fontSize: 11,
-    color: UI.text2,
-  };
-
-  const handleBrowseOutDir = async () => {
-    const dir = await open({ directory: true, title: "Select Model Output Directory" });
-    if (dir && typeof dir === "string") {
-      setYoloxSettings((p) => ({ ...p, output_dir: dir }));
-    }
-  };
+  const skipUnannotated = yoloxSettings.skip_unannotated ?? true;
 
   const collectShapesForImage = async (imgPath: string, idx: number): Promise<LabelmeShape[]> => {
     if (idx === selImgIdx) return shapes;
@@ -174,58 +197,156 @@ export default function TrainTab({
     }
   };
 
+  // Compute class distribution across ALL loaded images cleanly whenever dataset/shapes change
+  useEffect(() => {
+    let alive = true;
+    const scan = async () => {
+      const counts: Record<string, number> = {};
+      for (let i = 0; i < images.length; i++) {
+        const list = i === selImgIdx
+          ? shapes
+          : await collectShapesForImage(images[i].path, i);
+        for (const s of list) {
+          counts[s.label] = (counts[s.label] ?? 0) + 1;
+        }
+      }
+      if (alive) setDiskClassCounts(counts);
+    };
+    void scan();
+    return () => {
+      alive = false;
+    };
+  }, [images, selImgIdx, shapes]);
+
+  const preFlight = useMemo(
+    () =>
+      buildPreFlightReport({
+        images,
+        selImgIdx,
+        shapes,
+        classes,
+        arch: detectionArch,
+        valSplit: yoloxSettings.val_split,
+        skipUnannotated,
+        shapeCountsByClass: diskClassCounts,
+        batchSize: yoloxSettings.batch_size,
+        inputSize: yoloxSettings.image_size,
+        modelSize: yoloxSettings.model_size,
+      }),
+    [images, selImgIdx, shapes, classes, detectionArch, yoloxSettings.val_split, yoloxSettings.batch_size, yoloxSettings.image_size, yoloxSettings.model_size, skipUnannotated, diskClassCounts]
+  );
+
+  useEffect(() => {
+    if (logTerminalRef.current) {
+      logTerminalRef.current.scrollTop = logTerminalRef.current.scrollHeight;
+    }
+  }, [trainLogs]);
+
+  const applyPreset = (preset: TrainingPreset) => {
+    setActivePresetId(preset.id);
+    setDetectionArch(preset.arch);
+    setYoloxSettings((p) => ({
+      ...p,
+      ...preset.yolox,
+    }));
+    setHiddenLayersStr(preset.pixel.hiddenLayersStr);
+    setPixelFeatureSettings(preset.pixel.features);
+    notify.info(`Applied preset: ${preset.title}`);
+  };
+
+  const handleBrowseOutDir = async () => {
+    const dir = await open({ directory: true, title: "Select Model Output Directory" });
+    if (dir && typeof dir === "string") {
+      setYoloxSettings((p) => ({ ...p, output_dir: dir }));
+    }
+  };
+
   const handleStartTraining = async () => {
-    const targetImages = images.length > 0 ? images : [];
-    if (targetImages.length === 0) {
-      setTrainStatusMsg("Error: Please load at least one annotated image in Tab 1 first.");
+    if (startingRef.current || isTraining || backendTrainingActive) return;
+    if (!preFlight.ready && preFlight.blockingError) {
+      setTrainStatusMsg(`Blocked: ${preFlight.blockingError}`);
+      notify.error(preFlight.blockingError);
+      return;
+    }
+    if (!Number.isFinite(yoloxSettings.epochs) || yoloxSettings.epochs < 1) {
+      notify.error("Epochs must be at least 1.");
+      return;
+    }
+    if (!Number.isFinite(yoloxSettings.batch_size) || yoloxSettings.batch_size < 1) {
+      notify.error("Batch size must be at least 1.");
+      return;
+    }
+    if (!Number.isFinite(yoloxSettings.learning_rate) || yoloxSettings.learning_rate <= 0) {
+      notify.error("Learning rate must be greater than 0.");
       return;
     }
 
-    if (dirtyLabels) {
-      await onSaveLabels();
-    }
-
-    setIsTraining(true);
-    setLossHistory([]);
-    setValLossHistory([]);
-    setCurrentEpoch(0);
-    setTotalEpochs(yoloxSettings.epochs);
-    setLatestValMap(null);
-    setElapsedMs(0);
-    setEtaMs(0);
-    setBestValLoss(null);
-    setTrainLogs([]);
-    setTrainedPathReady("");
-    setTrainStatusMsg(`Starting ${detectionArch.toUpperCase()} training on ${targetImages.length} image(s)...`);
-
+    startingRef.current = true;
     try {
-      const image_paths = targetImages.map((img) => img.path);
-      const output_dir =
-        yoloxSettings.output_dir.trim() ||
-        (detectionArch === "pixel_mlp"
-          ? "models/pixel_segmentation"
-          : detectionArch === "ssd"
-            ? "models/ssd"
-            : "models/yolox");
+      if (dirtyLabels) {
+        const ok = await onSaveLabels();
+        if (!ok) {
+          startingRef.current = false;
+          return;
+        }
+      }
 
-      if (detectionArch === "pixel_mlp") {
+      const targetImages = images;
+      setIsTraining(true);
+      setBackendTrainingActive(true);
+      setLossHistory([]);
+      setValLossHistory([]);
+      setValMetricHistory([]);
+      setLrHistory([]);
+      setPerClassMetrics([]);
+      setConfusionMatrix([]);
+      setCurrentEpoch(0);
+      setTotalEpochs(yoloxSettings.epochs);
+      setLatestValMap(null);
+      setElapsedMs(0);
+      setEtaMs(0);
+      setBestValLoss(null);
+      setTrainLogs([]);
+      setTrainedPathReady("");
+      setTrainStatusMsg(`Starting ${detectionArch.toUpperCase()} training on ${targetImages.length} image(s)...`);
+
+      const image_paths = targetImages.map((img) => img.path);
+      const archSub = isPixelArch
+        ? "pixel_segmentation"
+        : detectionArch === "ssd"
+          ? "ssd"
+          : "yolox";
+      const trimmedOut = yoloxSettings.output_dir.trim();
+      const output_dir = trimmedOut
+        ? trimmedOut
+        : defaultOutputBase
+          ? `${defaultOutputBase}/${archSub}`
+          : "";
+
+      if (isPixelArch) {
         const parsedHidden = hiddenLayersStr
           .split(",")
           .map((s) => parseInt(s.trim(), 10))
           .filter((n) => !Number.isNaN(n) && n > 0);
+        if (parsedHidden.length === 0) {
+          notify.warning("Invalid hidden layers format; using default [64, 32].");
+        }
 
         const annotations = await Promise.all(
           targetImages.map(async (im, idx) => {
             const imgShapes = await collectShapesForImage(im.path, idx);
-            return imgShapes.map((s) => {
-              const cid = classes.findIndex((c) => c.name === s.label);
-              return {
-                polygon: s.points.map((pt) => ({ x: pt[0], y: pt[1] })),
-                shape_type: s.shape_type,
-                stroke_width: s.stroke_width ?? 14,
-                class_id: cid >= 0 ? cid : 0,
-              };
-            });
+            return imgShapes
+              .map((s) => {
+                const cid = classes.findIndex((c) => c.name === s.label);
+                if (cid < 0) return null;
+                return {
+                  polygon: s.points.map((pt) => ({ x: pt[0], y: pt[1] })),
+                  shape_type: s.shape_type,
+                  stroke_width: s.stroke_width ?? 14,
+                  class_id: cid,
+                };
+              })
+              .filter((x): x is NonNullable<typeof x> => x !== null);
           })
         );
 
@@ -233,7 +354,10 @@ export default function TrainTab({
           loss_history: number[];
           accuracy: number;
           model_path: string;
+          cancelled?: boolean;
           message: string;
+          per_class_metrics?: ClassMetric[];
+          confusion_matrix?: number[][];
         }>("train_segmentation_model", {
           request: {
             image_paths,
@@ -245,18 +369,41 @@ export default function TrainTab({
               epochs: yoloxSettings.epochs,
               batch_size: yoloxSettings.batch_size,
             },
-            feature_settings: pixelFeatureSettings,
+            feature_settings: {
+              ...pixelFeatureSettings,
+              stain_od_enabled: pixelFeatureSettings.stain_od_enabled ?? true,
+              structure_tensor_enabled: pixelFeatureSettings.structure_tensor_enabled ?? false,
+            },
             output_dir,
+            run_name: runName.trim() || undefined,
+            val_split: yoloxSettings.val_split,
+            arch: detectionArch,
+            num_trees: numTrees,
+            max_depth: maxDepth,
+            seed: Number.isFinite(seed) ? Math.max(0, Math.floor(seed)) : 42,
           },
         });
 
         setTrainStatusMsg(res.message);
-        setTrainedPathReady(res.model_path);
-        const meta = await invoke<TrainableModelMetadata | null>("inspect_trainable_model", {
-          modelPath: res.model_path,
-        });
-        onModelTrained(res.model_path, meta);
+        if (res.per_class_metrics) setPerClassMetrics(res.per_class_metrics);
+        if (res.confusion_matrix) setConfusionMatrix(res.confusion_matrix);
+        if (res.model_path) {
+          setTrainedPathReady(res.model_path);
+          const meta = await invoke<TrainableModelMetadata | null>("inspect_trainable_model", {
+            modelPath: res.model_path,
+          });
+          onModelTrained(res.model_path, meta);
+        }
+        if (res.cancelled) notify.warning(res.message);
+        else notify.success(res.message);
       } else if (detectionArch === "yolox") {
+        const detectionClasses = classes.filter(
+          (c) => c.name.trim().toLowerCase() !== "background"
+        );
+        if (detectionClasses.length === 0) {
+          throw new Error("Define at least 1 foreground object class for YOLOX training.");
+        }
+
         const annotations = await Promise.all(
           targetImages.map(async (im, idx) => {
             const imgShapes = await collectShapesForImage(im.path, idx);
@@ -279,13 +426,14 @@ export default function TrainTab({
               .map((s) => {
                 const box = shapeToPixelBox(s, imgW, imgH);
                 if (!box) return null;
+                const cIdx = detectionClasses.findIndex((c) => c.name === s.label);
+                if (cIdx < 0) return null;
                 const w = Math.max(1, box.x2 - box.x1);
                 const h = Math.max(1, box.y2 - box.y1);
                 const cx = box.x1 + w / 2;
                 const cy = box.y1 + h / 2;
-                const cIdx = classes.findIndex((c) => c.name === s.label);
                 return {
-                  class_id: cIdx >= 0 ? cIdx : 0,
+                  class_id: cIdx,
                   x_center: cx / imgW,
                   y_center: cy / imgH,
                   width: w / imgW,
@@ -296,11 +444,14 @@ export default function TrainTab({
           })
         );
 
-        const classTuples = classes.map((c, idx) => [idx, c.name]);
+        const classTuples = detectionClasses.map((c, idx) => [idx, c.name]);
         const res = await invoke<{
           message: string;
           loss_history: number[];
           model_path: string;
+          cancelled?: boolean;
+          per_class_metrics?: ClassMetric[];
+          confusion_matrix?: number[][];
         }>("train_yolox_model", {
           request: {
             image_paths,
@@ -316,30 +467,59 @@ export default function TrainTab({
             val_split: yoloxSettings.val_split,
             augment: yoloxSettings.augment,
             patience: yoloxSettings.patience,
+            skip_unannotated: skipUnannotated,
             output_dir,
+            run_name: runName.trim() || undefined,
+            seed: Number.isFinite(seed) ? Math.max(0, Math.floor(seed)) : 42,
+            resume_from: resumeFrom || undefined,
           },
         });
 
         setTrainStatusMsg(res.message);
-        setTrainedPathReady(res.model_path);
-        const meta = await invoke<TrainableModelMetadata | null>("inspect_trainable_model", {
-          modelPath: res.model_path,
-        });
-        onModelTrained(res.model_path, meta);
+        if (res.per_class_metrics) setPerClassMetrics(res.per_class_metrics);
+        if (res.confusion_matrix) setConfusionMatrix(res.confusion_matrix);
+        if (res.model_path) {
+          setTrainedPathReady(res.model_path);
+          const meta = await invoke<TrainableModelMetadata | null>("inspect_trainable_model", {
+            modelPath: res.model_path,
+          });
+          onModelTrained(res.model_path, meta);
+        }
+        if (res.cancelled) notify.warning(res.message);
+        else notify.success(res.message);
       } else {
-        // SSD training with true pixel coordinates (backend reads actual image dims!)
+        const detectionClasses = classes.filter(
+          (c) => c.name.trim().toLowerCase() !== "background"
+        );
+        if (detectionClasses.length === 0) {
+          throw new Error("Define at least 1 foreground object class for SSD training.");
+        }
+
         const annotations = await Promise.all(
           targetImages.map(async (im, idx) => {
             const imgShapes = await collectShapesForImage(im.path, idx);
-            let imgW = (idx === selImgIdx ? imgRef.current?.width : im.width) || im.width || 640;
-            let imgH = (idx === selImgIdx ? imgRef.current?.height : im.height) || im.height || 640;
+            let imgW = (idx === selImgIdx ? imgRef.current?.width : im.width) || im.width || 0;
+            let imgH = (idx === selImgIdx ? imgRef.current?.height : im.height) || im.height || 0;
+            if (imgW === 0 || imgH === 0) {
+              try {
+                const info = await invoke<{ width: number; height: number }>("load_trainable_image_info", {
+                  path: im.path,
+                });
+                imgW = info.width || 640;
+                imgH = info.height || 640;
+              } catch {
+                imgW = 640;
+                imgH = 640;
+              }
+            }
             return imgShapes
               .map((s) => {
                 const box = shapeToPixelBox(s, imgW, imgH);
                 if (!box) return null;
-                const cIdx = classes.findIndex((c) => c.name === s.label);
+                const cIdx = detectionClasses.findIndex((c) => c.name === s.label);
+                if (cIdx < 0) return null;
                 return {
-                  class_id: cIdx >= 0 ? cIdx : 0,
+                  class_id: cIdx,
                   x1: box.x1,
                   y1: box.y1,
                   x2: box.x2,
@@ -354,11 +534,14 @@ export default function TrainTab({
           message: string;
           loss_history: number[];
           model_path: string;
+          cancelled?: boolean;
+          per_class_metrics?: ClassMetric[];
+          confusion_matrix?: number[][];
         }>("train_ssd_model", {
           request: {
             image_paths,
             annotations,
-            classes: classes.map((c) => c.name),
+            classes: detectionClasses.map((c) => c.name),
             epochs: yoloxSettings.epochs,
             batch_size: yoloxSettings.batch_size,
             learning_rate: yoloxSettings.learning_rate,
@@ -366,78 +549,170 @@ export default function TrainTab({
             optimizer: yoloxSettings.optimizer,
             val_split: yoloxSettings.val_split,
             augment: yoloxSettings.augment,
+            patience: yoloxSettings.patience,
+            skip_unannotated: skipUnannotated,
             output_dir,
+            run_name: runName.trim() || undefined,
+            seed: Number.isFinite(seed) ? Math.max(0, Math.floor(seed)) : 42,
+            resume_from: resumeFrom || undefined,
           },
         });
 
         setTrainStatusMsg(res.message);
-        setTrainedPathReady(res.model_path);
-        const meta = await invoke<TrainableModelMetadata | null>("inspect_trainable_model", {
-          modelPath: res.model_path,
-        });
-        onModelTrained(res.model_path, meta);
+        if (res.per_class_metrics) setPerClassMetrics(res.per_class_metrics);
+        if (res.confusion_matrix) setConfusionMatrix(res.confusion_matrix);
+        if (res.model_path) {
+          setTrainedPathReady(res.model_path);
+          const meta = await invoke<TrainableModelMetadata | null>("inspect_trainable_model", {
+            modelPath: res.model_path,
+          });
+          onModelTrained(res.model_path, meta);
+        }
+        if (res.cancelled) notify.warning(res.message);
+        else notify.success(res.message);
       }
     } catch (e: unknown) {
-      setTrainStatusMsg(`Error: ${String(e)}`);
+      const msg = `Error: ${String(e)}`;
+      setTrainStatusMsg(msg);
+      notify.error(msg);
     } finally {
+      startingRef.current = false;
       setIsTraining(false);
+      setBackendTrainingActive(false);
     }
   };
 
   const handleStopTraining = async () => {
     try {
       await invoke("cancel_trainable_training");
-      setTrainStatusMsg("Cancellation requested — finishing current batch/epoch and saving checkpoint...");
+      setTrainStatusMsg("Cancellation requested — finishing current step and saving checkpoint...");
     } catch (e: unknown) {
       setTrainStatusMsg(`Cancel failed: ${String(e)}`);
     }
   };
 
-  // SVG chart bounds
-  const allLosses = [...lossHistory, ...valLossHistory];
-  const chartMax = allLosses.length > 0 ? Math.max(...allLosses, 1e-4) * 1.08 : 1.0;
-  const chartMin = allLosses.length > 0 ? Math.max(0, Math.min(...allLosses) * 0.9) : 0.0;
-  const toY = (v: number) =>
-    chartMax === chartMin ? 50 : 12 + (1 - (v - chartMin) / (chartMax - chartMin)) * 76;
+  const inputStyle: React.CSSProperties = {
+    padding: "6px 8px",
+    background: UI.inputBg,
+    border: `1px solid ${UI.borderStrong}`,
+    borderRadius: 5,
+    color: UI.text1,
+    fontSize: 12,
+    width: "100%",
+  };
+
+  const labelStyle: React.CSSProperties = {
+    display: "flex",
+    flexDirection: "column",
+    gap: 4,
+    fontSize: 11,
+    color: UI.text2,
+  };
 
   return (
-    <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
-      {/* Left Sidebar: Training Configuration */}
+    <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
+      {/* Left Sidebar: Scrollable Config + Sticky Train Footer */}
       <div
         style={{
-          width: 370,
-          padding: 18,
+          width: 392,
+          minHeight: 0,
           borderRight: `1px solid ${UI.border}`,
           background: UI.cardBg,
-          overflowY: "auto",
           display: "flex",
           flexDirection: "column",
-          gap: 14,
+          overflow: "hidden",
         }}
       >
+        <div
+          className="custom-scrollbar"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            padding: 16,
+            overflowY: "auto",
+            display: "flex",
+            flexDirection: "column",
+            gap: 12,
+          }}
+        >
         <div>
-          <h3 style={{ margin: "0 0 4px", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8, color: UI.text1 }}>
-            <Brain size={17} style={{ color: UI.accent }} /> Model Training Configuration
+          <h3 style={{ margin: "0 0 3px", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8, color: UI.text1 }}>
+            <Brain size={17} style={{ color: UI.accent }} /> Model Training Setup
           </h3>
           <p style={{ margin: 0, fontSize: 11, color: UI.text2 }}>
-            Choose Pixel Segmentation (fast histology scribbles/polygons) or Deep Object Detection (YOLOX / SSD).
+            Pick a workflow preset or tune parameters. Every run saves a versioned checkpoint.
           </p>
         </div>
 
-        {/* Architecture Selector */}
-        <label style={labelStyle}>
-          Training Task & Architecture
-          <select
-            value={detectionArch}
-            onChange={(e) => setDetectionArch(e.target.value as TrainArch)}
-            disabled={isTraining}
-            style={inputStyle}
-          >
-            <option value="pixel_mlp">Pixel Segmentation (Multi-Scale Features + MLP)</option>
-            <option value="yolox">YOLOX Object Detection (Darknet + FPN)</option>
-            <option value="ssd">SSD300 Object Detection (VGG16 MultiBox)</option>
-          </select>
-        </label>
+        {/* Presets Picker */}
+        <SectionCard title="Quick Clinical Presets">
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 6 }}>
+            {TRAINING_PRESETS.map((preset, idx) => {
+              const active = preset.arch === detectionArch && activePresetId === preset.id;
+              const isOrphanLast =
+                idx === TRAINING_PRESETS.length - 1 && TRAINING_PRESETS.length % 2 === 1;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={isTraining}
+                  onClick={() => applyPreset(preset)}
+                  title={`${preset.title} — ${preset.subtitle}`}
+                  style={{
+                    minWidth: 0,
+                    overflow: "hidden",
+                    gridColumn: isOrphanLast ? "1 / -1" : undefined,
+                    textAlign: "left",
+                    padding: "7px 9px",
+                    borderRadius: 6,
+                    border: active ? `1px solid ${UI.accent}` : `1px solid ${UI.border}`,
+                    background: active ? "rgba(50, 213, 232, 0.14)" : UI.cardBg,
+                    color: UI.text1,
+                    cursor: isTraining ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                    <Sparkles size={11} style={{ color: UI.accent, flexShrink: 0 }} />
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {preset.title.split("(")[0].trim()}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 10, color: UI.text3, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {preset.speedHint}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </SectionCard>
+
+        {/* Architecture + Version Tag */}
+        <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: 8 }}>
+          <label style={labelStyle}>
+            Architecture
+            <select
+              value={detectionArch}
+              onChange={(e) => setDetectionArch(e.target.value as TrainArch)}
+              disabled={isTraining}
+              style={inputStyle}
+            >
+              <option value="pixel_rf">Pixel Random Forest (Fast &amp; Robust)</option>
+              <option value="pixel_mlp">Pixel MLP (Region/Stain)</option>
+              <option value="yolox">YOLOX (Darknet + FPN)</option>
+              <option value="ssd">SSD300 (VGG16 MultiBox)</option>
+            </select>
+          </label>
+          <label style={labelStyle}>
+            Checkpoint Run Name
+            <input
+              value={runName}
+              onChange={(e) => setRunName(e.target.value)}
+              disabled={isTraining}
+              placeholder="e.g. glomeruli_v1"
+              style={inputStyle}
+            />
+          </label>
+        </div>
 
         {detectionArch === "yolox" && (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
@@ -471,58 +746,89 @@ export default function TrainTab({
           </div>
         )}
 
-        {detectionArch === "pixel_mlp" && (
-          <div
-            style={{
-              padding: 10,
-              background: UI.elevatedBg,
-              borderRadius: 6,
-              border: `1px solid ${UI.border}`,
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-            }}
-          >
-            <div style={{ fontSize: 11, fontWeight: 700, color: UI.text2 }}>
-              Histology Pixel Feature Extractors (HSV + Multi-Scale)
+        {isPixelArch && (
+          <SectionCard title="Histology Feature Extractors (Z-Score Normalized)">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: UI.text1 }}>
+              <span>H&amp;E Stain Optical Density (Ruifrok OD)</span>
+              <ToggleSwitch
+                checked={pixelFeatureSettings.stain_od_enabled ?? true}
+                onChange={(v) => setPixelFeatureSettings((p) => ({ ...p, stain_od_enabled: v }))}
+                label="H&E Stain Optical Density"
+              />
             </div>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: UI.text1 }}>
-              <input
-                type="checkbox"
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: UI.text1 }}>
+              <span>Gaussian Multi-Scale Texture (σ = 1, 2)</span>
+              <ToggleSwitch
                 checked={pixelFeatureSettings.gaussian_enabled}
-                onChange={(e) => setPixelFeatureSettings((p) => ({ ...p, gaussian_enabled: e.target.checked }))}
+                onChange={(v) => setPixelFeatureSettings((p) => ({ ...p, gaussian_enabled: v }))}
+                label="Gaussian Texture Blur"
               />
-              Gaussian Texture Blur (σ = 1.0, 2.0)
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: UI.text1 }}>
-              <input
-                type="checkbox"
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: UI.text1 }}>
+              <span>Sobel Edge Magnitude (σ = 1, 2)</span>
+              <ToggleSwitch
                 checked={pixelFeatureSettings.sobel_enabled}
-                onChange={(e) => setPixelFeatureSettings((p) => ({ ...p, sobel_enabled: e.target.checked }))}
+                onChange={(v) => setPixelFeatureSettings((p) => ({ ...p, sobel_enabled: v }))}
+                label="Sobel Edge Magnitude"
               />
-              Sobel Edge Magnitude (σ = 1.0, 2.0)
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: UI.text1 }}>
-              <input
-                type="checkbox"
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: UI.text1 }}>
+              <span>Laplacian Nuclei/Membrane (σ = 2, 4)</span>
+              <ToggleSwitch
                 checked={pixelFeatureSettings.laplacian_enabled}
-                onChange={(e) => setPixelFeatureSettings((p) => ({ ...p, laplacian_enabled: e.target.checked }))}
+                onChange={(v) => setPixelFeatureSettings((p) => ({ ...p, laplacian_enabled: v }))}
+                label="Laplacian Filter"
               />
-              Laplacian Membrane/Nuclei Filter (σ = 2.0, 4.0)
-            </label>
-            <label style={labelStyle}>
-              MLP Hidden Layers
-              <input
-                value={hiddenLayersStr}
-                onChange={(e) => setHiddenLayersStr(e.target.value)}
-                placeholder="64, 32"
-                style={inputStyle}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: UI.text1 }}>
+              <span>Local Variance / Structure Texture</span>
+              <ToggleSwitch
+                checked={pixelFeatureSettings.structure_tensor_enabled ?? false}
+                onChange={(v) => setPixelFeatureSettings((p) => ({ ...p, structure_tensor_enabled: v }))}
+                label="Local Variance Texture"
               />
-            </label>
-          </div>
+            </div>
+            {detectionArch === "pixel_rf" ? (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <label style={labelStyle}>
+                  Trees (Forest Size)
+                  <input
+                    type="number"
+                    min={4}
+                    max={120}
+                    value={numTrees}
+                    onChange={(e) => setNumTrees(Math.max(4, Math.min(120, +e.target.value || 28)))}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={labelStyle}>
+                  Max Tree Depth
+                  <input
+                    type="number"
+                    min={4}
+                    max={16}
+                    value={maxDepth}
+                    onChange={(e) => setMaxDepth(Math.max(4, Math.min(16, +e.target.value || 10)))}
+                    style={inputStyle}
+                  />
+                </label>
+              </div>
+            ) : (
+              <label style={labelStyle}>
+                MLP Hidden Layers
+                <input
+                  value={hiddenLayersStr}
+                  onChange={(e) => setHiddenLayersStr(e.target.value)}
+                  placeholder="64, 32"
+                  style={inputStyle}
+                />
+              </label>
+            )}
+          </SectionCard>
         )}
 
         {/* Shared Hyperparameters */}
+        {detectionArch !== "pixel_rf" && (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
           <label style={labelStyle}>
             Epochs
@@ -530,7 +836,10 @@ export default function TrainTab({
               type="number"
               min={1}
               value={yoloxSettings.epochs}
-              onChange={(e) => setYoloxSettings((p) => ({ ...p, epochs: Math.max(1, +e.target.value) }))}
+              onChange={(e) => {
+                const v = +e.target.value;
+                setYoloxSettings((p) => ({ ...p, epochs: Number.isFinite(v) ? Math.max(1, Math.floor(v)) : 1 }));
+              }}
               style={inputStyle}
             />
           </label>
@@ -539,8 +848,12 @@ export default function TrainTab({
             <input
               type="number"
               min={1}
+              max={32}
               value={yoloxSettings.batch_size}
-              onChange={(e) => setYoloxSettings((p) => ({ ...p, batch_size: Math.max(1, +e.target.value) }))}
+              onChange={(e) => {
+                const v = +e.target.value;
+                setYoloxSettings((p) => ({ ...p, batch_size: Number.isFinite(v) ? Math.max(1, Math.min(32, Math.floor(v))) : 1 }));
+              }}
               style={inputStyle}
             />
           </label>
@@ -551,134 +864,203 @@ export default function TrainTab({
               step={0.0001}
               min={0.00001}
               value={yoloxSettings.learning_rate}
-              onChange={(e) => setYoloxSettings((p) => ({ ...p, learning_rate: +e.target.value }))}
+              onChange={(e) => {
+                const v = +e.target.value;
+                setYoloxSettings((p) => ({ ...p, learning_rate: Number.isFinite(v) && v > 0 ? v : 0.0001 }));
+              }}
               style={inputStyle}
             />
           </label>
-          {detectionArch !== "pixel_mlp" && (
-            <label style={labelStyle}>
-              Optimizer
-              <select
-                value={yoloxSettings.optimizer}
-                onChange={(e) => setYoloxSettings((p) => ({ ...p, optimizer: e.target.value }))}
-                style={inputStyle}
-              >
-                <option value="adam">Adam</option>
-                <option value="adamw">AdamW</option>
-                <option value="sgd">SGD</option>
-              </select>
-            </label>
-          )}
+          <label style={labelStyle}>
+            Val Split ({Math.round(yoloxSettings.val_split * 100)}%)
+            <input
+              type="range"
+              min={0}
+              max={0.4}
+              step={0.05}
+              value={yoloxSettings.val_split}
+              onChange={(e) => setYoloxSettings((p) => ({ ...p, val_split: +e.target.value }))}
+              style={{ width: "100%", accentColor: UI.accent, cursor: "pointer", marginTop: 4 }}
+            />
+          </label>
         </div>
-
-        {detectionArch !== "pixel_mlp" && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <label style={labelStyle}>
-              Validation Split ({Math.round(yoloxSettings.val_split * 100)}%)
-              <input
-                type="range"
-                min={0}
-                max={0.4}
-                step={0.05}
-                value={yoloxSettings.val_split}
-                onChange={(e) => setYoloxSettings((p) => ({ ...p, val_split: +e.target.value }))}
-              />
-            </label>
-            <label style={labelStyle}>
-              Early Stop Patience
-              <input
-                type="number"
-                min={0}
-                value={yoloxSettings.patience}
-                onChange={(e) => setYoloxSettings((p) => ({ ...p, patience: Math.max(0, +e.target.value) }))}
-                title="0 disables early stopping"
-                style={inputStyle}
-              />
-            </label>
-            <label style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: UI.text1 }}>
-              <input
-                type="checkbox"
-                checked={yoloxSettings.augment}
-                onChange={(e) => setYoloxSettings((p) => ({ ...p, augment: e.target.checked }))}
-              />
-              Pathology Data Augmentation (Flips + Stain/Contrast Jitter)
-            </label>
-          </div>
         )}
 
-        <label style={labelStyle}>
-          Output Directory
-          <div style={{ display: "flex", gap: 6 }}>
+        {detectionArch === "pixel_rf" && (
+          <label style={labelStyle}>
+            Validation Split ({Math.round(yoloxSettings.val_split * 100)}%)
             <input
-              value={yoloxSettings.output_dir}
-              onChange={(e) => setYoloxSettings((p) => ({ ...p, output_dir: e.target.value }))}
-              placeholder={`Auto (models/${detectionArch})`}
-              style={inputStyle}
+              type="range"
+              min={0}
+              max={0.4}
+              step={0.05}
+              value={yoloxSettings.val_split}
+              onChange={(e) => setYoloxSettings((p) => ({ ...p, val_split: +e.target.value }))}
+              style={{ width: "100%", accentColor: UI.accent, cursor: "pointer" }}
             />
-            <button
-              onClick={handleBrowseOutDir}
-              style={{
-                padding: "0 10px",
-                background: UI.elevatedBg,
-                border: `1px solid ${UI.borderStrong}`,
-                borderRadius: 5,
-                color: UI.text1,
-                cursor: "pointer",
-              }}
-              title="Browse folder"
-            >
-              <FolderOpen size={14} />
-            </button>
-          </div>
-        </label>
+          </label>
+        )}
 
-        {/* Dataset Summary Card */}
-        <div style={{ padding: 10, background: UI.elevatedBg, borderRadius: 8, border: `1px solid ${UI.border}` }}>
-          <div style={{ fontSize: 10, fontWeight: 700, color: UI.text3, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>
-            Dataset Readiness
+        <details style={{ border: `1px solid ${UI.border}`, borderRadius: 8, padding: "8px 10px", background: UI.elevatedBg }}>
+          <summary style={{ cursor: "pointer", fontSize: 11, fontWeight: 700, color: UI.text2, userSelect: "none" }}>
+            Advanced Hyperparameters &amp; Output Path
+          </summary>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
+            {!isPixelArch && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <label style={labelStyle}>
+                  Optimizer
+                  <select
+                    value={yoloxSettings.optimizer}
+                    onChange={(e) => setYoloxSettings((p) => ({ ...p, optimizer: e.target.value }))}
+                    style={inputStyle}
+                  >
+                    <option value="adamw">AdamW (Best)</option>
+                    <option value="adam">Adam</option>
+                    <option value="sgd">SGD</option>
+                  </select>
+                </label>
+                <label style={labelStyle}>
+                  Early Stop Patience
+                  <input
+                    type="number"
+                    min={0}
+                    value={yoloxSettings.patience}
+                    onChange={(e) => {
+                      const v = +e.target.value;
+                      setYoloxSettings((p) => ({ ...p, patience: Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0 }));
+                    }}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={labelStyle}>
+                  Random Seed
+                  <input
+                    type="number"
+                    min={0}
+                    value={seed}
+                    onChange={(e) => {
+                      const v = +e.target.value;
+                      setSeed(Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 42);
+                    }}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={labelStyle}>
+                  Resume / Fine-tune
+                  <select
+                    value={resumeFrom}
+                    onChange={(e) => setResumeFrom(e.target.value)}
+                    style={inputStyle}
+                  >
+                    <option value="">Fresh Weights (Random)</option>
+                    {savedCheckpoints
+                      .filter((m) => m.arch === detectionArch)
+                      .map((m) => (
+                        <option key={m.path} value={m.path}>
+                          {m.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: UI.text1 }}>
+                  <span>Data Augmentation (Flips + Stain Jitter)</span>
+                  <ToggleSwitch
+                    checked={yoloxSettings.augment}
+                    onChange={(v) => setYoloxSettings((p) => ({ ...p, augment: v }))}
+                    label="Data Augmentation"
+                  />
+                </div>
+                <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: UI.text1 }}>
+                  <span>Skip Unannotated Slides</span>
+                  <ToggleSwitch
+                    checked={skipUnannotated}
+                    onChange={(v) => setYoloxSettings((p) => ({ ...p, skip_unannotated: v }))}
+                    label="Skip Unannotated Slides"
+                  />
+                </div>
+              </div>
+            )}
+
+            <label style={labelStyle}>
+              Output Directory
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  value={yoloxSettings.output_dir}
+                  onChange={(e) => setYoloxSettings((p) => ({ ...p, output_dir: e.target.value }))}
+                  placeholder={defaultOutputBase ? `Auto (${defaultOutputBase}/...)` : "Auto AppData/TissueAI/models"}
+                  style={inputStyle}
+                />
+                <button
+                  type="button"
+                  onClick={handleBrowseOutDir}
+                  style={{
+                    padding: "0 10px",
+                    background: UI.cardBg,
+                    border: `1px solid ${UI.borderStrong}`,
+                    borderRadius: 5,
+                    color: UI.text1,
+                    cursor: "pointer",
+                  }}
+                  title="Browse folder"
+                >
+                  <FolderOpen size={14} />
+                </button>
+              </div>
+            </label>
           </div>
-          <div style={{ fontSize: 12, display: "flex", justifyContent: "space-between", marginBottom: 3, color: UI.text2 }}>
-            <span>Loaded Images:</span> <strong style={{ color: UI.text1 }}>{images.length}</strong>
-          </div>
-          <div style={{ fontSize: 12, display: "flex", justifyContent: "space-between", color: UI.text2 }}>
-            <span>Active Classes:</span> <strong style={{ color: UI.text1 }}>{classes.length}</strong>
-          </div>
+        </details>
         </div>
 
-        {/* Action Buttons */}
+        {/* Sticky Readiness & Primary Train CTA Footer */}
+        <div
+          style={{
+            flexShrink: 0,
+            padding: "12px 16px",
+            borderTop: `1px solid ${UI.border}`,
+            background: UI.cardBg,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+        <PreFlightPanel report={preFlight} imagesCount={images.length} arch={detectionArch} />
+
         <div style={{ display: "flex", gap: 8 }}>
           <button
+            type="button"
             onClick={handleStartTraining}
-            disabled={isTraining}
+            disabled={isTraining || backendTrainingActive || !preFlight.ready}
             style={{
               flex: 1,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               gap: 8,
-              padding: "11px 16px",
-              background: isTraining ? UI.elevatedBg : UI.accent,
-              color: isTraining ? UI.text2 : "#080D18",
-              border: "none",
+              padding: "10px 16px",
+              background: isTraining || backendTrainingActive || !preFlight.ready ? UI.elevatedBg : UI.accent,
+              color: isTraining || backendTrainingActive || !preFlight.ready ? UI.text3 : "#080D18",
+              border: isTraining || backendTrainingActive || !preFlight.ready ? `1px solid ${UI.border}` : "none",
               borderRadius: 6,
-              cursor: isTraining ? "not-allowed" : "pointer",
+              cursor: isTraining || backendTrainingActive || !preFlight.ready ? "not-allowed" : "pointer",
               fontSize: 13,
               fontWeight: 700,
             }}
           >
-            {isTraining ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}
-            {isTraining ? "Training Active..." : `Start ${detectionArch.toUpperCase()}`}
+            {isTraining || backendTrainingActive ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}
+            {isTraining || backendTrainingActive ? "Training Active..." : `Train ${detectionArch.toUpperCase()}`}
           </button>
 
-          {isTraining && (
+          {(isTraining || backendTrainingActive) && (
             <button
+              type="button"
               onClick={handleStopTraining}
               style={{
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 gap: 6,
-                padding: "11px 14px",
+                padding: "10px 14px",
                 background: UI.danger,
                 color: "#fff",
                 border: "none",
@@ -695,20 +1077,21 @@ export default function TrainTab({
         </div>
 
         {trainStatusMsg && (
-          <div style={{ padding: 10, background: UI.elevatedBg, borderRadius: 6, fontSize: 12, border: `1px solid ${UI.borderStrong}`, color: UI.text1 }}>
+          <div style={{ padding: "7px 9px", background: UI.elevatedBg, borderRadius: 6, fontSize: 11.5, border: `1px solid ${UI.borderStrong}`, color: UI.text1 }}>
             {trainStatusMsg}
           </div>
         )}
 
         {trainedPathReady && !isTraining && (
           <button
+            type="button"
             onClick={onGoToPredict}
             style={{
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               gap: 6,
-              padding: "9px 14px",
+              padding: "8px 14px",
               background: "rgba(32, 201, 151, 0.16)",
               color: UI.success,
               border: `1px solid ${UI.success}`,
@@ -718,20 +1101,21 @@ export default function TrainTab({
               fontWeight: 700,
             }}
           >
-            Evaluate Trained Model in Tab 3 <ArrowRight size={14} />
+            Evaluate Checkpoint in Tab 3 <ArrowRight size={14} />
           </button>
         )}
+        </div>
       </div>
 
-      {/* Right Column: Real-Time Analytics */}
-      <div style={{ flex: 1, padding: 20, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14, background: UI.panelBg }}>
+      {/* Right Column: Telemetry Charts */}
+      <div className="custom-scrollbar" style={{ flex: 1, minHeight: 0, padding: 20, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14, background: UI.panelBg }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
             <h3 style={{ margin: "0 0 2px", fontSize: 16, fontWeight: 700, color: UI.text1 }}>
               Real-Time Training Telemetry
             </h3>
             <span style={{ fontSize: 12, color: UI.text2 }}>
-              Best-checkpoint auto-save with async non-blocking execution
+              Versioned checkpoint auto-save with non-blocking Rust worker threads
             </span>
           </div>
           {isTraining && (
@@ -741,143 +1125,24 @@ export default function TrainTab({
           )}
         </div>
 
-        {/* KPI Cards */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
-          <div style={{ padding: 10, background: UI.cardBg, borderRadius: 8, border: `1px solid ${UI.border}` }}>
-            <div style={{ fontSize: 10, color: UI.text3, textTransform: "uppercase" }}>Epoch</div>
-            <div style={{ fontSize: 16, fontWeight: 700, color: UI.text1 }}>
-              {currentEpoch} / {totalEpochs || yoloxSettings.epochs}
-            </div>
-          </div>
-          <div style={{ padding: 10, background: UI.cardBg, borderRadius: 8, border: `1px solid ${UI.border}` }}>
-            <div style={{ fontSize: 10, color: UI.text3, textTransform: "uppercase" }}>Train / Best Loss</div>
-            <div style={{ fontSize: 16, fontWeight: 700, color: UI.accent }}>
-              {lossHistory.length > 0 ? lossHistory[lossHistory.length - 1].toFixed(4) : "—"}
-              {bestValLoss !== null && Number.isFinite(bestValLoss) && (
-                <span style={{ fontSize: 11, color: UI.success, marginLeft: 6 }}>
-                  ({bestValLoss.toFixed(4)})
-                </span>
-              )}
-            </div>
-          </div>
-          <div style={{ padding: 10, background: UI.cardBg, borderRadius: 8, border: `1px solid ${UI.border}` }}>
-            <div style={{ fontSize: 10, color: UI.text3, textTransform: "uppercase" }}>
-              {detectionArch === "pixel_mlp" ? "Pixel Acc" : "Val F1@0.5"}
-            </div>
-            <div style={{ fontSize: 16, fontWeight: 700, color: UI.success }}>
-              {latestValMap !== null ? `${(latestValMap * 100).toFixed(1)}%` : "—"}
-            </div>
-          </div>
-          <div style={{ padding: 10, background: UI.cardBg, borderRadius: 8, border: `1px solid ${UI.border}` }}>
-            <div style={{ fontSize: 10, color: UI.text3, textTransform: "uppercase" }}>Elapsed / ETA</div>
-            <div style={{ fontSize: 15, fontWeight: 700, color: UI.text1 }}>
-              {formatDuration(elapsedMs)} <span style={{ fontSize: 11, color: UI.text3 }}>/ {formatDuration(etaMs)}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Progress Bar */}
-        {totalEpochs > 0 && (
-          <div style={{ padding: 10, background: UI.cardBg, borderRadius: 8, border: `1px solid ${UI.border}` }}>
-            <div style={{ width: "100%", height: 7, background: UI.elevatedBg, borderRadius: 4, overflow: "hidden" }}>
-              <div
-                style={{
-                  width: `${Math.min(100, (currentEpoch / totalEpochs) * 100)}%`,
-                  height: "100%",
-                  background: UI.accent,
-                  transition: "width 0.25s ease",
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Dual Loss SVG Graph */}
-        <div style={{ padding: 14, background: UI.cardBg, borderRadius: 8, border: `1px solid ${UI.border}` }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <span style={{ fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", gap: 6, color: UI.text1 }}>
-              <Activity size={15} style={{ color: UI.accent }} /> Train vs Validation Loss
-            </span>
-            <div style={{ display: "flex", gap: 14, fontSize: 11, color: UI.text2 }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 10, height: 3, background: UI.accent, display: "inline-block" }} /> Train
-              </span>
-              {valLossHistory.length > 0 && (
-                <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  <span style={{ width: 10, height: 3, background: UI.success, display: "inline-block" }} /> Val
-                </span>
-              )}
-            </div>
-          </div>
-
-          {lossHistory.length > 0 ? (
-            <div style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
-              <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", fontSize: 10, color: UI.text3, padding: "8px 0", textAlign: "right", minWidth: 42 }}>
-                <span>{chartMax.toFixed(3)}</span>
-                <span>{((chartMax + chartMin) / 2).toFixed(3)}</span>
-                <span>{chartMin.toFixed(3)}</span>
-              </div>
-              <svg
-                width="100%"
-                height={170}
-                viewBox={`0 0 ${Math.max(10, lossHistory.length - 1)} 100`}
-                preserveAspectRatio="none"
-                style={{ overflow: "visible", flex: 1 }}
-              >
-                <line x1="0" y1="12" x2={Math.max(10, lossHistory.length - 1)} y2="12" stroke="rgba(255,255,255,0.08)" strokeDasharray="2" />
-                <line x1="0" y1="50" x2={Math.max(10, lossHistory.length - 1)} y2="50" stroke="rgba(255,255,255,0.08)" strokeDasharray="2" />
-                <line x1="0" y1="88" x2={Math.max(10, lossHistory.length - 1)} y2="88" stroke="rgba(255,255,255,0.08)" strokeDasharray="2" />
-
-                <polyline
-                  fill="none"
-                  stroke="#32D5E8"
-                  strokeWidth="2"
-                  vectorEffect="non-scaling-stroke"
-                  points={lossHistory.map((l, i) => `${i},${toY(l)}`).join(" ")}
-                />
-                {valLossHistory.length > 0 && (
-                  <polyline
-                    fill="none"
-                    stroke="#20C997"
-                    strokeWidth="2"
-                    vectorEffect="non-scaling-stroke"
-                    points={valLossHistory.map((l, i) => `${i},${toY(l)}`).join(" ")}
-                  />
-                )}
-              </svg>
-            </div>
-          ) : (
-            <div style={{ height: 170, display: "flex", alignItems: "center", justifyContent: "center", color: UI.text3, fontSize: 12, border: `1px dashed ${UI.borderStrong}`, borderRadius: 6 }}>
-              No training telemetry yet. Configure parameters on the left and click Start.
-            </div>
-          )}
-        </div>
-
-        {/* Live Terminal Console */}
-        <div
-          style={{
-            flex: 1,
-            padding: 12,
-            background: "#060911",
-            borderRadius: 8,
-            border: `1px solid ${UI.border}`,
-            display: "flex",
-            flexDirection: "column",
-            fontFamily: "Consolas, monospace",
-            minHeight: 140,
-          }}
-        >
-          <div style={{ fontSize: 11, color: UI.text3, marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
-            <Terminal size={13} /> Training Stream Logs
-          </div>
-          <div ref={logTerminalRef} style={{ flex: 1, overflowY: "auto", fontSize: 11, color: "#20C997", display: "flex", flexDirection: "column", gap: 2 }}>
-            {trainLogs.length > 0 ? (
-              trainLogs.map((log, i) => <div key={i}>{log}</div>)
-            ) : (
-              <div style={{ color: UI.text3 }}>Ready... Waiting for training job.</div>
-            )}
-          </div>
-        </div>
+        <TelemetryCharts
+          arch={detectionArch}
+          isTraining={isTraining}
+          currentEpoch={currentEpoch}
+          totalEpochs={totalEpochs || yoloxSettings.epochs}
+          lossHistory={lossHistory}
+          valLossHistory={valLossHistory}
+          valMetricHistory={valMetricHistory}
+          lrHistory={lrHistory}
+          perClassMetrics={perClassMetrics}
+          confusionMatrix={confusionMatrix}
+          latestValMap={latestValMap}
+          bestValLoss={bestValLoss}
+          elapsedMs={elapsedMs}
+          etaMs={etaMs}
+          trainLogs={trainLogs}
+          logTerminalRef={logTerminalRef}
+        />
       </div>
     </div>
   );

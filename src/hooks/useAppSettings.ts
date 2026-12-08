@@ -15,6 +15,9 @@ export interface AppSettings {
   auto_save_interval_sec: number;
   default_um_per_px: number;
   reports_dir: string;
+  auto_download_updates: boolean;
+  update_channel: "stable" | "beta";
+  skipped_update_version: string;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -31,6 +34,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   auto_save_interval_sec: 60,
   default_um_per_px: 0.5,
   reports_dir: "",
+  auto_download_updates: true,
+  update_channel: "stable",
+  skipped_update_version: "",
 };
 
 const ACCENT_HEX_MAP: Record<string, { hex: string; hover: string; border: string; tint: string }> = {

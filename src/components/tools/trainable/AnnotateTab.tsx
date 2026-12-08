@@ -2,9 +2,9 @@ import React, { useState, useRef, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Plus,
   Trash2,
   Undo2,
+  Redo2,
   ZoomIn,
   ZoomOut,
   Maximize,
@@ -22,31 +22,40 @@ import {
   Sun,
   Download,
   Layers,
-  Eye,
-  EyeOff,
   Brush,
-  CheckCircle2,
   Sparkles,
   ArrowUpRight,
+  Wand2,
+  Eye,
+  EyeOff,
 } from "lucide-react";
+import ClassManagerPanel from "./annotate/ClassManagerPanel";
+import DatasetExportModal from "./annotate/DatasetExportModal";
+import DatasetFilmstrip from "./annotate/DatasetFilmstrip";
+import ShapeInspectorList from "./annotate/ShapeInspectorList";
 import {
   Point,
   LabelmeShape,
   ImageItem,
   TrainingClass,
+  TrainArch,
   Tool,
   DragMode,
+  AnnotateViewPrefs,
   SHAPE_COLORS,
   UI,
   generateId,
   getShapeColor,
+  contrastTextForHex,
   hitTestShape,
   findClosestEdge,
   shapeToPixelBox,
 } from "./types";
 
 interface AnnotateTabProps {
+  isActive: boolean;
   images: ImageItem[];
+  setImages: React.Dispatch<React.SetStateAction<ImageItem[]>>;
   selImgIdx: number;
   shapes: LabelmeShape[];
   setShapes: React.Dispatch<React.SetStateAction<LabelmeShape[]>>;
@@ -54,20 +63,26 @@ interface AnnotateTabProps {
   setClasses: React.Dispatch<React.SetStateAction<TrainingClass[]>>;
   selLabel: string;
   setSelLabel: (label: string) => void;
+  detectionArch: TrainArch;
   imgRef: React.MutableRefObject<HTMLImageElement | null>;
+  imageTick: number;
   dirtyLabels: boolean;
   setDirtyLabels: (dirty: boolean) => void;
+  viewPrefs: AnnotateViewPrefs;
+  setViewPrefs: React.Dispatch<React.SetStateAction<AnnotateViewPrefs>>;
   onOpenImages: () => void;
   onOpenDir: () => void;
   onSelectImage: (idx: number) => void;
-  onSaveLabels: () => Promise<void>;
+  onSaveLabels: () => Promise<boolean>;
   onImportFromRois: () => Promise<void>;
   onSendToRois: () => Promise<void>;
   onStatusMessage: (msg: string) => void;
 }
 
 export default function AnnotateTab({
+  isActive,
   images,
+  setImages,
   selImgIdx,
   shapes,
   setShapes,
@@ -75,9 +90,13 @@ export default function AnnotateTab({
   setClasses,
   selLabel,
   setSelLabel,
+  detectionArch,
   imgRef,
+  imageTick,
   dirtyLabels,
   setDirtyLabels,
+  viewPrefs,
+  setViewPrefs,
   onOpenImages,
   onOpenDir,
   onSelectImage,
@@ -86,8 +105,29 @@ export default function AnnotateTab({
   onSendToRois,
   onStatusMessage,
 }: AnnotateTabProps) {
-  const [tool, setTool] = useState<Tool>("rectangle");
-  const [brushWidth, setBrushWidth] = useState(14);
+  const { tool, brushWidth, zoom, brightness, contrast } = viewPrefs;
+  const setTool = useCallback(
+    (next: Tool | ((prev: Tool) => Tool)) =>
+      setViewPrefs((p) => ({ ...p, tool: typeof next === "function" ? next(p.tool) : next })),
+    [setViewPrefs]
+  );
+  const setBrushWidth = useCallback(
+    (next: number) => setViewPrefs((p) => ({ ...p, brushWidth: next })),
+    [setViewPrefs]
+  );
+  const setZoom = useCallback(
+    (next: number | ((prev: number) => number)) =>
+      setViewPrefs((p) => ({ ...p, zoom: typeof next === "function" ? next(p.zoom) : next })),
+    [setViewPrefs]
+  );
+  const setBrightness = useCallback(
+    (next: number) => setViewPrefs((p) => ({ ...p, brightness: next })),
+    [setViewPrefs]
+  );
+  const setContrast = useCallback(
+    (next: number) => setViewPrefs((p) => ({ ...p, contrast: next })),
+    [setViewPrefs]
+  );
   const [selShapeIdx, setSelShapeIdx] = useState(-1);
   const [selVertexIdx, setSelVertexIdx] = useState(-1);
   const [creatingPoints, setCreatingPoints] = useState<Point[]>([]);
@@ -104,12 +144,15 @@ export default function AnnotateTab({
 
   const [newClassName, setNewClassName] = useState("");
   const [showNewClass, setShowNewClass] = useState(false);
-
-  const [zoom, setZoom] = useState(100);
-  const [brightness, setBrightness] = useState(100);
-  const [contrast, setContrast] = useState(100);
+  const [shapeFilter, setShapeFilter] = useState("");
   const [showBrightnessDlg, setShowBrightnessDlg] = useState(false);
   const [undoStack, setUndoStack] = useState<LabelmeShape[][]>([]);
+  const [redoStack, setRedoStack] = useState<LabelmeShape[][]>([]);
+  const [maskOpacity, setMaskOpacity] = useState(0.22);
+  const [hideOverlay, setHideOverlay] = useState(false);
+  const [wandTolerance, setWandTolerance] = useState(26);
+  const clipboardShapeRef = useRef<LabelmeShape | null>(null);
+  const dragUndoPushedRef = useRef(false);
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [expFormat, setExpFormat] = useState<"yolo" | "coco" | "pytorch">("yolo");
@@ -128,24 +171,53 @@ export default function AnnotateTab({
 
   const sel = selImgIdx >= 0 && selImgIdx < images.length ? images[selImgIdx] : null;
 
+  const cloneShapes = useCallback(
+    (list: LabelmeShape[]) =>
+      list.map((s) => ({
+        ...s,
+        points: s.points.map((p) => [...p]),
+        flags: { ...(s.flags || {}) },
+      })),
+    []
+  );
+
   const pushUndo = useCallback(() => {
-    setUndoStack((prev) => [
-      ...prev.slice(-49),
-      shapes.map((s) => ({ ...s, points: s.points.map((p) => [...p]) })),
-    ]);
-  }, [shapes]);
+    setUndoStack((prev) => [...prev.slice(-49), cloneShapes(shapes)]);
+    setRedoStack([]);
+  }, [shapes, cloneShapes]);
 
   const undo = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const next = [...prev];
-      const last = next.pop()!;
-      setShapes(last);
-      setDirtyLabels(true);
-      setSelShapeIdx(-1);
-      return next;
-    });
-  }, [setShapes, setDirtyLabels]);
+    if (undoStack.length === 0) return;
+    const nextUndo = undoStack.slice(0, -1);
+    const last = undoStack[undoStack.length - 1];
+    setUndoStack(nextUndo);
+    setRedoStack((rPrev) => [...rPrev.slice(-49), cloneShapes(shapes)]);
+    setShapes(last);
+    setDirtyLabels(true);
+    setSelShapeIdx(-1);
+    setSelVertexIdx(-1);
+  }, [undoStack, shapes, cloneShapes, setShapes, setDirtyLabels]);
+
+  const redo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const nextRedo = redoStack.slice(0, -1);
+    const restored = redoStack[redoStack.length - 1];
+    setRedoStack(nextRedo);
+    setUndoStack((uPrev) => [...uPrev.slice(-49), cloneShapes(shapes)]);
+    setShapes(restored);
+    setDirtyLabels(true);
+    setSelShapeIdx(-1);
+    setSelVertexIdx(-1);
+  }, [redoStack, shapes, cloneShapes, setShapes, setDirtyLabels]);
+
+  // Clear per-image edit history whenever switching images so Undo cannot overwrite another slide
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setSelShapeIdx(-1);
+    setSelVertexIdx(-1);
+    setCreatingPoints([]);
+  }, [selImgIdx]);
 
   const fitToScreen = useCallback(() => {
     const container = containerRef.current;
@@ -158,15 +230,21 @@ export default function AnnotateTab({
     const padH = Math.max(200, container.clientHeight - 40);
     const pct = Math.floor(Math.min(padW / img.width, padH / img.height) * 100);
     setZoom(Math.max(10, Math.min(400, pct)));
-  }, [imgRef]);
+  }, [imgRef, setZoom]);
 
-  // Fit whenever a new image loads
+  // Fit canvas once when a newly decoded image finishes loading
+  const lastFittedTickRef = useRef(-1);
   useEffect(() => {
+    if (selImgIdx < 0 || imageTick === 0 || lastFittedTickRef.current === imageTick) return;
+    lastFittedTickRef.current = imageTick;
+    setSelShapeIdx(-1);
+    setSelVertexIdx(-1);
+    setCreatingPoints([]);
     const t = setTimeout(() => {
-      drawCanvas();
-    }, 30);
+      fitToScreen();
+    }, 20);
     return () => clearTimeout(t);
-  });
+  }, [selImgIdx, imageTick, fitToScreen]);
 
   const toImageCoords = useCallback(
     (clientX: number, clientY: number): Point => {
@@ -210,12 +288,27 @@ export default function AnnotateTab({
     const invScale = Math.max(0.5, 100 / Math.max(zoom, 15));
     const lwBase = Math.max(1.5, 2 * invScale);
 
+    const alphaHex = Math.round(Math.max(0.02, Math.min(0.85, maskOpacity)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+
+    if (!hideOverlay) {
     shapes.forEach((s, idx) => {
       if (!s.visible) return;
       const isSel = idx === selShapeIdx;
-      octx.strokeStyle = isSel ? "#ffffff" : s.color;
-      octx.fillStyle = s.color + "38";
-      octx.lineWidth = isSel ? lwBase * 1.5 : lwBase;
+      const drawStrokeWithHalo = (strokeAction: () => void) => {
+        if (isSel) {
+          octx.save();
+          octx.strokeStyle = "#080D18";
+          octx.lineWidth = lwBase * 2.5;
+          strokeAction();
+          octx.restore();
+        }
+        octx.strokeStyle = isSel ? "#32D5E8" : s.color;
+        octx.lineWidth = isSel ? lwBase * 1.45 : lwBase;
+        strokeAction();
+      };
+      octx.fillStyle = s.color + alphaHex;
 
       if (s.shape_type === "polygon" && s.points.length >= 3) {
         octx.beginPath();
@@ -225,31 +318,31 @@ export default function AnnotateTab({
         }
         octx.closePath();
         octx.fill();
-        octx.stroke();
+        drawStrokeWithHalo(() => octx.stroke());
       } else if (s.shape_type === "rectangle" && s.points.length >= 2) {
         const x1 = Math.min(s.points[0][0], s.points[1][0]);
         const y1 = Math.min(s.points[0][1], s.points[1][1]);
         const w = Math.abs(s.points[1][0] - s.points[0][0]);
         const h = Math.abs(s.points[1][1] - s.points[0][1]);
         octx.fillRect(x1, y1, w, h);
-        octx.strokeRect(x1, y1, w, h);
+        drawStrokeWithHalo(() => octx.strokeRect(x1, y1, w, h));
       } else if (s.shape_type === "circle" && s.points.length >= 2) {
         const r = Math.hypot(s.points[1][0] - s.points[0][0], s.points[1][1] - s.points[0][1]);
         octx.beginPath();
         octx.arc(s.points[0][0], s.points[0][1], r, 0, Math.PI * 2);
         octx.fill();
-        octx.stroke();
+        drawStrokeWithHalo(() => octx.stroke());
       } else if (s.shape_type === "line" && s.points.length >= 2) {
         octx.beginPath();
         octx.moveTo(s.points[0][0], s.points[0][1]);
         octx.lineTo(s.points[1][0], s.points[1][1]);
-        octx.stroke();
+        drawStrokeWithHalo(() => octx.stroke());
       } else if (s.shape_type === "linestrip" && s.points.length >= 1) {
         octx.save();
         octx.lineCap = "round";
         octx.lineJoin = "round";
         octx.lineWidth = s.stroke_width || brushWidth;
-        octx.strokeStyle = isSel ? "#ffffffcc" : s.color + "aa";
+        octx.strokeStyle = isSel ? "#32D5E8cc" : s.color + "aa";
         octx.beginPath();
         octx.moveTo(s.points[0][0], s.points[0][1]);
         for (let i = 1; i < s.points.length; i++) {
@@ -266,17 +359,23 @@ export default function AnnotateTab({
         octx.arc(s.points[0][0], s.points[0][1], r, 0, Math.PI * 2);
         octx.fillStyle = s.color;
         octx.fill();
-        octx.stroke();
+        drawStrokeWithHalo(() => octx.stroke());
       }
 
       // Label tag at top-left of shape
       if (s.points.length > 0 && s.shape_type !== "linestrip") {
+        let minX = Infinity;
+        let minY = Infinity;
+        for (const p of s.points) {
+          if (p[0] < minX) minX = p[0];
+          if (p[1] < minY) minY = p[1];
+        }
         const lx = s.shape_type === "circle" && s.points.length >= 2
           ? s.points[0][0] - Math.hypot(s.points[1][0] - s.points[0][0], s.points[1][1] - s.points[0][1])
-          : Math.min(...s.points.map((p) => p[0]));
+          : minX;
         const ly = s.shape_type === "circle" && s.points.length >= 2
           ? s.points[0][1] - Math.hypot(s.points[1][0] - s.points[0][0], s.points[1][1] - s.points[0][1])
-          : Math.min(...s.points.map((p) => p[1]));
+          : minY;
         const fontSize = Math.round(11 * invScale);
         octx.font = `600 ${fontSize}px Inter, sans-serif`;
         const tw = octx.measureText(s.label).width;
@@ -285,7 +384,7 @@ export default function AnnotateTab({
         const tagY = Math.max(0, ly - th);
         octx.fillStyle = s.color;
         octx.fillRect(lx, tagY, tw + pad * 2, th);
-        octx.fillStyle = "#080D18";
+        octx.fillStyle = contrastTextForHex(s.color);
         octx.fillText(s.label, lx + pad, tagY + fontSize + 1 * invScale);
       }
 
@@ -300,6 +399,7 @@ export default function AnnotateTab({
         });
       }
     });
+    }
 
     // Render live preview while drawing
     if (creatingPoints.length > 0) {
@@ -359,7 +459,7 @@ export default function AnnotateTab({
         });
       }
     }
-  }, [brightness, contrast, shapes, selShapeIdx, selVertexIdx, creatingPoints, hoverPt, tool, zoom, selLabel, classes, brushWidth, imgRef]);
+  }, [brightness, contrast, shapes, selShapeIdx, selVertexIdx, creatingPoints, hoverPt, tool, zoom, selLabel, classes, brushWidth, imgRef, maskOpacity, hideOverlay]);
 
   useEffect(() => {
     drawCanvas();
@@ -367,6 +467,17 @@ export default function AnnotateTab({
 
   const finishPolygon = useCallback(() => {
     if (creatingPoints.length < 3) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of creatingPoints) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    if (maxX - minX < 2 || maxY - minY < 2) {
+      setCreatingPoints([]);
+      return;
+    }
     pushUndo();
     const newShape: LabelmeShape = {
       label: selLabel,
@@ -380,23 +491,46 @@ export default function AnnotateTab({
       color: getShapeColor(selLabel, classes),
       visible: true,
     };
+    const nextIdx = shapes.length;
     setShapes((prev) => [...prev, newShape]);
-    setSelShapeIdx(shapes.length);
+    setSelShapeIdx(nextIdx);
     setCreatingPoints([]);
     setDirtyLabels(true);
   }, [creatingPoints, selLabel, classes, pushUndo, setShapes, shapes.length, setDirtyLabels]);
 
   const deleteShape = useCallback(() => {
+    if (
+      tool === "edit" &&
+      selShapeIdx >= 0 &&
+      selShapeIdx < shapes.length &&
+      selVertexIdx >= 0
+    ) {
+      const s = shapes[selShapeIdx];
+      const minPts = s.shape_type === "polygon" ? 3 : 2;
+      if ((s.shape_type === "polygon" || s.shape_type === "linestrip") && s.points.length > minPts) {
+        pushUndo();
+        setShapes((prev) =>
+          prev.map((sh, i) =>
+            i === selShapeIdx ? { ...sh, points: sh.points.filter((_, vi) => vi !== selVertexIdx) } : sh
+          )
+        );
+        setSelVertexIdx(-1);
+        setDirtyLabels(true);
+        return;
+      }
+    }
     if (selShapeIdx >= 0 && selShapeIdx < shapes.length) {
       pushUndo();
       setShapes((prev) => prev.filter((_, idx) => idx !== selShapeIdx));
       setSelShapeIdx(-1);
+      setSelVertexIdx(-1);
       setDirtyLabels(true);
     }
-  }, [selShapeIdx, shapes.length, pushUndo, setShapes, setDirtyLabels]);
+  }, [tool, selShapeIdx, selVertexIdx, shapes, pushUndo, setShapes, setDirtyLabels]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (strictly scoped to active Annotate tab & no open modal)
   useEffect(() => {
+    if (!isActive || showExportModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
@@ -408,12 +542,56 @@ export default function AnnotateTab({
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        onSaveLabels();
+        void onSaveLabels();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
         e.preventDefault();
         undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+        if (selShapeIdx >= 0 && selShapeIdx < shapes.length) {
+          e.preventDefault();
+          const s = shapes[selShapeIdx];
+          clipboardShapeRef.current = {
+            ...s,
+            points: s.points.map((p) => [...p]),
+            flags: { ...(s.flags || {}) },
+          };
+          onStatusMessage(`Copied "${s.label}" shape to clipboard.`);
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "v" || e.key.toLowerCase() === "d")) {
+        const src =
+          e.key.toLowerCase() === "d" && selShapeIdx >= 0 && selShapeIdx < shapes.length
+            ? shapes[selShapeIdx]
+            : clipboardShapeRef.current;
+        if (src && sel) {
+          e.preventDefault();
+          pushUndo();
+          const dup: LabelmeShape = {
+            ...src,
+            id: generateId(),
+            points: src.points.map((p) => [p[0] + 12, p[1] + 12]),
+            flags: { ...(src.flags || {}) },
+          };
+          const nextIdx = shapes.length;
+          setShapes((prev) => [...prev, dup]);
+          setSelShapeIdx(nextIdx);
+          setDirtyLabels(true);
+        }
+        return;
+      }
+      if (e.key === "Backspace" && tool === "polygon" && creatingPoints.length > 0) {
+        e.preventDefault();
+        setCreatingPoints((prev) => prev.slice(0, -1));
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {
@@ -427,6 +605,8 @@ export default function AnnotateTab({
       if (e.key === "Escape") {
         setCreatingPoints([]);
         setDragInfo({ mode: "none", startPt: { x: 0, y: 0 } });
+        setSelShapeIdx(-1);
+        setSelVertexIdx(-1);
         return;
       }
       if (e.key === "ArrowLeft" && images.length > 0) {
@@ -437,6 +617,40 @@ export default function AnnotateTab({
         onSelectImage((selImgIdx + 1) % images.length);
         return;
       }
+      if (e.key.toLowerCase() === "h") {
+        setHideOverlay((v) => !v);
+        return;
+      }
+      if (e.key === "+" || e.key === "=") {
+        setZoom((z) => Math.min(800, z + 25));
+        return;
+      }
+      if (e.key === "-") {
+        setZoom((z) => Math.max(15, z - 25));
+        return;
+      }
+      if (e.key === "0") {
+        setZoom(100);
+        return;
+      }
+      // Number keys 1..9 quick-select class
+      if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const idx = parseInt(e.key, 10) - 1;
+        if (idx >= 0 && idx < classes.length) {
+          const targetClass = classes[idx];
+          setSelLabel(targetClass.name);
+          if (selShapeIdx >= 0 && selShapeIdx < shapes.length) {
+            pushUndo();
+            setShapes((prev) =>
+              prev.map((sh, i) =>
+                i === selShapeIdx ? { ...sh, label: targetClass.name, color: targetClass.color } : sh
+              )
+            );
+            setDirtyLabels(true);
+          }
+        }
+        return;
+      }
       const keyMap: Record<string, Tool> = {
         v: "pointer",
         r: "rectangle",
@@ -445,6 +659,7 @@ export default function AnnotateTab({
         d: "point",
         l: "line",
         b: "linestrip",
+        w: "wand",
         e: "edit",
       };
       const mapped = keyMap[e.key.toLowerCase()];
@@ -459,19 +674,40 @@ export default function AnnotateTab({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [tool, creatingPoints.length, images.length, selImgIdx, onSelectImage, onSaveLabels, undo, deleteShape, finishPolygon]);
+  }, [isActive, showExportModal, tool, creatingPoints.length, images.length, selImgIdx, sel, selShapeIdx, shapes, classes, onSelectImage, onSaveLabels, undo, redo, deleteShape, finishPolygon, pushUndo, setShapes, setDirtyLabels, setSelLabel, setZoom, setTool, onStatusMessage]);
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!sel) return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    setZoom((z) => Math.max(10, Math.min(800, Math.round(z * factor))));
-  };
+  // Passive-safe native wheel zoom centered toward cursor position
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      if (!sel) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const rect = el.getBoundingClientRect();
+      const offsetX = e.clientX - rect.left;
+      const offsetY = e.clientY - rect.top;
+      const contentX = el.scrollLeft + offsetX;
+      const contentY = el.scrollTop + offsetY;
+      setViewPrefs((p) => {
+        const nextZoom = Math.max(10, Math.min(800, Math.round(p.zoom * factor)));
+        const scaleChange = nextZoom / (p.zoom || 100);
+        requestAnimationFrame(() => {
+          el.scrollLeft = contentX * scaleChange - offsetX;
+          el.scrollTop = contentY * scaleChange - offsetY;
+        });
+        return { ...p, zoom: nextZoom };
+      });
+    };
+    el.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onNativeWheel);
+  }, [sel, setViewPrefs]);
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!sel) return;
     // Middle click or Space+Left click -> Pan
     if (e.button === 1 || (e.button === 0 && spaceDown)) {
+      e.preventDefault();
       const c = containerRef.current;
       if (c) {
         setDragInfo({
@@ -482,9 +718,45 @@ export default function AnnotateTab({
       }
       return;
     }
+    if (e.button !== 0) return;
 
     const pt = toImageCoords(e.clientX, e.clientY);
     const tol = Math.max(8, 10 / (zoom / 100));
+
+    if (tool === "wand") {
+      onStatusMessage(`Running Magic Wand at (${Math.round(pt.x)}, ${Math.round(pt.y)})...`);
+      void invoke<number[][]>("magic_wand_polygon", {
+        imagePath: sel.path,
+        seedX: pt.x,
+        seedY: pt.y,
+        tolerance: wandTolerance,
+      })
+        .then((polyPts) => {
+          if (polyPts.length < 3) return;
+          pushUndo();
+          const newShape: LabelmeShape = {
+            label: selLabel,
+            points: polyPts,
+            group_id: null,
+            description: "Magic Wand",
+            shape_type: "polygon",
+            flags: {},
+            mask: null,
+            id: generateId(),
+            color: getShapeColor(selLabel, classes),
+            visible: true,
+          };
+          const nextIdx = shapes.length;
+          setShapes((prev) => [...prev, newShape]);
+          setSelShapeIdx(nextIdx);
+          setDirtyLabels(true);
+          onStatusMessage(`Magic Wand created "${selLabel}" polygon (${polyPts.length} vertices).`);
+        })
+        .catch((err) => {
+          onStatusMessage(`Magic Wand: ${String(err)}`);
+        });
+      return;
+    }
 
     if (tool === "pointer" || tool === "edit") {
       // 1) Check vertices of currently selected shape first
@@ -492,7 +764,7 @@ export default function AnnotateTab({
         const s = shapes[selShapeIdx];
         for (let i = 0; i < s.points.length; i++) {
           if (Math.hypot(pt.x - s.points[i][0], pt.y - s.points[i][1]) <= tol) {
-            pushUndo();
+            dragUndoPushedRef.current = false;
             setSelVertexIdx(i);
             setDragInfo({ mode: "vertex", startPt: pt, shapeIdx: selShapeIdx, vertexIdx: i });
             return;
@@ -523,7 +795,7 @@ export default function AnnotateTab({
       // 3) Check shape body hit-test (top-most first)
       for (let idx = shapes.length - 1; idx >= 0; idx--) {
         if (hitTestShape(shapes[idx], pt, tol)) {
-          pushUndo();
+          dragUndoPushedRef.current = false;
           setSelShapeIdx(idx);
           setSelVertexIdx(-1);
           setDragInfo({
@@ -594,6 +866,10 @@ export default function AnnotateTab({
     setHoverPt(pt);
 
     if (dragInfo.mode === "vertex" && dragInfo.shapeIdx !== undefined && dragInfo.vertexIdx !== undefined) {
+      if (!dragUndoPushedRef.current && Math.hypot(pt.x - dragInfo.startPt.x, pt.y - dragInfo.startPt.y) > 0.25) {
+        pushUndo();
+        dragUndoPushedRef.current = true;
+      }
       setShapes((prev) =>
         prev.map((s, idx) => {
           if (idx !== dragInfo.shapeIdx) return s;
@@ -605,12 +881,27 @@ export default function AnnotateTab({
     } else if (dragInfo.mode === "body" && dragInfo.shapeIdx !== undefined && dragInfo.origPoints) {
       const dx = pt.x - dragInfo.startPt.x;
       const dy = pt.y - dragInfo.startPt.y;
+      if (!dragUndoPushedRef.current && Math.hypot(dx, dy) > 0.25) {
+        pushUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const cvW = canvasRef.current?.width || sel?.width || 1e6;
+      const cvH = canvasRef.current?.height || sel?.height || 1e6;
       setShapes((prev) =>
         prev.map((s, idx) => {
           if (idx !== dragInfo.shapeIdx) return s;
+          let minDx = -Infinity, maxDx = Infinity, minDy = -Infinity, maxDy = Infinity;
+          for (const p of dragInfo.origPoints!) {
+            minDx = Math.max(minDx, -p[0]);
+            maxDx = Math.min(maxDx, cvW - p[0]);
+            minDy = Math.max(minDy, -p[1]);
+            maxDy = Math.min(maxDy, cvH - p[1]);
+          }
+          const cdx = Math.max(minDx, Math.min(maxDx, dx));
+          const cdy = Math.max(minDy, Math.min(maxDy, dy));
           return {
             ...s,
-            points: dragInfo.origPoints!.map((p) => [p[0] + dx, p[1] + dy]),
+            points: dragInfo.origPoints!.map((p) => [p[0] + cdx, p[1] + cdy]),
           };
         })
       );
@@ -650,11 +941,15 @@ export default function AnnotateTab({
           visible: true,
           stroke_width: brushWidth,
         };
+        const nextIdx = shapes.length;
         setShapes((prev) => [...prev, newShape]);
-        setSelShapeIdx(shapes.length);
+        setSelShapeIdx(nextIdx);
         setCreatingPoints([]);
         setDirtyLabels(true);
-      } else if ((tool === "rectangle" || tool === "circle" || tool === "line") && dist > 3) {
+      } else if (
+        (tool === "rectangle" && Math.abs(pt.x - dragInfo.startPt.x) > 3 && Math.abs(pt.y - dragInfo.startPt.y) > 3) ||
+        ((tool === "circle" || tool === "line") && dist > 3)
+      ) {
         pushUndo();
         const newShape: LabelmeShape = {
           label: selLabel,
@@ -671,8 +966,9 @@ export default function AnnotateTab({
           color: getShapeColor(selLabel, classes),
           visible: true,
         };
+        const nextIdx = shapes.length;
         setShapes((prev) => [...prev, newShape]);
-        setSelShapeIdx(shapes.length);
+        setSelShapeIdx(nextIdx);
         setCreatingPoints([]);
         setDirtyLabels(true);
       } else {
@@ -681,6 +977,16 @@ export default function AnnotateTab({
     }
     setDragInfo({ mode: "none", startPt: { x: 0, y: 0 } });
   };
+
+  useEffect(() => {
+    if (dragInfo.mode === "none") return;
+    const onWindowMouseUp = () => {
+      setDragInfo({ mode: "none", startPt: { x: 0, y: 0 } });
+      setCreatingPoints([]);
+    };
+    window.addEventListener("mouseup", onWindowMouseUp);
+    return () => window.removeEventListener("mouseup", onWindowMouseUp);
+  }, [dragInfo.mode]);
 
   const addNewClass = () => {
     const trimmed = newClassName.trim();
@@ -736,8 +1042,20 @@ export default function AnnotateTab({
               imgShapes = [];
             }
           }
-          const imgW = (idx === selImgIdx ? imgRef.current?.width : imgItem.width) || 640;
-          const imgH = (idx === selImgIdx ? imgRef.current?.height : imgItem.height) || 640;
+          let imgW = (idx === selImgIdx ? imgRef.current?.width : imgItem.width) || imgItem.width || 0;
+          let imgH = (idx === selImgIdx ? imgRef.current?.height : imgItem.height) || imgItem.height || 0;
+          if (imgW === 0 || imgH === 0) {
+            try {
+              const info = await invoke<{ width: number; height: number }>("load_trainable_image_info", {
+                path: imgItem.path,
+              });
+              imgW = info.width || 640;
+              imgH = info.height || 640;
+            } catch {
+              imgW = 640;
+              imgH = 640;
+            }
+          }
           const annotations = imgShapes
             .map((s) => {
               const box = shapeToPixelBox(s, imgW, imgH);
@@ -747,12 +1065,17 @@ export default function AnnotateTab({
               const cx = box.x1 + bw / 2;
               const cy = box.y1 + bh / 2;
               const cid = classes.findIndex((c) => c.name === s.label);
+              const seg =
+                expFormat === "coco" && s.shape_type === "polygon" && s.points.length >= 3
+                  ? [s.points.flatMap((p) => [p[0], p[1]])]
+                  : undefined;
               return {
                 class_id: cid >= 0 ? cid : 0,
                 x_center: cx / imgW,
                 y_center: cy / imgH,
                 width: bw / imgW,
                 height: bh / imgH,
+                segmentation: seg,
               };
             })
             .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -799,6 +1122,7 @@ export default function AnnotateTab({
     { id: "pointer", label: "Select", hint: "Select / Move (V)", icon: <MousePointer2 size={15} /> },
     { id: "rectangle", label: "Box", hint: "Bounding Box (R)", icon: <Square size={15} /> },
     { id: "polygon", label: "Poly", hint: "Polygon (P)", icon: <PenLine size={15} /> },
+    { id: "wand", label: "Wand", hint: "Magic Wand Smart Polygon (W)", icon: <Wand2 size={15} /> },
     { id: "circle", label: "Circle", hint: "Circle (C)", icon: <Circle size={15} /> },
     { id: "linestrip", label: "Brush", hint: "Freehand Brush (B)", icon: <Brush size={15} /> },
     { id: "point", label: "Point", hint: "Point Marker (D)", icon: <Dot size={15} /> },
@@ -835,7 +1159,7 @@ export default function AnnotateTab({
   };
 
   return (
-    <div style={{ display: "flex", flex: 1, flexDirection: "column", overflow: "hidden", position: "relative" }}>
+    <div style={{ display: "flex", flex: 1, minHeight: 0, flexDirection: "column", overflow: "hidden", position: "relative" }}>
       {/* Top Annotation Action Bar */}
       <div
         style={{
@@ -875,7 +1199,16 @@ export default function AnnotateTab({
         </button>
         <div style={{ width: 1, height: 18, background: UI.borderStrong }} />
 
-        <button onClick={onSaveLabels} disabled={!sel} style={{ ...btnPrimary, opacity: !sel ? 0.5 : 1 }}>
+        <button
+          type="button"
+          onClick={onSaveLabels}
+          disabled={!sel}
+          style={{
+            ...(dirtyLabels && sel ? btnPrimary : btnSecondary),
+            opacity: !sel ? 0.5 : 1,
+            cursor: !sel ? "not-allowed" : "pointer",
+          }}
+        >
           <Save size={14} /> {dirtyLabels ? "Save *" : "Saved"}
         </button>
         <button
@@ -894,6 +1227,14 @@ export default function AnnotateTab({
         >
           <Undo2 size={14} /> Undo
         </button>
+        <button
+          onClick={redo}
+          disabled={redoStack.length === 0}
+          style={{ ...btnSecondary, opacity: redoStack.length === 0 ? 0.45 : 1 }}
+          title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+        >
+          <Redo2 size={14} /> Redo
+        </button>
 
         {tool === "linestrip" && (
           <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: 4, padding: "2px 8px", borderRadius: 6, background: UI.inputBg }}>
@@ -910,22 +1251,34 @@ export default function AnnotateTab({
           </div>
         )}
 
-        <div style={{ display: "flex", alignItems: "center", gap: 4, marginLeft: "auto" }}>
-          <button onClick={() => setZoom((z) => Math.max(10, z - 15))} style={btnSecondary} title="Zoom Out">
-            <ZoomOut size={14} />
-          </button>
-          <span style={{ fontSize: 11, minWidth: 42, textAlign: "center", color: UI.text2 }}>{zoom}%</span>
-          <button onClick={() => setZoom((z) => Math.min(800, z + 15))} style={btnSecondary} title="Zoom In">
-            <ZoomIn size={14} />
-          </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+          <div style={{ display: "flex", alignItems: "center", border: `1px solid ${UI.borderStrong}`, borderRadius: 6, background: UI.elevatedBg, overflow: "hidden" }}>
+            <button type="button" onClick={() => setZoom((z) => Math.max(10, z - 15))} style={{ ...btnSecondary, border: "none", borderRadius: 0, padding: "5px 8px" }} title="Zoom Out">
+              <ZoomOut size={13} />
+            </button>
+            <span style={{ fontSize: 11, minWidth: 42, textAlign: "center", color: UI.text1, fontWeight: 600 }}>{zoom}%</span>
+            <button type="button" onClick={() => setZoom((z) => Math.min(800, z + 15))} style={{ ...btnSecondary, border: "none", borderRadius: 0, padding: "5px 8px" }} title="Zoom In">
+              <ZoomIn size={13} />
+            </button>
+          </div>
           <button onClick={fitToScreen} style={btnSecondary} title="Fit to Screen">
-            <Maximize size={14} /> Fit
+            <Maximize size={13} /> Fit
           </button>
           <button onClick={() => setShowBrightnessDlg(!showBrightnessDlg)} style={btnSecondary} title="Adjust display brightness/contrast">
-            <Sun size={14} /> B/C
+            <Sun size={13} /> B/C
           </button>
-          <button onClick={() => setShowExportModal(true)} disabled={images.length === 0} style={{ ...btnSecondary, borderColor: UI.accent, color: UI.accent }}>
-            <Download size={14} /> Export Dataset
+          <button
+            onClick={() => setShowExportModal(true)}
+            disabled={images.length === 0}
+            style={{
+              ...btnSecondary,
+              borderColor: images.length === 0 ? UI.border : UI.accent,
+              color: images.length === 0 ? UI.text3 : UI.accent,
+              opacity: images.length === 0 ? 0.5 : 1,
+              cursor: images.length === 0 ? "not-allowed" : "pointer",
+            }}
+          >
+            <Download size={13} /> Export Dataset
           </button>
         </div>
       </div>
@@ -956,11 +1309,22 @@ export default function AnnotateTab({
           </label>
           <label style={{ fontSize: 11, color: UI.text2, display: "flex", flexDirection: "column", gap: 4 }}>
             <span>Contrast: <strong>{contrast}%</strong></span>
-            <input type="range" min={30} max={200} value={contrast} onChange={(e) => setContrast(+e.target.value)} />
+            <input type="range" min={30} max={200} value={contrast} onChange={(e) => setContrast(+e.target.value)} style={{ accentColor: UI.accent }} />
+          </label>
+          <label style={{ fontSize: 11, color: UI.text2, display: "flex", flexDirection: "column", gap: 4 }}>
+            <span>Fill Opacity: <strong>{Math.round(maskOpacity * 100)}%</strong></span>
+            <input type="range" min={5} max={80} value={Math.round(maskOpacity * 100)} onChange={(e) => setMaskOpacity(+e.target.value / 100)} style={{ accentColor: UI.accent }} />
+          </label>
+          <label style={{ fontSize: 11, color: UI.text2, display: "flex", flexDirection: "column", gap: 4 }}>
+            <span>Magic Wand Tol: <strong>{wandTolerance}</strong></span>
+            <input type="range" min={6} max={80} value={wandTolerance} onChange={(e) => setWandTolerance(+e.target.value)} style={{ accentColor: UI.accent }} />
           </label>
           <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-            <button onClick={() => { setBrightness(100); setContrast(100); }} style={{ ...btnSecondary, flex: 1, justifyContent: "center" }}>
+            <button onClick={() => { setBrightness(100); setContrast(100); setMaskOpacity(0.22); }} style={{ ...btnSecondary, flex: 1, justifyContent: "center" }}>
               Reset
+            </button>
+            <button onClick={() => setHideOverlay((v) => !v)} style={{ ...btnSecondary, justifyContent: "center" }} title="Toggle overlay (H)">
+              {hideOverlay ? <Eye size={13} /> : <EyeOff size={13} />}
             </button>
             <button onClick={() => setShowBrightnessDlg(false)} style={{ ...btnPrimary, flex: 1, justifyContent: "center" }}>
               Done
@@ -970,9 +1334,10 @@ export default function AnnotateTab({
       )}
 
       {/* Main Workspace Split */}
-      <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
+      <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
         {/* Left Vertical Drawing Tools */}
         <div
+          className="custom-scrollbar"
           style={{
             width: 58,
             display: "flex",
@@ -985,98 +1350,65 @@ export default function AnnotateTab({
             overflowY: "auto",
           }}
         >
-          {toolItems.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => {
-                setTool(t.id);
-                setCreatingPoints([]);
-              }}
-              title={t.hint}
-              style={{
-                width: 46,
-                height: 44,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 6,
-                border: tool === t.id ? `1px solid ${UI.accent}` : "1px solid transparent",
-                cursor: "pointer",
-                fontSize: 9,
-                gap: 2,
-                background: tool === t.id ? "rgba(50, 213, 232, 0.16)" : "transparent",
-                color: tool === t.id ? UI.accent : UI.text2,
-                fontWeight: tool === t.id ? 700 : 500,
-              }}
-            >
-              {t.icon}
-              <span>{t.label}</span>
-            </button>
-          ))}
+          {toolItems.map((t) => {
+            const isPixelMode = detectionArch === "pixel_mlp" || detectionArch === "pixel_rf";
+            const recommended =
+              t.id === "pointer" ||
+              t.id === "edit" ||
+              (isPixelMode
+                ? t.id === "linestrip" || t.id === "polygon" || t.id === "circle"
+                : t.id === "rectangle" || t.id === "circle" || t.id === "point");
+            return (
+              <button
+                key={t.id}
+                onClick={() => {
+                  setTool(t.id);
+                  setCreatingPoints([]);
+                }}
+                title={`${t.hint}${recommended ? " • Recommended for current task" : " • Secondary for current task"}`}
+                style={{
+                  width: 46,
+                  height: 44,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: 6,
+                  border: tool === t.id ? `1px solid ${UI.accent}` : "1px solid transparent",
+                  cursor: "pointer",
+                  fontSize: 9,
+                  gap: 2,
+                  opacity: recommended || tool === t.id ? 1 : 0.52,
+                  background: tool === t.id ? "rgba(50, 213, 232, 0.16)" : "transparent",
+                  color: tool === t.id ? UI.accent : UI.text2,
+                  fontWeight: tool === t.id ? 700 : 500,
+                }}
+              >
+                {t.icon}
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Left Dataset Image Filmstrip */}
-        {images.length > 0 && (
-          <div
-            style={{
-              width: 170,
-              borderRight: `1px solid ${UI.border}`,
-              background: UI.cardBg,
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-            }}
-          >
-            <div style={{ padding: "8px 10px", borderBottom: `1px solid ${UI.border}`, fontSize: 11, fontWeight: 700, color: UI.text2, textTransform: "uppercase", letterSpacing: 0.5 }}>
-              Dataset ({images.filter((i) => (i.label_count ?? 0) > 0 || i.has_labels).length}/{images.length})
-            </div>
-            <div style={{ flex: 1, overflowY: "auto", padding: 6, display: "flex", flexDirection: "column", gap: 4 }}>
-              {images.map((im, idx) => {
-                const isActive = idx === selImgIdx;
-                const count = idx === selImgIdx ? shapes.length : (im.label_count ?? 0);
-                return (
-                  <button
-                    key={im.path}
-                    onClick={() => onSelectImage(idx)}
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      alignItems: "flex-start",
-                      gap: 2,
-                      padding: "6px 8px",
-                      borderRadius: 6,
-                      border: isActive ? `1px solid ${UI.accent}` : `1px solid ${UI.border}`,
-                      background: isActive ? "rgba(50, 213, 232, 0.12)" : UI.panelBg,
-                      color: UI.text1,
-                      cursor: "pointer",
-                      textAlign: "left",
-                      width: "100%",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 4 }}>
-                      <span style={{ fontSize: 11, fontWeight: isActive ? 700 : 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {im.name}
-                      </span>
-                      {count > 0 && (
-                        <CheckCircle2 size={12} style={{ color: UI.success, flexShrink: 0 }} />
-                      )}
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", width: "100%", fontSize: 10, color: UI.text3 }}>
-                      <span>{im.width > 0 ? `${im.width}×${im.height}` : "…"}</span>
-                      <span>{count} obj</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        <DatasetFilmstrip
+          images={images}
+          selImgIdx={selImgIdx}
+          currentShapesCount={shapes.length}
+          onSelectImage={onSelectImage}
+          onToggleVerifiedNegative={(idx) =>
+            setImages((prev) =>
+              prev.map((im, i) => (i === idx ? { ...im, verified_negative: !im.verified_negative } : im))
+            )
+          }
+        />
 
-        {/* Center Canvas Viewport */}
+        {/* Center Canvas Viewport (relative wrapper keeps status pill pinned inside viewport bounds) */}
+        <div style={{ flex: 1, position: "relative", display: "flex", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
         <div
           ref={containerRef}
-          onWheel={handleWheel}
+          className="custom-scrollbar"
           style={{
             flex: 1,
             overflow: "auto",
@@ -1084,7 +1416,7 @@ export default function AnnotateTab({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            background: "#060911",
+            background: UI.canvasBg,
           }}
         >
           {sel ? (
@@ -1093,7 +1425,7 @@ export default function AnnotateTab({
                 position: "relative",
                 width: imgRef.current?.width ? (imgRef.current.width * zoom) / 100 : "auto",
                 height: imgRef.current?.height ? (imgRef.current.height * zoom) / 100 : "auto",
-                boxShadow: "0 8px 32px rgba(0,0,0,0.65)",
+                boxShadow: "0 8px 32px rgba(0,0,0,0.45)",
               }}
             >
               <canvas
@@ -1116,138 +1448,199 @@ export default function AnnotateTab({
               />
             </div>
           ) : (
-            <div style={{ textAlign: "center", color: UI.text3, padding: 40 }}>
-              <FileImage size={48} style={{ margin: "0 auto 12px", opacity: 0.3 }} />
-              <div style={{ fontSize: 14, color: UI.text2, marginBottom: 4 }}>Open an image or folder to start annotating</div>
-              <div style={{ fontSize: 11, color: UI.text3 }}>
-                Shortcuts: R Box • P Poly • B Brush • C Circle • E Edit • V Select • Space+Drag Pan • Wheel Zoom
+            <div
+              style={{
+                textAlign: "center",
+                color: UI.text3,
+                padding: "32px 36px",
+                borderRadius: 14,
+                border: `1.5px dashed ${UI.borderStrong}`,
+                background: "rgba(17, 28, 48, 0.35)",
+                maxWidth: 480,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 12,
+              }}
+            >
+              <div
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: 14,
+                  background: "rgba(50, 213, 232, 0.12)",
+                  border: "1px solid rgba(50, 213, 232, 0.28)",
+                  display: "grid",
+                  placeItems: "center",
+                  color: UI.accent,
+                }}
+              >
+                <FileImage size={24} />
+              </div>
+              <div>
+                <div style={{ fontSize: 15, fontWeight: 700, color: UI.text1, marginBottom: 4 }}>
+                  Drop Pathology Tiles or Open a Dataset
+                </div>
+                <div style={{ fontSize: 12, color: UI.text2 }}>
+                  Supports PNG, JPEG, TIFF, BMP &amp; WebP with LabelMe JSON auto-sync.
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                <button type="button" onClick={onOpenImages} style={btnPrimary}>
+                  <FileImage size={14} /> Open Images
+                </button>
+                <button type="button" onClick={onOpenDir} style={btnSecondary}>
+                  <FolderOpen size={14} /> Open Folder
+                </button>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 6, marginTop: 4 }}>
+                {["R Box", "P Poly", "B Brush", "C Circle", "E Edit", "Space+Drag Pan"].map((sc) => (
+                  <span
+                    key={sc}
+                    style={{
+                      fontSize: 10.5,
+                      padding: "2px 7px",
+                      borderRadius: 5,
+                      background: UI.elevatedBg,
+                      border: `1px solid ${UI.border}`,
+                      color: UI.text2,
+                    }}
+                  >
+                    {sc}
+                  </span>
+                ))}
               </div>
             </div>
           )}
+        </div>
 
-          {sel && (
-            <div
-              style={{
-                position: "fixed",
-                bottom: 16,
-                left: "50%",
-                transform: "translateX(-50%)",
-                pointerEvents: "none",
-                padding: "4px 10px",
-                borderRadius: 99,
-                background: "rgba(11, 18, 32, 0.85)",
-                border: `1px solid ${UI.borderStrong}`,
-                fontSize: 11,
-                color: UI.text2,
-                display: "flex",
-                gap: 10,
-              }}
-            >
-              <span>{sel.name}</span>
-              <span>•</span>
-              <span>{imgRef.current?.width || sel.width}×{imgRef.current?.height || sel.height} px</span>
-              {hoverPt && (
-                <>
-                  <span>•</span>
-                  <span>({Math.round(hoverPt.x)}, {Math.round(hoverPt.y)})</span>
-                </>
-              )}
-              {tool === "polygon" && creatingPoints.length > 0 && (
-                <>
-                  <span>•</span>
-                  <span style={{ color: UI.accent }}>Double-click or Enter to close polygon</span>
-                </>
-              )}
-            </div>
-          )}
+        {sel && (
+          <div
+            style={{
+              position: "absolute",
+              bottom: 14,
+              left: "50%",
+              transform: "translateX(-50%)",
+              pointerEvents: "none",
+              padding: "5px 12px",
+              borderRadius: 99,
+              background: UI.cardBg,
+              backdropFilter: "blur(12px)",
+              border: `1px solid ${UI.borderStrong}`,
+              fontSize: 11,
+              color: UI.text2,
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              boxShadow: "0 4px 16px rgba(0,0,0,0.22)",
+              zIndex: 5,
+            }}
+          >
+            <span>{sel.name}</span>
+            <span>•</span>
+            <span>{imgRef.current?.width || sel.width}×{imgRef.current?.height || sel.height} px</span>
+            {hoverPt && (
+              <>
+                <span>•</span>
+                <span>({Math.round(hoverPt.x)}, {Math.round(hoverPt.y)})</span>
+              </>
+            )}
+            {tool === "polygon" && creatingPoints.length > 0 && (
+              <>
+                <span>•</span>
+                <span style={{ color: UI.accent }}>Double-click or Enter to close polygon</span>
+              </>
+            )}
+          </div>
+        )}
         </div>
 
         {/* Right Sidebar: Classes, Shapes & ROI Sync */}
         <div
           style={{
             width: 280,
+            minHeight: 0,
             display: "flex",
             flexDirection: "column",
             borderLeft: `1px solid ${UI.border}`,
             background: UI.cardBg,
           }}
         >
-          {/* Class Palette */}
-          <div style={{ padding: 12, borderBottom: `1px solid ${UI.border}` }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: UI.text2, textTransform: "uppercase", letterSpacing: 0.5 }}>
-                Classes {selShapeIdx >= 0 ? "(Click assigns shape)" : ""}
-              </span>
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-              {classes.map((c) => {
-                const active = selLabel === c.name;
-                return (
-                  <button
-                    key={c.id}
-                    onClick={() => assignClassToSelected(c.name)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 5,
-                      padding: "4px 8px",
-                      borderRadius: 12,
-                      border: active ? `1.5px solid ${c.color}` : `1px solid ${UI.borderStrong}`,
-                      background: active ? `${c.color}28` : UI.panelBg,
-                      color: UI.text1,
-                      cursor: "pointer",
-                      fontSize: 11,
-                      fontWeight: active ? 700 : 400,
-                    }}
-                  >
-                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.color }} />
-                    {c.name}
-                  </button>
+          <ClassManagerPanel
+            classes={classes}
+            selLabel={selLabel}
+            selShapeIdx={selShapeIdx}
+            classCounts={shapes.reduce<Record<string, number>>((acc, s) => {
+              acc[s.label] = (acc[s.label] || 0) + 1;
+              return acc;
+            }, {})}
+            showNewClass={showNewClass}
+            setShowNewClass={setShowNewClass}
+            newClassName={newClassName}
+            setNewClassName={setNewClassName}
+            onAssignClass={assignClassToSelected}
+            onAddNewClass={addNewClass}
+            onRenameClass={(oldName, newName) => {
+              if (classes.some((c) => c.name.toLowerCase() === newName.toLowerCase())) {
+                onStatusMessage(`Class "${newName}" already exists.`);
+                return;
+              }
+              setClasses((prev) => prev.map((c) => (c.name === oldName ? { ...c, name: newName } : c)));
+              if (selLabel === oldName) setSelLabel(newName);
+              if (shapes.some((sh) => sh.label === oldName)) {
+                pushUndo();
+                setShapes((prev) => prev.map((sh) => (sh.label === oldName ? { ...sh, label: newName } : sh)));
+                setDirtyLabels(true);
+              }
+              if (images.length > 0) {
+                void invoke<number>("batch_update_labelme_class", {
+                  imagePaths: images.map((im) => im.path),
+                  oldClass: oldName,
+                  newClass: newName,
+                }).then((cnt) => {
+                  onStatusMessage(`Renamed "${oldName}" -> "${newName}" across ${cnt} saved file(s).`);
+                });
+              }
+            }}
+            onRecolorClass={(className, color) => {
+              setClasses((prev) => prev.map((c) => (c.name === className ? { ...c, color } : c)));
+              if (shapes.some((sh) => sh.label === className)) {
+                setShapes((prev) => prev.map((sh) => (sh.label === className ? { ...sh, color } : sh)));
+              }
+            }}
+            onDeleteClass={(className) => {
+              const next = classes
+                .filter((item) => item.name !== className)
+                .map((item, idx) => ({ ...item, id: idx }));
+              if (next.length === 0) return;
+              const fallback = next[next.length - 1];
+              setClasses(next);
+              if (selLabel === className) {
+                setSelLabel(fallback.name);
+              }
+              if (shapes.some((sh) => sh.label === className)) {
+                pushUndo();
+                setShapes((prev) =>
+                  prev.map((sh) =>
+                    sh.label === className
+                      ? { ...sh, label: fallback.name, color: fallback.color }
+                      : sh
+                  )
                 );
-              })}
-              {showNewClass ? (
-                <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
-                  <input
-                    value={newClassName}
-                    onChange={(e) => setNewClassName(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && addNewClass()}
-                    placeholder="Class name..."
-                    style={{
-                      width: 100,
-                      padding: "3px 6px",
-                      fontSize: 11,
-                      background: UI.inputBg,
-                      border: `1px solid ${UI.borderStrong}`,
-                      borderRadius: 4,
-                      color: UI.text1,
-                    }}
-                    autoFocus
-                  />
-                  <button onClick={addNewClass} style={{ ...btnPrimary, padding: "2px 8px", fontSize: 11 }}>
-                    Add
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setShowNewClass(true)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 4,
-                    padding: "4px 8px",
-                    borderRadius: 12,
-                    border: `1px dashed ${UI.borderStrong}`,
-                    background: "transparent",
-                    color: UI.text2,
-                    cursor: "pointer",
-                    fontSize: 11,
-                  }}
-                >
-                  <Plus size={12} /> New
-                </button>
-              )}
-            </div>
-          </div>
+                setDirtyLabels(true);
+              }
+              if (images.length > 0) {
+                void invoke<number>("batch_update_labelme_class", {
+                  imagePaths: images.map((im) => im.path),
+                  oldClass: className,
+                  newClass: fallback.name,
+                }).then((cnt) => {
+                  onStatusMessage(`Reassigned "${className}" -> "${fallback.name}" across ${cnt} saved file(s).`);
+                });
+              }
+            }}
+            btnPrimary={btnPrimary}
+          />
 
           {/* Workspace ROI Integration */}
           <div style={{ padding: "8px 12px", borderBottom: `1px solid ${UI.border}`, display: "flex", gap: 6 }}>
@@ -1264,169 +1657,38 @@ export default function AnnotateTab({
             </button>
           </div>
 
-          {/* Shapes List */}
-          <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
-            <div style={{ fontSize: 11, fontWeight: 700, color: UI.text2, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 8 }}>
-              Annotations ({shapes.length})
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {shapes.map((s, idx) => {
-                const isSel = idx === selShapeIdx;
-                return (
-                  <div
-                    key={s.id}
-                    onClick={() => setSelShapeIdx(idx)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      padding: "6px 8px",
-                      borderRadius: 6,
-                      background: isSel ? "rgba(50, 213, 232, 0.16)" : UI.elevatedBg,
-                      border: isSel ? `1px solid ${UI.accent}` : `1px solid ${UI.border}`,
-                      cursor: "pointer",
-                      fontSize: 12,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, overflow: "hidden" }}>
-                      <span style={{ width: 9, height: 9, borderRadius: "50%", background: s.color, flexShrink: 0 }} />
-                      <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {s.label}
-                      </span>
-                      <span style={{ fontSize: 10, color: UI.text3 }}>({s.shape_type})</span>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShapes((prev) =>
-                            prev.map((sh, i) => (i === idx ? { ...sh, visible: !sh.visible } : sh))
-                          );
-                        }}
-                        style={{ border: "none", background: "transparent", color: UI.text2, cursor: "pointer", padding: 2 }}
-                        title={s.visible ? "Hide" : "Show"}
-                      >
-                        {s.visible ? <Eye size={12} /> : <EyeOff size={12} />}
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          pushUndo();
-                          setShapes((prev) => prev.filter((_, i) => i !== idx));
-                          setDirtyLabels(true);
-                          if (selShapeIdx === idx) setSelShapeIdx(-1);
-                        }}
-                        style={{ border: "none", background: "transparent", color: UI.danger, cursor: "pointer", padding: 2 }}
-                        title="Delete"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <ShapeInspectorList
+            shapes={shapes}
+            selShapeIdx={selShapeIdx}
+            shapeFilter={shapeFilter}
+            setShapeFilter={setShapeFilter}
+            onSelectShape={setSelShapeIdx}
+            onToggleVisibility={(idx) =>
+              setShapes((prev) => prev.map((sh, i) => (i === idx ? { ...sh, visible: !sh.visible } : sh)))
+            }
+            onDeleteShape={(idx) => {
+              pushUndo();
+              setShapes((prev) => prev.filter((_, i) => i !== idx));
+              setDirtyLabels(true);
+              setSelShapeIdx((cur) => (cur === idx ? -1 : cur > idx ? cur - 1 : cur));
+            }}
+          />
         </div>
       </div>
 
-      {/* Full-Dataset Export Modal */}
-      {showExportModal && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.65)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 1000,
-          }}
-        >
-          <div
-            style={{
-              width: 420,
-              padding: 20,
-              background: UI.cardBg,
-              borderRadius: 10,
-              border: `1px solid ${UI.borderStrong}`,
-              boxShadow: "0 20px 50px rgba(0,0,0,0.7)",
-            }}
-          >
-            <h3 style={{ margin: "0 0 6px", fontSize: 16, fontWeight: 700, color: UI.text1 }}>
-              Export Full Labeled Dataset
-            </h3>
-            <p style={{ fontSize: 12, color: UI.text2, margin: "0 0 14px" }}>
-              Copies source images + formatted annotations across all {images.length} loaded image(s).
-            </p>
-            <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
-              {(["yolo", "coco", "pytorch"] as const).map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setExpFormat(f)}
-                  style={{
-                    flex: 1,
-                    padding: "8px 6px",
-                    borderRadius: 6,
-                    border: expFormat === f ? `1.5px solid ${UI.accent}` : `1px solid ${UI.borderStrong}`,
-                    background: expFormat === f ? "rgba(50, 213, 232, 0.14)" : UI.panelBg,
-                    color: UI.text1,
-                    cursor: "pointer",
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
-                >
-                  {f.toUpperCase()}
-                </button>
-              ))}
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}>
-              <label style={{ fontSize: 11, color: UI.text2, display: "flex", flexDirection: "column", gap: 4 }}>
-                Project Name
-                <input
-                  value={expSettings.project_name}
-                  onChange={(e) => setExpSettings((p) => ({ ...p, project_name: e.target.value }))}
-                  style={{ padding: "6px 8px", background: UI.inputBg, border: `1px solid ${UI.borderStrong}`, borderRadius: 4, color: UI.text1, fontSize: 12 }}
-                />
-              </label>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                <label style={{ fontSize: 11, color: UI.text2, display: "flex", flexDirection: "column", gap: 4 }}>
-                  Train Ratio
-                  <input
-                    type="number"
-                    step={0.05}
-                    min={0.5}
-                    max={0.95}
-                    value={expSettings.train_ratio}
-                    onChange={(e) => setExpSettings((p) => ({ ...p, train_ratio: +e.target.value }))}
-                    style={{ padding: "6px 8px", background: UI.inputBg, border: `1px solid ${UI.borderStrong}`, borderRadius: 4, color: UI.text1, fontSize: 12 }}
-                  />
-                </label>
-                <label style={{ fontSize: 11, color: UI.text2, display: "flex", flexDirection: "column", gap: 4 }}>
-                  Val Ratio
-                  <input
-                    type="number"
-                    step={0.05}
-                    min={0}
-                    max={0.45}
-                    value={expSettings.val_ratio}
-                    onChange={(e) => setExpSettings((p) => ({ ...p, val_ratio: +e.target.value }))}
-                    style={{ padding: "6px 8px", background: UI.inputBg, border: `1px solid ${UI.borderStrong}`, borderRadius: 4, color: UI.text1, fontSize: 12 }}
-                  />
-                </label>
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <button onClick={() => setShowExportModal(false)} style={btnSecondary}>
-                Cancel
-              </button>
-              <button onClick={handleFullDatasetExport} style={btnPrimary}>
-                <Download size={14} /> Export Dataset
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DatasetExportModal
+        open={showExportModal}
+        imagesCount={images.length}
+        annotatedCount={images.filter((im, i) => (i === selImgIdx ? shapes.length > 0 : (im.label_count ?? 0) > 0 || im.has_labels)).length}
+        expFormat={expFormat}
+        setExpFormat={setExpFormat}
+        expSettings={expSettings}
+        setExpSettings={setExpSettings}
+        onClose={() => setShowExportModal(false)}
+        onExport={handleFullDatasetExport}
+        btnPrimary={btnPrimary}
+        btnSecondary={btnSecondary}
+      />
     </div>
   );
 }

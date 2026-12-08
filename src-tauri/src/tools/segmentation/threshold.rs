@@ -133,7 +133,7 @@ pub fn analyze_binary_mask(
                 bounding_y: c.bounding_y,
                 bounding_width: c.bounding_width,
                 bounding_height: c.bounding_height,
-                calculated_area_with_unit: format!("{:.2} {}", real_area, calibration.unit_name),
+                calculated_area_with_unit: super::manual::format_area(real_area, &calibration.unit_name),
             }
         })
         .collect();
@@ -484,6 +484,104 @@ pub fn build_overlay_rgba(
     overlay
 }
 
+/// Trace an ordered outer boundary contour for object `label` inside its bounding box
+/// using Moore neighborhood boundary following, subsampled to at most `max_vertices`.
+pub fn extract_object_contour_polygon(
+    labeled_mask: &[Vec<i32>],
+    label: i32,
+    bbox_x: i32,
+    bbox_y: i32,
+    bbox_w: i32,
+    bbox_h: i32,
+    max_vertices: usize,
+) -> Vec<(f64, f64)> {
+    let h = labeled_mask.len() as i32;
+    let w = labeled_mask.first().map(|r| r.len() as i32).unwrap_or(0);
+    if w == 0 || h == 0 || bbox_w <= 0 || bbox_h <= 0 {
+        return Vec::new();
+    }
+
+    let x0 = bbox_x.max(0);
+    let y0 = bbox_y.max(0);
+    let x1 = (bbox_x + bbox_w).min(w);
+    let y1 = (bbox_y + bbox_h).min(h);
+
+    let is_obj = |x: i32, y: i32| -> bool {
+        x >= 0
+            && y >= 0
+            && x < w
+            && y < h
+            && labeled_mask[y as usize][x as usize] == label
+    };
+
+    // Find topmost-leftmost pixel belonging to `label`
+    let mut start: Option<(i32, i32)> = None;
+    'outer: for y in y0..y1 {
+        for x in x0..x1 {
+            if is_obj(x, y) {
+                start = Some((x, y));
+                break 'outer;
+            }
+        }
+    }
+    let Some(s) = start else {
+        return Vec::new();
+    };
+
+    // Clockwise 8-connected Moore offsets starting from West (-1, 0)
+    const DIRS: [(i32, i32); 8] = [
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+    ];
+
+    let mut raw: Vec<(f64, f64)> = vec![(s.0 as f64 + 0.5, s.1 as f64 + 0.5)];
+    let mut curr = s;
+    let mut backtrack_dir = 0usize; // entered from West
+    let max_steps = ((bbox_w + bbox_h) as usize).saturating_mul(8).max(32);
+
+    for _ in 0..max_steps {
+        let mut found_next = None;
+        for step in 0..8 {
+            let d = (backtrack_dir + step) % 8;
+            let nx = curr.0 + DIRS[d].0;
+            let ny = curr.1 + DIRS[d].1;
+            if is_obj(nx, ny) {
+                found_next = Some(((nx, ny), (d + 5) % 8));
+                break;
+            }
+        }
+        let Some((next, next_backtrack)) = found_next else {
+            break;
+        };
+        if next == s {
+            break;
+        }
+        raw.push((next.0 as f64 + 0.5, next.1 as f64 + 0.5));
+        curr = next;
+        backtrack_dir = next_backtrack;
+    }
+
+    let cap = max_vertices.max(8);
+    if raw.len() <= cap {
+        return raw;
+    }
+    let step = raw.len() as f64 / cap as f64;
+    let mut sampled = Vec::with_capacity(cap);
+    for i in 0..cap {
+        let idx = ((i as f64) * step).floor() as usize;
+        if let Some(&pt) = raw.get(idx.min(raw.len() - 1)) {
+            sampled.push(pt);
+        }
+    }
+    sampled
+}
+
 /// Encode labeled mask overlay directly as a compact PNG data URL for WebView display.
 pub fn encode_overlay_png_data_url(
     labeled_mask: &[Vec<i32>],
@@ -552,5 +650,18 @@ mod tests {
         let cal = ScaleCalibrationInfo::default();
         let res = watershed_split_mask(&mask, w, h, 2.0, 5, &cal);
         assert!(res.results.len() >= 2, "Expected >=2 split objects, got {}", res.results.len());
+    }
+
+    #[test]
+    fn test_extract_object_contour_polygon_square() {
+        let mut labeled = vec![vec![0i32; 8]; 8];
+        for y in 2..6 {
+            for x in 2..6 {
+                labeled[y][x] = 1;
+            }
+        }
+        let poly = extract_object_contour_polygon(&labeled, 1, 2, 2, 4, 4, 32);
+        assert!(poly.len() >= 8, "Expected perimeter vertices, got {}", poly.len());
+        assert!(poly.iter().all(|&(x, y)| x >= 2.0 && x <= 6.0 && y >= 2.0 && y <= 6.0));
     }
 }

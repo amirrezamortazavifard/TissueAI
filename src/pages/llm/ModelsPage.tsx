@@ -18,6 +18,7 @@ import {
 import { useModelProvider } from "@/hooks/useModelProvider";
 import { useMCPServers } from "@/hooks/useMCPServers";
 import { getModelDisplayName } from "@/lib/utils";
+import { getSessionValue, setSessionValue } from "@/lib/workspaceSession";
 import type {
   ModelInfo,
   HfFile,
@@ -43,9 +44,15 @@ export default function ModelsPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTabParam = searchParams.get("tab") as Tab | null;
-  const [tab, setTabState] = useState<Tab>(() =>
-    initialTabParam && VALID_TABS.includes(initialTabParam) ? initialTabParam : "remote"
-  );
+  const [tab, setTabState] = useState<Tab>(() => {
+    if (initialTabParam && VALID_TABS.includes(initialTabParam)) return initialTabParam;
+    const savedTab = getSessionValue<Tab>("page:models:tab", "remote");
+    return VALID_TABS.includes(savedTab) ? savedTab : "remote";
+  });
+
+  useEffect(() => {
+    setSessionValue("page:models:tab", tab, 200);
+  }, [tab]);
 
   useEffect(() => {
     const param = searchParams.get("tab") as Tab | null;

@@ -61,7 +61,7 @@ impl<B: Backend> VGG16<B> {
             .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
             .init::<B>(device);
         let conv4_3 = Conv2dConfig::new([512, 512], [3, 3])
-            .with_padding(PaddingConfig2d::Explicit(2, 2, 2, 2))
+            .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
             .init::<B>(device);
         let maxpool4 = MaxPool2dConfig::new([2, 2]).with_strides([2, 2]).init();
 

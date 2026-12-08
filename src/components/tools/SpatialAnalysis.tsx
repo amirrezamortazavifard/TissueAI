@@ -1,4 +1,4 @@
-import { useState, useRef, MouseEvent } from "react";
+import { useState, useEffect, useRef, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -16,10 +16,13 @@ import {
   SlidersHorizontal,
   Eye,
   RotateCcw,
+  FileCode2,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { defaultExportPath } from "../../lib/exportPath";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
+import { buildSpatialHtmlReport } from "./spatial/spatialHtmlReport";
 import {
   ColocFullResponse,
   DirectionalityFullResponse,
@@ -39,55 +42,120 @@ type RegCompareView = "side" | "blend" | "checkerboard" | "difference" | "anagly
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"];
 const basename = (p: string | null) => (p ? p.split(/[/\\]/).pop() || p : "");
 
+interface SpatialAnalysisSessionState {
+  activeTab: ActiveTab;
+  colocMode: ColocMode;
+  ch1Path: string | null;
+  ch2Path: string | null;
+  singleColocPath: string | null;
+  ch1Channel: ChannelKey;
+  ch2Channel: ChannelKey;
+  useAutoCostes: boolean;
+  manualT1: number;
+  manualT2: number;
+  colocResp: ColocFullResponse | null;
+  colocView: "panels" | "overlay" | "cyto";
+  dirPath: string | null;
+  numBins: number;
+  overlayAlpha: number;
+  drawVectors: boolean;
+  showOverlayImg: boolean;
+  dirRoi: [number, number, number, number] | null;
+  dirResp: DirectionalityFullResponse | null;
+  fixedPath: string | null;
+  movingPath: string | null;
+  regModel: RegModel;
+  autoAlign: boolean;
+  checkerSize: number;
+  blendOpacity: number;
+  regView: RegCompareView;
+  landmarks: LandmarkPair[];
+  regResp: RegistrationFullResponse | null;
+}
+
 export default function SpatialAnalysis() {
   const notif = useNotification();
   const appSettings = useAppSettings((s) => s.settings);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("colocalization");
+  const initialSession = useRef(
+    getSessionValue<Partial<SpatialAnalysisSessionState>>("tab:spatial_analysis", {})
+  ).current;
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    () => initialSession.activeTab ?? "colocalization"
+  );
   const [error, setError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
 
   // ================= TAB 1: COLOCALIZATION =================
-  const [colocMode, setColocMode] = useState<ColocMode>("dual");
-  const [ch1Path, setCh1Path] = useState<string | null>(null);
-  const [ch2Path, setCh2Path] = useState<string | null>(null);
-  const [singleColocPath, setSingleColocPath] = useState<string | null>(null);
+  const [colocMode, setColocMode] = useState<ColocMode>(() => initialSession.colocMode ?? "dual");
+  const [ch1Path, setCh1Path] = useState<string | null>(() => initialSession.ch1Path ?? null);
+  const [ch2Path, setCh2Path] = useState<string | null>(() => initialSession.ch2Path ?? null);
+  const [singleColocPath, setSingleColocPath] = useState<string | null>(
+    () => initialSession.singleColocPath ?? null
+  );
   const [ch1Info, setCh1Info] = useState<SpatialImageInfo | null>(null);
   const [ch2Info, setCh2Info] = useState<SpatialImageInfo | null>(null);
   const [singleInfo, setSingleInfo] = useState<SpatialImageInfo | null>(null);
-  const [ch1Channel, setCh1Channel] = useState<ChannelKey>("r");
-  const [ch2Channel, setCh2Channel] = useState<ChannelKey>("g");
-  const [useAutoCostes, setUseAutoCostes] = useState(true);
-  const [manualT1, setManualT1] = useState(40);
-  const [manualT2, setManualT2] = useState(40);
-  const [colocResp, setColocResp] = useState<ColocFullResponse | null>(null);
-  const [colocView, setColocView] = useState<"panels" | "overlay" | "cyto">("panels");
+  const [ch1Channel, setCh1Channel] = useState<ChannelKey>(() => initialSession.ch1Channel ?? "r");
+  const [ch2Channel, setCh2Channel] = useState<ChannelKey>(() => initialSession.ch2Channel ?? "g");
+  const [useAutoCostes, setUseAutoCostes] = useState<boolean>(
+    () => initialSession.useAutoCostes ?? true
+  );
+  const [manualT1, setManualT1] = useState<number>(() => initialSession.manualT1 ?? 40);
+  const [manualT2, setManualT2] = useState<number>(() => initialSession.manualT2 ?? 40);
+  const [colocResp, setColocResp] = useState<ColocFullResponse | null>(
+    () => initialSession.colocResp ?? null
+  );
+  const [colocView, setColocView] = useState<"panels" | "overlay" | "cyto">(
+    () => initialSession.colocView ?? "panels"
+  );
 
   // ================= TAB 2: DIRECTIONALITY =================
-  const [dirPath, setDirPath] = useState<string | null>(null);
+  const [dirPath, setDirPath] = useState<string | null>(() => initialSession.dirPath ?? null);
   const [dirInfo, setDirInfo] = useState<SpatialImageInfo | null>(null);
-  const [numBins, setNumBins] = useState(36);
-  const [overlayAlpha, setOverlayAlpha] = useState(0.55);
-  const [drawVectors, setDrawVectors] = useState(true);
-  const [showOverlayImg, setShowOverlayImg] = useState(true);
-  const [dirRoi, setDirRoi] = useState<[number, number, number, number] | null>(null);
+  const [numBins, setNumBins] = useState<number>(() => initialSession.numBins ?? 36);
+  const [overlayAlpha, setOverlayAlpha] = useState<number>(
+    () => initialSession.overlayAlpha ?? 0.55
+  );
+  const [drawVectors, setDrawVectors] = useState<boolean>(
+    () => initialSession.drawVectors ?? true
+  );
+  const [showOverlayImg, setShowOverlayImg] = useState<boolean>(
+    () => initialSession.showOverlayImg ?? true
+  );
+  const [dirRoi, setDirRoi] = useState<[number, number, number, number] | null>(
+    () => initialSession.dirRoi ?? null
+  );
   const [dragRoiStart, setDragRoiStart] = useState<{ x: number; y: number } | null>(null);
-  const [dirResp, setDirResp] = useState<DirectionalityFullResponse | null>(null);
+  const [dirResp, setDirResp] = useState<DirectionalityFullResponse | null>(
+    () => initialSession.dirResp ?? null
+  );
   const dirImgRef = useRef<HTMLImageElement>(null);
 
   // ================= TAB 3: REGISTRATION =================
-  const [fixedPath, setFixedPath] = useState<string | null>(null);
-  const [movingPath, setMovingPath] = useState<string | null>(null);
+  const [fixedPath, setFixedPath] = useState<string | null>(
+    () => initialSession.fixedPath ?? null
+  );
+  const [movingPath, setMovingPath] = useState<string | null>(
+    () => initialSession.movingPath ?? null
+  );
   const [fixedInfo, setFixedInfo] = useState<SpatialImageInfo | null>(null);
   const [movingInfo, setMovingInfo] = useState<SpatialImageInfo | null>(null);
-  const [regModel, setRegModel] = useState<RegModel>("rigid");
-  const [autoAlign, setAutoAlign] = useState(false);
-  const [checkerSize, setCheckerSize] = useState(64);
-  const [blendOpacity, setBlendOpacity] = useState(0.5);
-  const [regView, setRegView] = useState<RegCompareView>("side");
+  const [regModel, setRegModel] = useState<RegModel>(() => initialSession.regModel ?? "rigid");
+  const [autoAlign, setAutoAlign] = useState<boolean>(() => initialSession.autoAlign ?? false);
+  const [checkerSize, setCheckerSize] = useState<number>(() => initialSession.checkerSize ?? 64);
+  const [blendOpacity, setBlendOpacity] = useState<number>(
+    () => initialSession.blendOpacity ?? 0.5
+  );
+  const [regView, setRegView] = useState<RegCompareView>(() => initialSession.regView ?? "side");
   const [pickingPhase, setPickingPhase] = useState<"fixed" | "moving">("fixed");
   const [pendingTarget, setPendingTarget] = useState<{ x: number; y: number } | null>(null);
-  const [landmarks, setLandmarks] = useState<LandmarkPair[]>([]);
-  const [regResp, setRegResp] = useState<RegistrationFullResponse | null>(null);
+  const [landmarks, setLandmarks] = useState<LandmarkPair[]>(
+    () => initialSession.landmarks ?? []
+  );
+  const [regResp, setRegResp] = useState<RegistrationFullResponse | null>(
+    () => initialSession.regResp ?? null
+  );
   const fixedImgRef = useRef<HTMLImageElement>(null);
   const movingImgRef = useRef<HTMLImageElement>(null);
 
@@ -97,6 +165,91 @@ export default function SpatialAnalysis() {
       maxDim: 1024,
     });
   };
+
+  // Restore previews for any saved file paths on mount
+  useEffect(() => {
+    let cancelled = false;
+    const restorePreview = (path: string | null, setter: (info: SpatialImageInfo) => void) => {
+      if (!path) return;
+      loadPreviewViaRust(path)
+        .then((info) => {
+          if (!cancelled) setter(info);
+        })
+        .catch(() => {});
+    };
+    restorePreview(initialSession.ch1Path ?? null, setCh1Info);
+    restorePreview(initialSession.ch2Path ?? null, setCh2Info);
+    restorePreview(initialSession.singleColocPath ?? null, setSingleInfo);
+    restorePreview(initialSession.dirPath ?? null, setDirInfo);
+    restorePreview(initialSession.fixedPath ?? null, setFixedInfo);
+    restorePreview(initialSession.movingPath ?? null, setMovingInfo);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Continuously checkpoint SpatialAnalysis tab state
+  useEffect(() => {
+    setSessionValue<SpatialAnalysisSessionState>("tab:spatial_analysis", {
+      activeTab,
+      colocMode,
+      ch1Path,
+      ch2Path,
+      singleColocPath,
+      ch1Channel,
+      ch2Channel,
+      useAutoCostes,
+      manualT1,
+      manualT2,
+      colocResp,
+      colocView,
+      dirPath,
+      numBins,
+      overlayAlpha,
+      drawVectors,
+      showOverlayImg,
+      dirRoi,
+      dirResp,
+      fixedPath,
+      movingPath,
+      regModel,
+      autoAlign,
+      checkerSize,
+      blendOpacity,
+      regView,
+      landmarks,
+      regResp,
+    });
+  }, [
+    activeTab,
+    colocMode,
+    ch1Path,
+    ch2Path,
+    singleColocPath,
+    ch1Channel,
+    ch2Channel,
+    useAutoCostes,
+    manualT1,
+    manualT2,
+    colocResp,
+    colocView,
+    dirPath,
+    numBins,
+    overlayAlpha,
+    drawVectors,
+    showOverlayImg,
+    dirRoi,
+    dirResp,
+    fixedPath,
+    movingPath,
+    regModel,
+    autoAlign,
+    checkerSize,
+    blendOpacity,
+    regView,
+    landmarks,
+    regResp,
+  ]);
 
   const pickFile = async (): Promise<string | null> => {
     const sel = await open({
@@ -300,6 +453,39 @@ export default function SpatialAnalysis() {
     }
   };
 
+  const handleExportHtmlReport = async () => {
+    if (!colocResp && !dirResp && !regResp) return;
+    const outPath = await save({
+      filters: [{ name: "Interactive HTML Report", extensions: ["html", "htm"] }],
+      defaultPath: defaultExportPath(appSettings.reports_dir, `spatial_${activeTab}_report.html`),
+    });
+    if (!outPath) return;
+    try {
+      const html = buildSpatialHtmlReport({
+        activeTab,
+        ch1Name: colocMode === "dual" ? basename(ch1Path) : `${basename(singleColocPath)} (${ch1Channel.toUpperCase()})`,
+        ch2Name: colocMode === "dual" ? basename(ch2Path) : `${basename(singleColocPath)} (${ch2Channel.toUpperCase()})`,
+        ch1Info: colocMode === "dual" ? ch1Info : singleInfo,
+        ch2Info: colocMode === "dual" ? ch2Info : singleInfo,
+        colocResp,
+        dirName: basename(dirPath),
+        dirInfo,
+        dirResp,
+        fixedName: basename(fixedPath),
+        movingName: basename(movingPath),
+        fixedInfo,
+        movingInfo,
+        regModel,
+        landmarks,
+        regResp,
+      });
+      await invoke("write_text_file", { path: outPath, content: html });
+      notif.success("Interactive Spatial HTML report saved.");
+    } catch (e) {
+      notif.error(`HTML export failed: ${String(e)}`);
+    }
+  };
+
   return (
     <div className="flex h-full gap-3 p-3 overflow-hidden">
       {/* Navigation Rail */}
@@ -339,6 +525,17 @@ export default function SpatialAnalysis() {
         >
           <GitFork size={18} />
         </button>
+
+        <div className="mt-auto">
+          <button
+            onClick={handleExportHtmlReport}
+            disabled={!colocResp && !dirResp && !regResp}
+            title="Export Interactive HTML Report"
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-[var(--text-4)] hover:text-[#32D5E8] hover:bg-white/[0.05] disabled:opacity-30 transition-all cursor-pointer"
+          >
+            <FileCode2 size={18} />
+          </button>
+        </div>
       </div>
 
       {/* Main Split Body */}
@@ -356,13 +553,22 @@ export default function SpatialAnalysis() {
               </p>
             </div>
             {(colocResp || dirResp || regResp) && (
-              <button
-                onClick={handleExportReport}
-                className="btn-glass px-2 py-1 text-[10px] flex items-center gap-1 cursor-pointer"
-                title="Export Quantitative Report JSON"
-              >
-                <Download size={11} /> JSON
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={handleExportHtmlReport}
+                  className="btn-accent px-2 py-1 text-[10px] flex items-center gap-1 cursor-pointer"
+                  title="Export Interactive HTML Report"
+                >
+                  <FileCode2 size={11} /> HTML
+                </button>
+                <button
+                  onClick={handleExportReport}
+                  className="btn-glass px-2 py-1 text-[10px] flex items-center gap-1 cursor-pointer"
+                  title="Export Quantitative Report JSON"
+                >
+                  <Download size={11} /> JSON
+                </button>
+              </div>
             )}
           </div>
 

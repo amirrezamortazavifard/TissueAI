@@ -1,10 +1,5 @@
-<div align="center">
+1
 
-<img src="./public/logo.svg" alt="TissueAI Logo" width="100" height="100" />
-
-# TissueAI
-
-**Offline-First Pathologist Workstation, Whole Slide Imaging (WSI), Quantitative Morphometry & Multimodal AI Platform**
 
 [![Release](https://img.shields.io/badge/release-v2.0.0-32D5E8.svg?style=flat-square)](https://github.com/amirrezamortazavifard/TissueAI/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-v2-FFC107.svg?style=flat-square&logo=tauri)](https://tauri.app/)

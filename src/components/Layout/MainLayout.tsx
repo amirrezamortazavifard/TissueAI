@@ -14,9 +14,12 @@ export default function MainLayout() {
   const cachedOutletsRef = useRef<Map<string, ReactElement>>(new Map());
   const routeKey = location.pathname.startsWith("/agent-workspace")
     ? "/agent-workspace"
-    : location.pathname;
+    : location.pathname.startsWith("/cases/")
+      ? "/cases/:caseId"
+      : location.pathname;
 
-  if (outlet && !cachedOutletsRef.current.has(routeKey)) {
+  const isDynamicRoute = routeKey === "/agent-workspace" || routeKey === "/cases/:caseId";
+  if (outlet && (isDynamicRoute || !cachedOutletsRef.current.has(routeKey))) {
     cachedOutletsRef.current.set(routeKey, outlet);
   }
 

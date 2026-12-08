@@ -7,6 +7,8 @@ import {
   Layers,
   ImageDown,
   FileCode2,
+  X,
+  PanelRightClose,
 } from "lucide-react";
 import {
   BoundingBox,
@@ -30,11 +32,22 @@ interface DetectionResultsPanelProps {
   onChangeExportFormat: (fmt: DetectionExportFormat) => void;
   onSelectDetection: (det: DetectionInfo) => void;
   onZoomToDetection: (det: DetectionInfo) => void;
+  onRemoveDetection?: (det: DetectionInfo) => void;
   onToggleClassVisibility: (classId: number) => void;
+  onShowAllClasses?: () => void;
+  onCollapse?: () => void;
   onExportFormats: () => void;
   onExportHtmlReport: () => void;
   onExportAnnotatedPng: () => void;
   onSendToRois: () => void;
+}
+
+const ROW_HEIGHT = 56;
+const OVERSCAN_ROWS = 6;
+const THUMB_CACHE_LIMIT = 300;
+
+function getBoxStableKey(box: BoundingBox): string {
+  return `${Math.round(box.x * 10)}_${Math.round(box.y * 10)}_${Math.round(box.width * 10)}_${box.class_id}`;
 }
 
 function cropThumbnailFromImage(
@@ -81,40 +94,40 @@ function cropThumbnailFromImage(
 
 interface LazyRoiThumbProps {
   imgElement: HTMLImageElement | null;
+  thumbCache: Map<string, string>;
+  cacheKey: string;
   box: BoundingBox;
   naturalW: number;
   naturalH: number;
 }
 
-function LazyRoiThumb({ imgElement, box, naturalW, naturalH }: LazyRoiThumbProps) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  const [isVisible, setIsVisible] = useState(false);
-
-  useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setIsVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "120px" }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
+function LazyRoiThumb({
+  imgElement,
+  thumbCache,
+  cacheKey,
+  box,
+  naturalW,
+  naturalH,
+}: LazyRoiThumbProps) {
   const thumbUrl = useMemo(() => {
-    if (!isVisible || !imgElement) return "";
-    return cropThumbnailFromImage(imgElement, box, naturalW, naturalH);
-  }, [isVisible, imgElement, box, naturalW, naturalH]);
+    if (!imgElement) return "";
+    const existing = thumbCache.get(cacheKey);
+    if (existing) return existing;
+    const generated = cropThumbnailFromImage(imgElement, box, naturalW, naturalH);
+    if (generated) {
+      if (thumbCache.size >= THUMB_CACHE_LIMIT) {
+        const oldestKey = thumbCache.keys().next().value;
+        if (oldestKey !== undefined) thumbCache.delete(oldestKey);
+      }
+      thumbCache.set(cacheKey, generated);
+    }
+    return generated;
+  }, [imgElement, thumbCache, cacheKey, box, naturalW, naturalH]);
 
   return (
     <div
-      ref={hostRef}
-      className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-white/[0.08] bg-[#101827] flex items-center justify-center"
+      className="w-10 h-10 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
+      style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}
     >
       {thumbUrl ? (
         <img src={thumbUrl} alt="" className="w-full h-full object-cover" />
@@ -137,7 +150,10 @@ export default function DetectionResultsPanel({
   onChangeExportFormat,
   onSelectDetection,
   onZoomToDetection,
+  onRemoveDetection,
   onToggleClassVisibility,
+  onShowAllClasses,
+  onCollapse,
   onExportFormats,
   onExportHtmlReport,
   onExportAnnotatedPng,
@@ -146,6 +162,33 @@ export default function DetectionResultsPanel({
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<DetectionSortKey>("confidence");
   const [loadedImgEl, setLoadedImgEl] = useState<HTMLImageElement | null>(null);
+  const thumbCacheRef = useRef<Map<string, string>>(new Map());
+  const listViewportRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [listHeight, setListHeight] = useState(400);
+
+  // Ensure invalid format (like legacy session "html") falls back cleanly
+  useEffect(() => {
+    if (exportFormat === "html") {
+      onChangeExportFormat("csv");
+    }
+  }, [exportFormat, onChangeExportFormat]);
+
+  // Track list container height for windowed virtualization
+  useEffect(() => {
+    const el = listViewportRef.current;
+    if (!el) return;
+    const updateHeight = () => setListHeight(el.clientHeight || 400);
+    updateHeight();
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Clear cached JPEG thumbnails whenever slide changes
+  useEffect(() => {
+    thumbCacheRef.current.clear();
+  }, [imageInfo?.file_path, imageInfo?.preview_data_url]);
 
   // Decode preview URL once in a single shared HTMLImageElement for fast lazy thumbnails
   useEffect(() => {
@@ -203,23 +246,70 @@ export default function DetectionResultsPanel({
     return filtered;
   }, [visibleDetections, searchQuery, sortBy]);
 
+  // Auto-scroll virtual list to keep keyboard-selected detection visible
+  useEffect(() => {
+    if (selectedDetection === null || !listViewportRef.current) return;
+    const idx = displayedDetections.findIndex((d) => d.index === selectedDetection);
+    if (idx < 0) return;
+    const el = listViewportRef.current;
+    const top = idx * ROW_HEIGHT;
+    const bottom = top + ROW_HEIGHT;
+    if (top < el.scrollTop) {
+      el.scrollTop = top;
+    } else if (bottom > el.scrollTop + el.clientHeight) {
+      el.scrollTop = bottom - el.clientHeight;
+    }
+  }, [selectedDetection, displayedDetections]);
+
+  const startIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN_ROWS);
+  const visibleCount = Math.ceil(listHeight / ROW_HEIGHT) + OVERSCAN_ROWS * 2;
+  const endIndex = Math.min(displayedDetections.length, startIndex + visibleCount);
+  const windowedDetections = displayedDetections.slice(startIndex, endIndex);
+  const totalListHeight = displayedDetections.length * ROW_HEIGHT;
+
   return (
     <div className="w-[300px] shrink-0 glass-panel p-3 flex flex-col overflow-hidden animate-scale-in">
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between mb-2 gap-1.5">
         <h2
           style={{ color: "var(--text-1)" }}
-          className="text-[12px] font-bold tracking-wider uppercase"
+          className="text-[12px] font-bold tracking-wider uppercase truncate"
         >
           Detection Results
         </h2>
-        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full text-[#32D5E8] bg-[#32D5E8]/10 tabular-nums">
-          {displayedDetections.length}/{detections.length}
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full text-[#32D5E8] bg-[#32D5E8]/10 tabular-nums">
+            {displayedDetections.length}/{detections.length}
+          </span>
+          {onCollapse && (
+            <button
+              onClick={onCollapse}
+              className="p-1 rounded-lg transition-colors"
+              style={{ color: "var(--text-3)", background: "var(--bg-2)" }}
+              title="Collapse Results Panel"
+            >
+              <PanelRightClose size={13} />
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Per-class summary pills */}
+      {/* Per-class filter & summary pills */}
       {classBreakdown.length > 0 && (
-        <div className="flex flex-wrap gap-1 mb-2.5 max-h-[64px] overflow-y-auto pr-0.5">
+        <div className="flex flex-wrap items-center gap-1 mb-2.5 max-h-[68px] overflow-y-auto pr-0.5">
+          {hiddenClasses.size > 0 && onShowAllClasses && (
+            <button
+              onClick={onShowAllClasses}
+              className="px-1.5 py-0.5 rounded-md text-[9px] font-bold transition-all"
+              style={{
+                background: "rgba(50, 213, 232, 0.14)",
+                color: "#32D5E8",
+                border: "1px solid rgba(50, 213, 232, 0.35)",
+              }}
+              title="Show all classes"
+            >
+              All
+            </button>
+          )}
           {classBreakdown.map(([cid, info]) => {
             const color = getClassColor(cid);
             const isHidden = hiddenClasses.has(cid);
@@ -274,89 +364,127 @@ export default function DetectionResultsPanel({
         </select>
       </div>
 
-      {/* Scrollable results list */}
-      <div className="flex-1 overflow-y-auto space-y-1 pr-1 min-h-0">
-        {displayedDetections.map((det) => {
-          const isSelected = selectedDetection === det.index;
-          const color = getClassColor(det.original_box.class_id);
-          const box = det.original_box;
-          const physAreaUm2 =
-            imageInfo?.is_calibrated && imageInfo.mpp_x > 0 && imageInfo.mpp_y > 0
-              ? box.width * imageInfo.mpp_x * (box.height * imageInfo.mpp_y)
-              : null;
-
-          return (
+      {/* Windowed virtualized results list */}
+      <div
+        ref={listViewportRef}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        className="flex-1 overflow-y-auto pr-1 min-h-0 relative"
+      >
+        {displayedDetections.length > 0 ? (
+          <div style={{ height: `${totalListHeight}px`, position: "relative" }}>
             <div
-              key={det.index}
-              onClick={() => onSelectDetection(det)}
-              className="group flex items-center gap-2 p-1.5 rounded-lg cursor-pointer transition-all duration-150"
               style={{
-                background: isSelected ? `${color}18` : "transparent",
-                border: `1px solid ${isSelected ? `${color}66` : "transparent"}`,
+                transform: `translateY(${startIndex * ROW_HEIGHT}px)`,
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
               }}
             >
-              {imageInfo ? (
-                <LazyRoiThumb
-                  imgElement={loadedImgEl}
-                  box={box}
-                  naturalW={imageInfo.width}
-                  naturalH={imageInfo.height}
-                />
-              ) : (
-                <div className="w-10 h-10 rounded-lg border border-white/[0.08] bg-[#101827] flex items-center justify-center shrink-0">
-                  <ImageIcon size={12} style={{ color: "var(--text-5)" }} />
-                </div>
-              )}
+              {windowedDetections.map((det) => {
+                const isSelected = selectedDetection === det.index;
+                const color = getClassColor(det.original_box.class_id);
+                const box = det.original_box;
+                const stableKey = getBoxStableKey(box);
+                const physAreaUm2 =
+                  imageInfo?.is_calibrated && imageInfo.mpp_x > 0 && imageInfo.mpp_y > 0
+                    ? box.width * imageInfo.mpp_x * (box.height * imageInfo.mpp_y)
+                    : null;
 
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="text-[9px] font-bold px-1 py-0.2 rounded"
-                    style={{ background: `${color}22`, color }}
+                return (
+                  <div
+                    key={stableKey}
+                    onClick={() => onSelectDetection(det)}
+                    style={{
+                      height: `${ROW_HEIGHT - 4}px`,
+                      marginBottom: "4px",
+                      background: isSelected ? `${color}18` : "transparent",
+                      border: `1px solid ${isSelected ? `${color}66` : "transparent"}`,
+                    }}
+                    className="group flex items-center gap-2 px-1.5 rounded-lg cursor-pointer transition-colors duration-150"
                   >
-                    #{det.index}
-                  </span>
-                  <span
-                    className="text-[10px] font-semibold truncate"
-                    style={{ color: "var(--text-1)" }}
-                  >
-                    {det.label}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 mt-0.5 tabular-nums">
-                  <span className="text-[9px] font-bold" style={{ color }}>
-                    {(det.confidence * 100).toFixed(1)}%
-                  </span>
-                  <span className="text-[9px]" style={{ color: "var(--text-4)" }}>
-                    {Math.round(box.width)}×{Math.round(box.height)} px
-                  </span>
-                  {physAreaUm2 !== null && (
-                    <span className="text-[8.5px]" style={{ color: "var(--text-5)" }}>
-                      {physAreaUm2.toFixed(0)} µm²
-                    </span>
-                  )}
-                </div>
-              </div>
+                    {imageInfo ? (
+                      <LazyRoiThumb
+                        imgElement={loadedImgEl}
+                        thumbCache={thumbCacheRef.current}
+                        cacheKey={stableKey}
+                        box={box}
+                        naturalW={imageInfo.width}
+                        naturalH={imageInfo.height}
+                      />
+                    ) : (
+                      <div
+                        className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}
+                      >
+                        <ImageIcon size={12} style={{ color: "var(--text-5)" }} />
+                      </div>
+                    )}
 
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onZoomToDetection(det);
-                }}
-                className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-white/10 transition-opacity"
-                style={{
-                  opacity: isSelected ? 1 : undefined,
-                  color: "var(--text-2)",
-                }}
-                title="Zoom to Object"
-              >
-                <ZoomIn size={12} />
-              </button>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="text-[9px] font-bold px-1 py-0.2 rounded"
+                          style={{ background: `${color}22`, color }}
+                        >
+                          #{det.index}
+                        </span>
+                        <span
+                          className="text-[10px] font-semibold truncate"
+                          style={{ color: "var(--text-1)" }}
+                        >
+                          {det.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 tabular-nums">
+                        <span className="text-[9px] font-bold" style={{ color }}>
+                          {(det.confidence * 100).toFixed(1)}%
+                        </span>
+                        <span className="text-[9px]" style={{ color: "var(--text-4)" }}>
+                          {Math.round(box.width)}×{Math.round(box.height)} px
+                        </span>
+                        {physAreaUm2 !== null && (
+                          <span className="text-[8.5px]" style={{ color: "var(--text-5)" }}>
+                            {physAreaUm2.toFixed(0)} µm²
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onZoomToDetection(det);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded-md transition-opacity"
+                        style={{
+                          opacity: isSelected ? 1 : undefined,
+                          color: "var(--text-2)",
+                        }}
+                        title="Zoom to Object"
+                      >
+                        <ZoomIn size={12} />
+                      </button>
+                      {onRemoveDetection && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveDetection(det);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md transition-opacity text-rose-400/75 hover:text-rose-400"
+                          title="Dismiss Detection (Delete)"
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          );
-        })}
-
-        {displayedDetections.length === 0 && (
+          </div>
+        ) : (
           <div className="text-center py-8 text-[10px]" style={{ color: "var(--text-4)" }}>
             No detections match the current filters.
           </div>
@@ -367,7 +495,7 @@ export default function DetectionResultsPanel({
       <div className="mt-2.5 pt-2.5 space-y-1.5" style={{ borderTop: "1px solid var(--border-2)" }}>
         <div className="flex gap-1.5">
           <select
-            value={exportFormat}
+            value={exportFormat === "html" ? "csv" : exportFormat}
             onChange={(e) => onChangeExportFormat(e.target.value as DetectionExportFormat)}
             className="glass-input text-[10px] py-1.5 px-2 w-[88px]"
           >
@@ -376,14 +504,13 @@ export default function DetectionResultsPanel({
             <option value="coco">COCO</option>
             <option value="yolo">YOLO</option>
             <option value="geojson">GeoJSON</option>
-            <option value="html">HTML Report</option>
           </select>
           <button
             onClick={onExportFormats}
             disabled={visibleDetections.length === 0 || isExporting}
             className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[10px] font-semibold py-1.5"
           >
-            <Download size={12} /> Export {exportFormat.toUpperCase()}
+            <Download size={12} /> Export {(exportFormat === "html" ? "CSV" : exportFormat.toUpperCase())}
           </button>
         </div>
 

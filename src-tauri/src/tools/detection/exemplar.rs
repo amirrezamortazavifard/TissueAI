@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use image::{imageops::FilterType, DynamicImage, RgbImage};
 use serde::{Deserialize, Serialize};
 
@@ -450,6 +452,27 @@ pub fn detect_by_exemplars(
     negative_boxes: &[ExemplarBoxInput],
     config: &ExemplarSearchConfig,
 ) -> Result<(Vec<BoundingBox>, u32, u32), String> {
+    detect_by_exemplars_with_progress(
+        img,
+        positive_boxes,
+        negative_boxes,
+        config,
+        None,
+        |_, _, _| {},
+    )
+}
+
+pub fn detect_by_exemplars_with_progress<F>(
+    img: &DynamicImage,
+    positive_boxes: &[ExemplarBoxInput],
+    negative_boxes: &[ExemplarBoxInput],
+    config: &ExemplarSearchConfig,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<(Vec<BoundingBox>, u32, u32), String>
+where
+    F: FnMut(usize, usize, &str),
+{
     if positive_boxes.is_empty() {
         return Err("Draw at least one example bounding box around a target cell/object".to_string());
     }
@@ -460,13 +483,17 @@ pub fn detect_by_exemplars(
         return Err("Image is too small for exemplar detection".to_string());
     }
 
-    // Adaptive working scale: keep exemplar ~24-34px and max image dimension <= 1024px for fast matching
+    // Adaptive working scale: keep tiny exemplars >= 10px while capping large images <= 1800px
     let first_b = &positive_boxes[0];
     let ex_min_side = ((first_b.x2 - first_b.x1).abs().min((first_b.y2 - first_b.y1).abs())).max(8.0);
     let max_dim = orig_w.max(orig_h) as f32;
-    let mut work_scale = (1024.0 / max_dim).min(1.0);
+    let target_max_dim = if ex_min_side < 24.0 { 1600.0 } else { 1280.0 };
+    let mut work_scale = (target_max_dim / max_dim).min(1.0);
     if ex_min_side * work_scale > 34.0 {
         work_scale = (30.0 / ex_min_side).min(work_scale);
+    } else if ex_min_side * work_scale < 10.0 {
+        let min_for_detail = (10.0 / ex_min_side).min(1800.0 / max_dim).min(1.0);
+        work_scale = work_scale.max(min_for_detail);
     }
     work_scale = work_scale.clamp(0.15, 1.0);
 
@@ -510,16 +537,26 @@ pub fn detect_by_exemplars(
         ));
     }
 
-    // Stride adapts to template size so search stays sub-150ms
+    // Stride adapts to template size so search stays responsive
     let ref_tpl = &pos_variants[0];
     let stride = ((ref_tpl.w.min(ref_tpl.h)) / 10).clamp(1, 3);
+    let total_variants = pos_variants.len().max(1);
 
     let mut raw_boxes: Vec<BoundingBox> = Vec::new();
-    for tpl in &pos_variants {
+    for (v_idx, tpl) in pos_variants.iter().enumerate() {
+        if cancel_flag.map_or(false, |c| c.load(Ordering::Relaxed)) {
+            return Err("Detection cancelled by user".to_string());
+        }
+
         let max_y = planes.h.saturating_sub(tpl.h);
         let max_x = planes.w.saturating_sub(tpl.w);
         let mut y = 0usize;
+        let mut row_tick = 0usize;
         while y <= max_y {
+            row_tick += 1;
+            if row_tick % 16 == 0 && cancel_flag.map_or(false, |c| c.load(Ordering::Relaxed)) {
+                return Err("Detection cancelled by user".to_string());
+            }
             let mut x = 0usize;
             while x <= max_x {
                 let mut s = score_window(&planes, x, y, tpl);
@@ -553,6 +590,12 @@ pub fn detect_by_exemplars(
             }
             y += stride;
         }
+
+        on_progress(
+            v_idx + 1,
+            total_variants,
+            &format!("Scanned template {}/{}", v_idx + 1, total_variants),
+        );
     }
 
     // Guarantee user's drawn exemplar boxes are represented with high confidence

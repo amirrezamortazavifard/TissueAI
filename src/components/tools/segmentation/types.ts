@@ -8,6 +8,7 @@ export type SegExportFormat =
   | "csv"
   | "json"
   | "geojson"
+  | "html"
   | "overlay_png"
   | "binary_mask_png"
   | "labeled_mask_png";
@@ -77,12 +78,37 @@ export interface SegImageInfo {
   file_path: string;
   width: number;
   height: number;
+  original_width?: number;
+  original_height?: number;
   preview_data_url: string;
   format: string;
   histogram: number[];
   mpp_x: number;
   mpp_y: number;
   is_calibrated: boolean;
+}
+
+export interface MaskRleSnapshot {
+  width: number;
+  height: number;
+  runs: number[];
+}
+
+export interface PlannedTile {
+  tile_x?: number;
+  tile_y?: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface StarDistPolygonItem {
+  id: number;
+  center_x: number;
+  center_y: number;
+  prob: number;
+  vertices: Point2D[];
 }
 
 export interface SegSampleInfo {

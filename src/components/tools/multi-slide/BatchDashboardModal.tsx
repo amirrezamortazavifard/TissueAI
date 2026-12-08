@@ -5,6 +5,7 @@ import { BatchImageResult, getBatchClassColor, summarizeClasses } from "./types"
 interface BatchDashboardModalProps {
   results: BatchImageResult[];
   onClose: () => void;
+  onSelectSlidePath?: (filePath: string) => void;
   onSelectSlideIndex: (index: number) => void;
   onExportCsv: (mode: "detailed" | "summary") => void;
   onExportJson: () => void;
@@ -14,6 +15,7 @@ interface BatchDashboardModalProps {
 export default function BatchDashboardModal({
   results,
   onClose,
+  onSelectSlidePath,
   onSelectSlideIndex,
   onExportCsv,
   onExportJson,
@@ -82,7 +84,7 @@ export default function BatchDashboardModal({
 
         <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
           {/* Top Cohort KPIs */}
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div className="p-3 rounded-lg" style={{ background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)" }}>
               <div className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: "var(--color-text-secondary)" }}>Total Objects</div>
               <div className="text-xl font-bold font-mono text-[#32D5E8] mt-1">{stats.totalDet.toLocaleString()}</div>
@@ -141,11 +143,12 @@ export default function BatchDashboardModal({
                   <button
                     key={r.file_path}
                     onClick={() => {
-                      onSelectSlideIndex(idx);
+                      if (onSelectSlidePath) onSelectSlidePath(r.file_path);
+                      else onSelectSlideIndex(idx);
                       onClose();
                     }}
                     title={`${r.file_name}: ${r.detection_count} objects`}
-                    className="flex-1 min-w-[18px] max-w-[44px] h-full flex flex-col justify-end items-center group cursor-pointer bg-transparent border-0 p-0"
+                    className="flex-1 min-w-[24px] max-w-[44px] h-full flex flex-col justify-end items-center group cursor-pointer bg-transparent border-0 p-0"
                   >
                     <div
                       className="w-full rounded-t overflow-hidden flex flex-col-reverse transition-opacity group-hover:opacity-85"
@@ -171,7 +174,7 @@ export default function BatchDashboardModal({
           </div>
 
           {/* Cohort Class Breakdown + Top Hotspots */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="p-3.5 rounded-lg space-y-2" style={{ background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)" }}>
               <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-primary)" }}>
                 Cohort Class Proportions
@@ -210,7 +213,8 @@ export default function BatchDashboardModal({
                   <button
                     key={r.file_path}
                     onClick={() => {
-                      onSelectSlideIndex(idx);
+                      if (onSelectSlidePath) onSelectSlidePath(r.file_path);
+                      else onSelectSlideIndex(idx);
                       onClose();
                     }}
                     className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-[11px] cursor-pointer text-left"
@@ -226,7 +230,7 @@ export default function BatchDashboardModal({
         </div>
 
         {/* Footer Export Actions */}
-        <div className="flex items-center justify-end gap-2 pt-3" style={{ borderTop: "1px solid var(--color-border-subtle)" }}>
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-3" style={{ borderTop: "1px solid var(--color-border-subtle)" }}>
           <button
             onClick={() => onExportCsv("summary")}
             className="btn-glass px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 text-[#20C997]"

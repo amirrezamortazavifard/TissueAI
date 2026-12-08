@@ -1,9 +1,11 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft,
+  FileCode2,
   FolderTree,
   Plus,
   Image as ImageIcon,
@@ -35,6 +37,9 @@ import {
   MolecularAndLabPanel,
   QcAndConsultPanel,
 } from "../../components/pathology/CaseSpecialistPanels";
+import { defaultExportPath } from "../../lib/exportPath";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { buildCaseHtmlReport } from "./caseHtmlReport";
 import type {
   AncillaryStatus,
   CaseImageAssetRef,
@@ -58,52 +63,120 @@ type WorkspaceTab =
   | "report"
   | "audit";
 
+interface CaseWorkspaceSessionState {
+  activeTab: WorkspaceTab;
+  specLabel: string;
+  specType: string;
+  specSite: string;
+  showAddSpec: boolean;
+  blockLabel: string;
+  slideLabel: string;
+  stainName: string;
+  stainCategory: StainCategory;
+  obsCategory: string;
+  obsText: string;
+  ancName: string;
+  ancCategory: string;
+  reportDirty: boolean;
+  repClinical: string;
+  repGross: string;
+  repMicro: string;
+  repFinal: string;
+  repComment: string;
+  repPending: string;
+  repTemplateId: string;
+  repTemplateVer: string;
+  synopticFields: Record<string, string>;
+}
+
 export default function CaseWorkspacePage() {
   const { caseId } = useParams<{ caseId: string }>();
   const navigate = useNavigate();
   const notif = useNotification();
+  const appSettings = useAppSettings((s) => s.settings);
   const setCaseContext = useCaseContextStore((s) => s.setCaseContext);
+  const sessionKey = `page:case_workspace:${caseId || "default"}`;
+  const initialSession = useRef(
+    getSessionValue<Partial<CaseWorkspaceSessionState>>(sessionKey, {})
+  ).current;
+  const preserveUnsavedDraftRef = useRef(Boolean(initialSession.reportDirty));
+  const savedReportSigRef = useRef<string | null>(null);
 
   const [caseData, setCaseData] = useState<PathologyCase | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("specimens");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(
+    () => initialSession.activeTab ?? "specimens"
+  );
 
   // Add Specimen form
-  const [specLabel, setSpecLabel] = useState("");
-  const [specType, setSpecType] = useState("Biopsy");
-  const [specSite, setSpecSite] = useState("");
-  const [showAddSpec, setShowAddSpec] = useState(false);
+  const [specLabel, setSpecLabel] = useState<string>(() => initialSession.specLabel ?? "");
+  const [specType, setSpecType] = useState<string>(() => initialSession.specType ?? "Biopsy");
+  const [specSite, setSpecSite] = useState<string>(() => initialSession.specSite ?? "");
+  const [showAddSpec, setShowAddSpec] = useState<boolean>(
+    () => initialSession.showAddSpec ?? false
+  );
 
   // Add Block/Slide inline state
-  const [blockLabel, setBlockLabel] = useState("");
-  const [slideLabel, setSlideLabel] = useState("");
-  const [stainName, setStainName] = useState("H&E");
-  const [stainCategory, setStainCategory] = useState<StainCategory>("he");
+  const [blockLabel, setBlockLabel] = useState<string>(() => initialSession.blockLabel ?? "");
+  const [slideLabel, setSlideLabel] = useState<string>(() => initialSession.slideLabel ?? "");
+  const [stainName, setStainName] = useState<string>(() => initialSession.stainName ?? "H&E");
+  const [stainCategory, setStainCategory] = useState<StainCategory>(
+    () => initialSession.stainCategory ?? "he"
+  );
 
   // Observations & Ancillary
-  const [obsCategory, setObsCategory] = useState("Microscopic");
-  const [obsText, setObsText] = useState("");
-  const [ancName, setAncName] = useState("");
-  const [ancCategory, setAncCategory] = useState("IHC");
+  const [obsCategory, setObsCategory] = useState<string>(
+    () => initialSession.obsCategory ?? "Microscopic"
+  );
+  const [obsText, setObsText] = useState<string>(() => initialSession.obsText ?? "");
+  const [ancName, setAncName] = useState<string>(() => initialSession.ancName ?? "");
+  const [ancCategory, setAncCategory] = useState<string>(
+    () => initialSession.ancCategory ?? "IHC"
+  );
 
   // Report Draft state
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
-  const [repClinical, setRepClinical] = useState("");
-  const [repGross, setRepGross] = useState("");
-  const [repMicro, setRepMicro] = useState("");
-  const [repFinal, setRepFinal] = useState("");
-  const [repComment, setRepComment] = useState("");
-  const [repPending, setRepPending] = useState("");
-  const [repTemplateId, setRepTemplateId] = useState("generic-surgical-biopsy");
-  const [repTemplateVer, setRepTemplateVer] = useState("1.0.0");
+  const [repClinical, setRepClinical] = useState<string>(
+    () => initialSession.repClinical ?? ""
+  );
+  const [repGross, setRepGross] = useState<string>(() => initialSession.repGross ?? "");
+  const [repMicro, setRepMicro] = useState<string>(() => initialSession.repMicro ?? "");
+  const [repFinal, setRepFinal] = useState<string>(() => initialSession.repFinal ?? "");
+  const [repComment, setRepComment] = useState<string>(() => initialSession.repComment ?? "");
+  const [repPending, setRepPending] = useState<string>(() => initialSession.repPending ?? "");
+  const [repTemplateId, setRepTemplateId] = useState<string>(
+    () => initialSession.repTemplateId ?? "generic-surgical-biopsy"
+  );
+  const [repTemplateVer, setRepTemplateVer] = useState<string>(
+    () => initialSession.repTemplateVer ?? "1.0.0"
+  );
   const [synopticTemplates, setSynopticTemplates] = useState<SynopticTemplate[]>([]);
-  const [synopticFields, setSynopticFields] = useState<Record<string, string>>({});
+  const [synopticFields, setSynopticFields] = useState<Record<string, string>>(
+    () => initialSession.synopticFields ?? {}
+  );
   const [signOutModalOpen, setSignOutModalOpen] = useState(false);
   const [signOutActor, setSignOutActor] = useState("");
   const [signOutConfirmed, setSignOutConfirmed] = useState(false);
 
-  const syncDraftFields = (draft: ReportDraft | undefined, c: PathologyCase) => {
+  const syncDraftFields = (draft: ReportDraft | undefined, c: PathologyCase, force = false) => {
+    const baselineSig = JSON.stringify({
+      repTemplateId: draft?.template_id ?? "generic-surgical-biopsy",
+      repTemplateVer: draft?.template_version ?? "1.0.0",
+      repClinical: draft?.clinical_info ?? (c.clinical_history || ""),
+      repGross: draft?.gross_description ?? "",
+      repMicro: draft?.microscopic_description ?? "",
+      repFinal: draft?.final_diagnosis ?? "",
+      repComment: draft?.comment ?? "",
+      repPending: draft?.pending_studies ?? "",
+      synopticFields: draft?.synoptic_fields ?? {},
+    });
+    savedReportSigRef.current = baselineSig;
+    if (!force && preserveUnsavedDraftRef.current) {
+      if (draft) setActiveDraftId(draft.id);
+      preserveUnsavedDraftRef.current = false;
+      return;
+    }
     if (draft) {
       setActiveDraftId(draft.id);
       setRepTemplateId(draft.template_id);
@@ -126,6 +199,73 @@ export default function CaseWorkspacePage() {
       setSynopticFields({});
     }
   };
+
+  // Continuously checkpoint CaseWorkspace form drafts & active tab
+  useEffect(() => {
+    const curSig = JSON.stringify({
+      repTemplateId,
+      repTemplateVer,
+      repClinical,
+      repGross,
+      repMicro,
+      repFinal,
+      repComment,
+      repPending,
+      synopticFields,
+    });
+    const reportDirty =
+      savedReportSigRef.current !== null && curSig !== savedReportSigRef.current;
+
+    setSessionValue<CaseWorkspaceSessionState>(sessionKey, {
+      activeTab,
+      specLabel,
+      specType,
+      specSite,
+      showAddSpec,
+      blockLabel,
+      slideLabel,
+      stainName,
+      stainCategory,
+      obsCategory,
+      obsText,
+      ancName,
+      ancCategory,
+      reportDirty,
+      repClinical,
+      repGross,
+      repMicro,
+      repFinal,
+      repComment,
+      repPending,
+      repTemplateId,
+      repTemplateVer,
+      synopticFields,
+    });
+  }, [
+    sessionKey,
+    activeTab,
+    specLabel,
+    specType,
+    specSite,
+    showAddSpec,
+    blockLabel,
+    slideLabel,
+    stainName,
+    stainCategory,
+    obsCategory,
+    obsText,
+    ancName,
+    ancCategory,
+    repClinical,
+    repGross,
+    repMicro,
+    repFinal,
+    repComment,
+    repPending,
+    repTemplateId,
+    repTemplateVer,
+    synopticFields,
+  ]);
 
   const loadCase = useCallback(async () => {
     if (!caseId) return;
@@ -366,7 +506,7 @@ export default function CaseWorkspacePage() {
         synopticFields,
       });
       setCaseData(updated);
-      syncDraftFields(updated.report_drafts[0], updated);
+      syncDraftFields(updated.report_drafts[0], updated, true);
       notif.success("Report draft saved with version snapshot");
     } catch (err) {
       notif.error(String(err));
@@ -387,12 +527,31 @@ export default function CaseWorkspacePage() {
         actor: signOutActor.trim() || "Pathologist",
       });
       setCaseData(updated);
-      syncDraftFields(updated.report_drafts[0], updated);
+      syncDraftFields(updated.report_drafts[0], updated, true);
       setSignOutModalOpen(false);
       setSignOutConfirmed(false);
       notif.success(`Report status updated to ${nextStatus}`);
     } catch (err) {
       notif.error(String(err));
+    }
+  };
+
+  const handleExportHtmlDossier = async () => {
+    if (!caseData) return;
+    try {
+      const outPath = await save({
+        defaultPath: defaultExportPath(
+          appSettings.reports_dir,
+          `${caseData.accession_number}_case_dossier.html`
+        ),
+        filters: [{ name: "Interactive HTML Dossier", extensions: ["html", "htm"] }],
+      });
+      if (!outPath) return;
+      const html = buildCaseHtmlReport(caseData, synopticTemplates);
+      await invoke("write_text_file", { path: outPath, content: html });
+      notif.success("Interactive Case HTML Dossier saved.");
+    } catch (err) {
+      notif.error(`HTML Dossier export failed: ${String(err)}`);
     }
   };
 
@@ -471,6 +630,16 @@ export default function CaseWorkspacePage() {
             <option value="signed_out">Signed Out</option>
             <option value="amended">Amended</option>
           </select>
+
+          <button
+            type="button"
+            onClick={handleExportHtmlDossier}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#32D5E8]/15 text-[#32D5E8] border border-[#32D5E8]/30 hover:bg-[#32D5E8]/25 transition-colors"
+            title="Export Interactive HTML Clinical/Research Case Dossier"
+          >
+            <FileCode2 size={14} />
+            HTML Dossier
+          </button>
 
           <button
             type="button"
@@ -944,6 +1113,13 @@ export default function CaseWorkspacePage() {
                 className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#32D5E8] text-[#080D18]"
               >
                 Save Draft Version
+              </button>
+              <button
+                type="button"
+                onClick={handleExportHtmlDossier}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/[0.06] text-[#32D5E8] border border-[#32D5E8]/30"
+              >
+                <FileCode2 size={13} /> Export HTML Dossier
               </button>
               {activeDraftId && currentDraft?.status !== "signed_out" && (
                 <>

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use image::{DynamicImage, GenericImageView};
@@ -182,6 +183,36 @@ impl YoloModel {
         tile_size: usize,
         tile_overlap: usize,
     ) -> Result<(AdvancedDetectionResult, Vec<BoundingBox>), Box<dyn std::error::Error>> {
+        self.detect_objects_advanced_with_progress(
+            img,
+            image_path,
+            confidence_threshold,
+            nms_threshold,
+            raw_floor,
+            tiled,
+            tile_size,
+            tile_overlap,
+            None,
+            |_, _, _| {},
+        )
+    }
+
+    pub fn detect_objects_advanced_with_progress<F>(
+        &mut self,
+        img: &DynamicImage,
+        image_path: &str,
+        confidence_threshold: f32,
+        nms_threshold: f32,
+        raw_floor: f32,
+        tiled: bool,
+        tile_size: usize,
+        tile_overlap: usize,
+        cancel_flag: Option<&AtomicBool>,
+        mut on_progress: F,
+    ) -> Result<(AdvancedDetectionResult, Vec<BoundingBox>), Box<dyn std::error::Error>>
+    where
+        F: FnMut(usize, usize, &str),
+    {
         let start = Instant::now();
         let (img_w, img_h) = img.dimensions();
         let effective_floor = raw_floor.min(confidence_threshold).clamp(0.01, 0.95);
@@ -198,10 +229,15 @@ impl YoloModel {
             };
 
             let tiles = WsiTiledInference::plan_tiles(img_w as usize, img_h as usize, &config);
-            let tile_count = tiles.len();
+            let tile_count = tiles.len().max(1);
             let mut all_raw = Vec::new();
+            let intra_tile_nms = nms_threshold.max(0.60);
 
-            for tile in &tiles {
+            for (idx, tile) in tiles.iter().enumerate() {
+                if cancel_flag.map_or(false, |c| c.load(Ordering::Relaxed)) {
+                    return Err("Detection cancelled by user".into());
+                }
+
                 let cropped = img.crop_imm(
                     tile.x as u32,
                     tile.y as u32,
@@ -211,31 +247,47 @@ impl YoloModel {
                 let (tile_model_boxes, transform) =
                     self.infer_raw_on_image(&cropped, effective_floor)?;
 
-                for mb in &tile_model_boxes {
-                    let mut img_box = transform.to_image_box(mb);
-                    img_box.x += tile.x as f32;
-                    img_box.y += tile.y as f32;
-                    all_raw.push(img_box);
-                }
+                let tile_img_boxes: Vec<BoundingBox> = tile_model_boxes
+                    .iter()
+                    .map(|mb| {
+                        let mut img_box = transform.to_image_box(mb);
+                        img_box.x += tile.x as f32;
+                        img_box.y += tile.y as f32;
+                        img_box
+                    })
+                    .collect();
+
+                // Deduplicate dense per-tile anchor proposals before merging tiles
+                all_raw.extend(Self::apply_nms(tile_img_boxes, intra_tile_nms));
+
+                on_progress(
+                    idx + 1,
+                    tile_count,
+                    &format!("Processed tile {}/{}", idx + 1, tile_count),
+                );
             }
 
-            // Cap raw pool only if extraordinarily massive to keep interactive slider filtering snappy
-            if all_raw.len() > 8000 {
+            // Cap raw pool only at high density while preserving interactive slider headroom
+            if all_raw.len() > 25000 {
                 all_raw.sort_by(|a, b| {
                     b.confidence
                         .partial_cmp(&a.confidence)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
-                all_raw.truncate(8000);
+                all_raw.truncate(25000);
             }
 
-            (all_raw, tile_count)
+            (all_raw, tiles.len())
         } else {
+            if cancel_flag.map_or(false, |c| c.load(Ordering::Relaxed)) {
+                return Err("Detection cancelled by user".into());
+            }
             let (model_boxes, transform) = self.infer_raw_on_image(img, effective_floor)?;
             let image_boxes: Vec<BoundingBox> = model_boxes
                 .iter()
                 .map(|mb| transform.to_image_box(mb))
                 .collect();
+            on_progress(1, 1, "Inference complete");
             (image_boxes, 1)
         };
 

@@ -121,6 +121,15 @@ impl DetectionDataset {
         val_ratio: f32,
         test_ratio: f32,
     ) -> (DetectionDataset, DetectionDataset, DetectionDataset) {
+        self.split_shuffled_with_seed(val_ratio, test_ratio, 42)
+    }
+
+    pub fn split_shuffled_with_seed(
+        &self,
+        val_ratio: f32,
+        test_ratio: f32,
+        seed: u64,
+    ) -> (DetectionDataset, DetectionDataset, DetectionDataset) {
         use rand::seq::SliceRandom;
         use rand::SeedableRng;
 
@@ -130,7 +139,7 @@ impl DetectionDataset {
         }
 
         let mut indices: Vec<usize> = (0..total).collect();
-        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
         indices.shuffle(&mut rng);
 
         let val_count = ((total as f32 * val_ratio.clamp(0.0, 0.5)).round() as usize)

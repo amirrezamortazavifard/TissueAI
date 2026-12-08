@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { Eye, EyeOff, Box, Search, Crosshair, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Box, Search, Crosshair, Trash2, Copy } from "lucide-react";
 import { useSceneStore } from "@/stores/sceneStore";
 
 export default function SceneHierarchy() {
@@ -7,6 +7,8 @@ export default function SceneHierarchy() {
   const selectedId = useSceneStore((s) => s.selectedId);
   const selectObject = useSceneStore((s) => s.selectObject);
   const updateObject = useSceneStore((s) => s.updateObject);
+  const setAllVisible = useSceneStore((s) => s.setAllVisible);
+  const duplicateObject = useSceneStore((s) => s.duplicateObject);
   const removeObject = useSceneStore((s) => s.removeObject);
   const requestFocusSelected = useSceneStore((s) => s.requestFocusSelected);
 
@@ -29,7 +31,7 @@ export default function SceneHierarchy() {
           <div className="flex gap-1.5 text-[10px]">
             <button
               type="button"
-              onClick={() => objects.forEach((o) => updateObject(o.id, { visible: true }))}
+              onClick={() => setAllVisible(true)}
               className="text-[#32D5E8] hover:underline"
             >
               Show All
@@ -37,7 +39,7 @@ export default function SceneHierarchy() {
             <span className="text-white/20">•</span>
             <button
               type="button"
-              onClick={() => objects.forEach((o) => updateObject(o.id, { visible: false }))}
+              onClick={() => setAllVisible(false)}
               className="text-[#8998AE] hover:underline"
             >
               Hide All
@@ -119,6 +121,17 @@ export default function SceneHierarchy() {
                     title={obj.visible ? "Hide" : "Show"}
                   >
                     {obj.visible ? <Eye size={11} /> : <EyeOff size={11} className="opacity-45" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      duplicateObject(obj.id);
+                    }}
+                    className="p-1 rounded hover:bg-white/10 text-[#8998AE] hover:text-[#32D5E8]"
+                    title="Duplicate"
+                  >
+                    <Copy size={11} />
                   </button>
                   <button
                     type="button"

@@ -12,6 +12,9 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { defaultExportPath } from "../../lib/exportPath";
+import { buildCaseHtmlReport } from "../../pages/pathology/caseHtmlReport";
 import type { AiOutputQcDecision, PathologyCase } from "../../types/pathology";
 
 interface PanelProps {
@@ -540,6 +543,7 @@ export function CytologyPanel({ caseData, onCaseUpdated }: PanelProps) {
 
 export function QcAndConsultPanel({ caseData, onCaseUpdated }: PanelProps) {
   const notif = useNotification();
+  const appSettings = useAppSettings((s) => s.settings);
   const [reviewer, setReviewer] = useState("");
   const [consultType, setConsultType] = useState("SecondOpinion");
   const [consultComment, setConsultComment] = useState("");
@@ -582,14 +586,17 @@ export function QcAndConsultPanel({ caseData, onCaseUpdated }: PanelProps) {
     }
   };
 
-  const handleExport = async (kind: "fhir" | "consult" | "markdown") => {
+  const handleExport = async (kind: "fhir" | "consult" | "markdown" | "html") => {
     try {
       let content = "";
-      let defaultName = `${caseData.accession_number}_${kind}.json`;
+      let defaultName = defaultExportPath(appSettings.reports_dir, `${caseData.accession_number}_${kind}.json`);
       if (kind === "fhir") {
         content = await invoke<string>("case_export_fhir_bundle", { caseId: caseData.id });
       } else if (kind === "consult") {
         content = await invoke<string>("case_export_consultation_package", { caseId: caseData.id });
+      } else if (kind === "html") {
+        content = buildCaseHtmlReport(caseData);
+        defaultName = defaultExportPath(appSettings.reports_dir, `${caseData.accession_number}_case_dossier.html`);
       } else {
         const draftId = caseData.report_drafts[0]?.id;
         if (!draftId) {
@@ -600,7 +607,7 @@ export function QcAndConsultPanel({ caseData, onCaseUpdated }: PanelProps) {
           caseId: caseData.id,
           draftId,
         });
-        defaultName = `${caseData.accession_number}_report.md`;
+        defaultName = defaultExportPath(appSettings.reports_dir, `${caseData.accession_number}_report.md`);
       }
       const outPath = await save({ defaultPath: defaultName });
       if (!outPath) return;
@@ -627,6 +634,14 @@ export function QcAndConsultPanel({ caseData, onCaseUpdated }: PanelProps) {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => handleExport("html")}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#20C997]/15 text-[#20C997] border border-[#20C997]/30"
+          >
+            <Download size={13} />
+            Interactive HTML Dossier
+          </button>
           <button
             type="button"
             onClick={() => handleExport("fhir")}

@@ -28,6 +28,8 @@ import {
 interface SlideInspectorProps {
   slide: ImageItem;
   result?: BatchImageResult;
+  defaultConf?: number;
+  defaultNms?: number;
   onClose: () => void;
   onUpdateResultBoxes: (filePath: string, nextBoxes: BoundingBox[]) => void;
   onOpenInDetection: (filePath: string) => void;
@@ -37,12 +39,15 @@ interface SlideInspectorProps {
 export default function SlideInspector({
   slide,
   result,
+  defaultConf = 50,
+  defaultNms = 45,
   onClose,
   onUpdateResultBoxes,
   onOpenInDetection,
   onNotify,
 }: SlideInspectorProps) {
   const reportsDir = useAppSettings((s) => s.settings.reports_dir);
+  const defaultUmPerPx = useAppSettings((s) => s.settings.default_um_per_px);
   const [displayDataUrl, setDisplayDataUrl] = useState<string>(slide.preview || "");
   const [imgDims, setImgDims] = useState<{ w: number; h: number }>({
     w: result?.image_width || slide.width || 0,
@@ -52,19 +57,33 @@ export default function SlideInspector({
   const [showLabels, setShowLabels] = useState(true);
   const [showConfidence, setShowConfidence] = useState(true);
   const [hoveredBoxIdx, setHoveredBoxIdx] = useState<number | null>(null);
+  const [selectedBoxIdx, setSelectedBoxIdx] = useState<number | null>(null);
   const [localConf, setLocalConf] = useState<number | null>(null);
   const [localNms, setLocalNms] = useState<number | null>(null);
+  const [listLimit, setListLimit] = useState(100);
+  const [imgLoadedTick, setImgLoadedTick] = useState(0);
+  const [isPanning, setIsPanning] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const previewCacheRef = useRef<Map<string, BatchSlidePreviewInfo>>(new Map());
+  const lastFittedPathRef = useRef<string | null>(null);
+  const panStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({ active: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0 });
 
-  // Reset per-slide sliders when switching slide
+  // Reset per-slide sliders & list slice when switching slide
   useEffect(() => {
     setLocalConf(null);
     setLocalNms(null);
     setHoveredBoxIdx(null);
+    setSelectedBoxIdx(null);
+    setListLimit(100);
   }, [slide.path]);
 
   // Load crisp preview for inspector
@@ -137,17 +156,17 @@ export default function SlideInspector({
 
     boxes.forEach((b, idx) => {
       const color = getBatchClassColor(b.class_id);
-      const isHovered = hoveredBoxIdx === idx;
+      const isHighlighted = hoveredBoxIdx === idx || selectedBoxIdx === idx;
       const x1 = (b.x - b.width / 2) * scaleX;
       const y1 = (b.y - b.height / 2) * scaleY;
       const w = b.width * scaleX;
       const h = b.height * scaleY;
 
-      ctx.strokeStyle = isHovered ? "#FFFFFF" : color;
-      ctx.lineWidth = isHovered ? 3.5 : Math.max(2, img.width / 420);
+      ctx.strokeStyle = isHighlighted ? "#FFFFFF" : color;
+      ctx.lineWidth = isHighlighted ? 3.5 : Math.max(2, img.width / 420);
       ctx.strokeRect(x1, y1, w, h);
 
-      if (isHovered) {
+      if (isHighlighted) {
         ctx.fillStyle = `${color}30`;
         ctx.fillRect(x1, y1, w, h);
       }
@@ -161,40 +180,66 @@ export default function SlideInspector({
         const tw = ctx.measureText(text).width;
         const th = fontSize + 6;
         const tagY = Math.max(0, y1 - th);
-        ctx.fillStyle = isHovered ? "#FFFFFF" : color;
+        ctx.fillStyle = isHighlighted ? "#FFFFFF" : color;
         ctx.fillRect(x1, tagY, tw + 8, th);
         ctx.fillStyle = "#080D18";
         ctx.fillText(text, x1 + 4, tagY + fontSize + 1);
       }
     });
-  }, [boxes, result?.image_width, imgDims.w, imgDims.h, hoveredBoxIdx, showLabels, showConfidence]);
+  }, [boxes, result?.image_width, imgDims.w, imgDims.h, hoveredBoxIdx, selectedBoxIdx, showLabels, showConfidence]);
 
+  // Decode image ONLY when preview DataURL changes — never reset zoom on box hover or label toggle!
   useEffect(() => {
     if (!displayDataUrl) return;
+    let cancelled = false;
     const img = new window.Image();
     img.onload = () => {
+      if (cancelled) return;
       imgRef.current = img;
-      // Auto fit on initial image load
       const c = containerRef.current;
-      if (c && img.width > 0) {
-        const fitPct = Math.floor(Math.min((c.clientWidth - 20) / img.width, (c.clientHeight - 20) / img.height) * 100);
+      if (lastFittedPathRef.current !== slide.path && c && img.width > 0) {
+        const fitPct = Math.floor(
+          Math.min((c.clientWidth - 20) / img.width, (c.clientHeight - 20) / img.height) * 100
+        );
         setZoom(Math.max(20, Math.min(200, fitPct || 100)));
+        lastFittedPathRef.current = slide.path;
       }
-      drawCanvas();
+      setImgLoadedTick((t) => t + 1);
     };
     img.src = displayDataUrl;
-  }, [displayDataUrl, drawCanvas]);
+    return () => {
+      cancelled = true;
+    };
+  }, [displayDataUrl, slide.path]);
 
+  // Redraw overlay canvas whenever boxes, highlight, labels, or decoded image updates
   useEffect(() => {
     drawCanvas();
-  }, [drawCanvas]);
+  }, [drawCanvas, imgLoadedTick]);
+
+  // Attach non-passive wheel zoom on preview container
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setZoom((z) => Math.max(15, Math.min(400, Math.round(z * (e.deltaY < 0 ? 1.12 : 1 / 1.12)))));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handleSendToRois = async () => {
     if (!result || boxes.length === 0) return;
+    const cached = previewCacheRef.current.get(slide.path);
+    const mppX = cached?.is_calibrated && cached.mpp_x ? cached.mpp_x : slide.mpp_x || defaultUmPerPx || null;
+    const mppY = cached?.is_calibrated && cached.mpp_y ? cached.mpp_y : slide.mpp_y || defaultUmPerPx || null;
     try {
       const added = await invoke<number>("batch_send_slide_to_rois", {
         imagePath: slide.path,
         detections: boxes,
+        mppX,
+        mppY,
       });
       onNotify(`Sent ${added} detection(s) from ${slide.name} to ROI Manager.`);
     } catch (e) {
@@ -235,7 +280,7 @@ export default function SlideInspector({
 
   return (
     <div
-      className="w-[390px] shrink-0 flex flex-col glass-panel overflow-hidden"
+      className="w-[340px] xl:w-[375px] h-full min-h-0 shrink-0 flex flex-col glass-panel overflow-hidden"
       style={{ borderColor: "var(--color-border-default)" }}
     >
       {/* Inspector Header */}
@@ -264,12 +309,12 @@ export default function SlideInspector({
 
       {/* Annotated Image Viewport */}
       <div className="p-2.5 flex flex-col gap-2" style={{ borderBottom: "1px solid var(--color-border-subtle)" }}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1">
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1 shrink-0">
             <button onClick={() => setZoom((z) => Math.max(15, z - 15))} className="btn-glass p-1" title="Zoom out">
               <ZoomOut size={12} />
             </button>
-            <span className="text-[10px] font-mono w-10 text-center" style={{ color: "var(--color-text-secondary)" }}>
+            <span className="text-[10px] font-mono w-8 text-center" style={{ color: "var(--color-text-secondary)" }}>
               {zoom}%
             </span>
             <button onClick={() => setZoom((z) => Math.min(400, z + 15))} className="btn-glass p-1" title="Zoom in">
@@ -285,40 +330,74 @@ export default function SlideInspector({
                   setZoom(100);
                 }
               }}
-              className="btn-glass px-1.5 py-1 text-[10px] flex items-center gap-1"
+              className="btn-glass px-1.5 py-1 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <Maximize size={10} /> Fit
             </button>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               onClick={() => setShowLabels((v) => !v)}
-              className="btn-glass px-2 py-1 text-[10px] flex items-center gap-1"
-              style={{ color: showLabels ? "#32D5E8" : "var(--color-text-muted)" }}
+              className="btn-glass px-2 py-1 text-[10px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+              style={{
+                color: showLabels ? "#32D5E8" : "var(--color-text-muted)",
+                background: showLabels ? "rgba(50, 213, 232, 0.14)" : undefined,
+                borderColor: showLabels ? "rgba(50, 213, 232, 0.3)" : undefined,
+              }}
+              title="Toggle bounding box class labels"
             >
               <Tag size={10} /> Labels
             </button>
             <button
               onClick={() => setShowConfidence((v) => !v)}
-              className="btn-glass px-2 py-1 text-[10px] flex items-center gap-1"
-              style={{ color: showConfidence ? "#32D5E8" : "var(--color-text-muted)" }}
+              className="btn-glass px-2 py-1 text-[10px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+              style={{
+                color: showConfidence ? "#32D5E8" : "var(--color-text-muted)",
+                background: showConfidence ? "rgba(50, 213, 232, 0.14)" : undefined,
+                borderColor: showConfidence ? "rgba(50, 213, 232, 0.3)" : undefined,
+              }}
+              title="Toggle confidence percentages"
             >
-              <Eye size={10} /> %
+              <Eye size={10} /> Conf%
             </button>
           </div>
         </div>
 
         <div
           ref={containerRef}
-          onWheel={(e) => {
-            e.preventDefault();
-            setZoom((z) => Math.max(15, Math.min(400, Math.round(z * (e.deltaY < 0 ? 1.12 : 1 / 1.12)))));
+          onPointerDown={(e) => {
+            const el = containerRef.current;
+            if (!el || e.button !== 0) return;
+            panStateRef.current = {
+              active: true,
+              startX: e.clientX,
+              startY: e.clientY,
+              scrollLeft: el.scrollLeft,
+              scrollTop: el.scrollTop,
+            };
+            setIsPanning(true);
+            e.currentTarget.setPointerCapture(e.pointerId);
           }}
-          className="rounded-lg overflow-auto flex items-center justify-center"
+          onPointerMove={(e) => {
+            const el = containerRef.current;
+            if (!el || !panStateRef.current.active) return;
+            el.scrollLeft = panStateRef.current.scrollLeft - (e.clientX - panStateRef.current.startX);
+            el.scrollTop = panStateRef.current.scrollTop - (e.clientY - panStateRef.current.startY);
+          }}
+          onPointerUp={(e) => {
+            if (!panStateRef.current.active) return;
+            panStateRef.current.active = false;
+            setIsPanning(false);
+            try {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            } catch {}
+          }}
+          className="rounded-lg overflow-auto custom-scrollbar flex items-center justify-center select-none"
           style={{
-            height: 230,
-            background: "#060911",
+            height: result ? 215 : 340,
+            background: "var(--color-bg-0)",
             border: "1px solid var(--color-border-subtle)",
+            cursor: isPanning ? "grabbing" : "grab",
           }}
         >
           {displayDataUrl ? (
@@ -348,7 +427,7 @@ export default function SlideInspector({
       </div>
 
       {/* Live Threshold Re-filtering & Class Breakdown */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-0">
+      <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3 min-h-0">
         {result && (
           <>
             <div className="grid grid-cols-3 gap-2 text-center">
@@ -377,31 +456,31 @@ export default function SlideInspector({
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <label className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>
-                    Conf: <strong className="text-[#32D5E8]">{localConf ?? 50}%</strong>
+                    Conf: <strong className="text-[#32D5E8]">{localConf ?? defaultConf}%</strong>
                     <input
                       type="range"
                       min={5}
                       max={95}
-                      value={localConf ?? 50}
+                      value={localConf ?? defaultConf}
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setLocalConf(val);
-                        applyLocalRefilter(val, localNms ?? 45);
+                        applyLocalRefilter(val, localNms ?? defaultNms);
                       }}
                       className="w-full"
                     />
                   </label>
                   <label className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>
-                    NMS: <strong className="text-[#32D5E8]">{localNms ?? 45}%</strong>
+                    NMS: <strong className="text-[#32D5E8]">{localNms ?? defaultNms}%</strong>
                     <input
                       type="range"
                       min={10}
                       max={90}
-                      value={localNms ?? 45}
+                      value={localNms ?? defaultNms}
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setLocalNms(val);
-                        applyLocalRefilter(localConf ?? 50, val);
+                        applyLocalRefilter(localConf ?? defaultConf, val);
                       }}
                       className="w-full"
                     />
@@ -441,29 +520,60 @@ export default function SlideInspector({
             {/* Detected Objects List */}
             {boxes.length > 0 && (
               <div className="space-y-1">
-                <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>
-                  Detections ({boxes.length})
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>
+                  <span>Detections ({boxes.length})</span>
+                  {boxes.length > listLimit && (
+                    <span className="font-normal">Showing {listLimit}</span>
+                  )}
                 </div>
-                <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
-                  {boxes.slice(0, 80).map((b, idx) => (
+                <div className="max-h-44 overflow-y-auto custom-scrollbar space-y-1 pr-1">
+                  {boxes.slice(0, listLimit).map((b, idx) => (
                     <div
-                      key={idx}
+                      key={`${Math.round(b.x * 10)}_${Math.round(b.y * 10)}_${b.class_id}_${idx}`}
+                      onClick={() => setSelectedBoxIdx((cur) => (cur === idx ? null : idx))}
                       onMouseEnter={() => setHoveredBoxIdx(idx)}
                       onMouseLeave={() => setHoveredBoxIdx(null)}
-                      className="flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer"
+                      className="group flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer"
                       style={{
-                        background: hoveredBoxIdx === idx ? "rgba(50, 213, 232, 0.14)" : "var(--color-surface-2)",
+                        background:
+                          hoveredBoxIdx === idx || selectedBoxIdx === idx
+                            ? "rgba(50, 213, 232, 0.14)"
+                            : "var(--color-surface-2)",
                       }}
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: getBatchClassColor(b.class_id) }} />
                         <span className="font-semibold truncate">{b.class_name}</span>
                       </span>
-                      <span className="font-mono text-[10px]" style={{ color: "var(--color-text-secondary)" }}>
-                        {(b.confidence * 100).toFixed(0)}%
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[10px]" style={{ color: "var(--color-text-secondary)" }}>
+                          {(b.confidence * 100).toFixed(0)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const next = boxes.filter((_, bi) => bi !== idx);
+                            onUpdateResultBoxes(slide.path, next);
+                            if (selectedBoxIdx === idx) setSelectedBoxIdx(null);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 text-rose-400/80 hover:text-rose-400 transition-opacity"
+                          title="Dismiss false positive"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
                     </div>
                   ))}
+                  {boxes.length > listLimit && (
+                    <button
+                      type="button"
+                      onClick={() => setListLimit((l) => l + 150)}
+                      className="btn-glass w-full py-1 text-[10px] font-semibold text-[#32D5E8]"
+                    >
+                      Show more ({boxes.length - listLimit} remaining)
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -471,8 +581,14 @@ export default function SlideInspector({
         )}
 
         {!result && (
-          <div className="py-6 text-center text-[11px]" style={{ color: "var(--color-text-muted)" }}>
-            Run batch detection to inspect objects and class metrics for this slide.
+          <div
+            className="p-4 rounded-lg text-center text-[11px] space-y-1"
+            style={{ background: "var(--color-surface-2)", border: "1px dashed var(--color-border-default)", color: "var(--color-text-muted)" }}
+          >
+            <div className="font-semibold" style={{ color: "var(--color-text-secondary)" }}>
+              No scan results yet for this slide
+            </div>
+            <div>Select an ONNX model on the left and run batch detection to inspect objects &amp; class metrics.</div>
           </div>
         )}
       </div>

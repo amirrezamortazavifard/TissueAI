@@ -1,31 +1,66 @@
-import { useState, useEffect, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BookOpen, Search, ExternalLink, ArrowLeft, ShieldAlert, Plus, FileText } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import type {
   KnowledgeSearchHit,
   KnowledgeSourceRecord,
   LocalKnowledgeDocument,
 } from "../../types/pathology";
 
+interface KnowledgeSessionState {
+  query: string;
+  availabilityFilter: string;
+  showAddDoc: boolean;
+  docTitle: string;
+  docOrg: string;
+  docVer: string;
+  docContent: string;
+}
+
 export default function KnowledgeLibraryPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const routeState = (location.state as { searchQuery?: string } | null) ?? null;
   const notif = useNotification();
+  const initialSession = useRef(
+    getSessionValue<Partial<KnowledgeSessionState>>("page:knowledge", {})
+  ).current;
+
   const [sources, setSources] = useState<KnowledgeSourceRecord[]>([]);
   const [localDocs, setLocalDocs] = useState<LocalKnowledgeDocument[]>([]);
   const [searchHits, setSearchHits] = useState<KnowledgeSearchHit[] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [query, setQuery] = useState("");
-  const [availabilityFilter, setAvailabilityFilter] = useState<string>("all");
+  const [query, setQuery] = useState<string>(() => routeState?.searchQuery ?? initialSession.query ?? "");
+  const [availabilityFilter, setAvailabilityFilter] = useState<string>(
+    () => initialSession.availabilityFilter ?? "all"
+  );
 
-  const [showAddDoc, setShowAddDoc] = useState(false);
-  const [docTitle, setDocTitle] = useState("");
-  const [docOrg, setDocOrg] = useState("Institutional SOP");
-  const [docVer, setDocVer] = useState("v1.0");
+  const [showAddDoc, setShowAddDoc] = useState<boolean>(
+    () => initialSession.showAddDoc ?? false
+  );
+  const [docTitle, setDocTitle] = useState<string>(() => initialSession.docTitle ?? "");
+  const [docOrg, setDocOrg] = useState<string>(
+    () => initialSession.docOrg ?? "Institutional SOP"
+  );
+  const [docVer, setDocVer] = useState<string>(() => initialSession.docVer ?? "v1.0");
   const [docLicense] = useState("Local Licensed / Open Access");
-  const [docContent, setDocContent] = useState("");
+  const [docContent, setDocContent] = useState<string>(() => initialSession.docContent ?? "");
+
+  useEffect(() => {
+    setSessionValue<KnowledgeSessionState>("page:knowledge", {
+      query,
+      availabilityFilter,
+      showAddDoc,
+      docTitle,
+      docOrg,
+      docVer,
+      docContent,
+    });
+  }, [query, availabilityFilter, showAddDoc, docTitle, docOrg, docVer, docContent]);
 
   const loadLibrary = () => {
     Promise.all([
@@ -41,6 +76,11 @@ export default function KnowledgeLibraryPage() {
 
   useEffect(() => {
     loadLibrary();
+    if (routeState?.searchQuery) {
+      invoke<KnowledgeSearchHit[]>("pathology_search_knowledge", { query: routeState.searchQuery })
+        .then((hits) => setSearchHits(Array.isArray(hits) ? hits : []))
+        .catch(() => {});
+    }
   }, []);
 
   const handleRunSearch = async () => {

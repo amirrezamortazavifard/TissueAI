@@ -27,10 +27,17 @@ import {
   Cpu,
   UploadCloud,
   FileCode2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ExternalLink,
+  X,
+  RotateCcw,
+  FilePlus,
 } from "lucide-react";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useNotification } from "../../contexts/NotificationContext";
 import { defaultExportPath } from "../../lib/exportPath";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import SlideInspector from "./multi-slide/SlideInspector";
 import BatchDashboardModal from "./multi-slide/BatchDashboardModal";
 import { buildMultiSlideHtmlReport } from "./multi-slide/multiSlideHtmlReport";
@@ -48,7 +55,7 @@ import {
   summarizeClasses,
 } from "./multi-slide/types";
 
-const SUPPORTED_EXT = ["jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp", "gif"];
+const SUPPORTED_EXT = ["jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp", "gif", "svs", "ndpi", "scn", "mrxs"];
 
 function CircularProgress({
   value,
@@ -91,24 +98,57 @@ function CircularProgress({
   );
 }
 
+interface MultiSlideSessionState {
+  images: ImageItem[];
+  selectedPath: string | null;
+  resultsMap: Record<string, BatchImageResult>;
+  modelsDir: string;
+  selectedModel: string;
+  provider: "cpu" | "gpu";
+  confidence: number;
+  nms: number;
+  tiled: boolean;
+  tileSize: number;
+  viewMode: ViewMode;
+  filterMode: FilterMode;
+  sortKey: SortKey;
+  searchQuery: string;
+  leftCollapsed?: boolean;
+}
+
 export default function MultiSlide() {
   const navigate = useNavigate();
   const notif = useNotification();
   const { settings } = useAppSettings();
+  const initialSession = useRef(
+    getSessionValue<Partial<MultiSlideSessionState>>("tab:multi_slide", {})
+  ).current;
 
-  const [images, setImages] = useState<ImageItem[]>([]);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [resultsMap, setResultsMap] = useState<Record<string, BatchImageResult>>({});
+  const [images, setImages] = useState<ImageItem[]>(() => initialSession.images ?? []);
+  const [selectedPath, setSelectedPath] = useState<string | null>(
+    () => initialSession.selectedPath ?? null
+  );
+  const [resultsMap, setResultsMap] = useState<Record<string, BatchImageResult>>(
+    () => initialSession.resultsMap ?? {}
+  );
 
   // Model & Execution Settings
-  const [modelsDir, setModelsDir] = useState(settings.default_models_dir || "");
+  const [modelsDir, setModelsDir] = useState(
+    () => initialSession.modelsDir || settings.default_models_dir || ""
+  );
   const [models, setModels] = useState<string[]>([]);
-  const [selectedModel, setSelectedModel] = useState("");
-  const [provider, setProvider] = useState<"cpu" | "gpu">((settings.execution_provider as "cpu" | "gpu") || "cpu");
-  const [confidence, setConfidence] = useState(Math.round((settings.confidence_threshold ?? 0.5) * 100));
-  const [nms, setNms] = useState(Math.round((settings.nms_threshold ?? 0.45) * 100));
-  const [tiled, setTiled] = useState(false);
-  const [tileSize, setTileSize] = useState(640);
+  const [selectedModel, setSelectedModel] = useState(() => initialSession.selectedModel ?? "");
+  const [provider, setProvider] = useState<"cpu" | "gpu">(
+    () => initialSession.provider ?? ((settings.execution_provider as "cpu" | "gpu") || "cpu")
+  );
+  const [confidence, setConfidence] = useState(
+    () => initialSession.confidence ?? Math.round((settings.confidence_threshold ?? 0.5) * 100)
+  );
+  const [nms, setNms] = useState(
+    () => initialSession.nms ?? Math.round((settings.nms_threshold ?? 0.45) * 100)
+  );
+  const [tiled, setTiled] = useState(() => initialSession.tiled ?? false);
+  const [tileSize, setTileSize] = useState(() => initialSession.tileSize ?? 640);
 
   // Run & Progress State
   const [isRunning, setIsRunning] = useState(false);
@@ -121,35 +161,156 @@ export default function MultiSlide() {
   });
 
   // Workspace View / Filter / Sort State
-  const [viewMode, setViewMode] = useState<ViewMode>("table");
-  const [filterMode, setFilterMode] = useState<FilterMode>("all");
-  const [sortKey, setSortKey] = useState<SortKey>("queue");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [viewMode, setViewMode] = useState<ViewMode>(() => initialSession.viewMode ?? "table");
+  const [filterMode, setFilterMode] = useState<FilterMode>(
+    () => initialSession.filterMode ?? "all"
+  );
+  const [sortKey, setSortKey] = useState<SortKey>(() => initialSession.sortKey ?? "queue");
+  const [searchQuery, setSearchQuery] = useState(() => initialSession.searchQuery ?? "");
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(
+    () => initialSession.leftCollapsed ?? false
+  );
   const [isDragOver, setIsDragOver] = useState(false);
   const [showDashboardModal, setShowDashboardModal] = useState(false);
+  const customModelsDirRef = useRef(Boolean(initialSession.modelsDir));
+
+  // Checkpoint MultiSlide state WITHOUT bloating storage with Base64 thumbnails or raw_candidates
+  useEffect(() => {
+    const compactImages = images.map(({ preview: _preview, ...rest }) => ({
+      ...rest,
+      status: rest.status === "scanning" ? ("queued" as const) : rest.status,
+    }));
+    const compactResults: Record<string, BatchImageResult> = {};
+    for (const [k, v] of Object.entries(resultsMap)) {
+      const { raw_candidates: _raw, ...rest } = v;
+      compactResults[k] = { ...rest, raw_candidates: [] };
+    }
+    setSessionValue<MultiSlideSessionState>(
+      "tab:multi_slide",
+      {
+        images: compactImages,
+        selectedPath,
+        resultsMap: compactResults,
+        modelsDir,
+        selectedModel,
+        provider,
+        confidence,
+        nms,
+        tiled,
+        tileSize,
+        viewMode,
+        filterMode,
+        sortKey,
+        searchQuery,
+        leftCollapsed,
+      },
+      600
+    );
+  }, [
+    images,
+    selectedPath,
+    resultsMap,
+    modelsDir,
+    selectedModel,
+    provider,
+    confidence,
+    nms,
+    tiled,
+    tileSize,
+    viewMode,
+    filterMode,
+    sortKey,
+    searchQuery,
+    leftCollapsed,
+  ]);
 
   const modelsDirRef = useRef(modelsDir);
   modelsDirRef.current = modelsDir;
+  const imagesRef = useRef<ImageItem[]>(images);
+  imagesRef.current = images;
+  const queueEpochRef = useRef(0);
 
-  const loadModels = useCallback(async (overrideDir?: string) => {
+  const loadModels = useCallback(async (overrideDir?: string, preferredModel?: string) => {
     try {
-      const dir = overrideDir || modelsDirRef.current || (await invoke<string>("get_models_directory"));
+      let dir =
+        overrideDir ||
+        modelsDirRef.current ||
+        settings.default_models_dir ||
+        (await invoke<string>("get_models_directory"));
+      let list = await invoke<string[]>("list_models_in_directory", { directory: dir });
+      if (!overrideDir && list.length === 0) {
+        const autoDir = await invoke<string>("get_models_directory").catch(() => "");
+        if (autoDir && autoDir !== dir) {
+          const autoList = await invoke<string[]>("list_models_in_directory", {
+            directory: autoDir,
+          }).catch(() => [] as string[]);
+          if (autoList.length > 0) {
+            dir = autoDir;
+            list = autoList;
+            customModelsDirRef.current = false;
+          }
+        }
+      }
       setModelsDir(dir);
       modelsDirRef.current = dir;
-      const list = await invoke<string[]>("list_models_in_directory", { directory: dir });
       setModels(list);
-      if (list.length > 0 && (!selectedModel || !list.includes(selectedModel))) {
-        setSelectedModel(list[0]);
-      } else if (list.length === 0) {
-        setSelectedModel("");
-      }
+      setSelectedModel((prev) => {
+        if (preferredModel && list.includes(preferredModel)) return preferredModel;
+        if (prev && list.includes(prev)) return prev;
+        return list[0] || "";
+      });
     } catch (e) {
       console.error("Failed to load models:", e);
+      notif.error(`Failed to scan ONNX models: ${String(e)}`);
     }
-  }, [selectedModel]);
+  }, [settings.default_models_dir, notif]);
 
   useEffect(() => {
-    loadModels();
+    if (!customModelsDirRef.current && settings.default_models_dir && settings.default_models_dir !== modelsDir) {
+      loadModels(settings.default_models_dir);
+    } else {
+      loadModels();
+    }
+  }, [settings.default_models_dir, loadModels]);
+
+  // Re-hydrate thumbnails for session-restored slides
+  useEffect(() => {
+    const missing = (initialSession.images ?? []).filter((im) => !im.preview).map((im) => im.path);
+    if (missing.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      for (let i = 0; i < missing.length && !cancelled; i += 4) {
+        const chunk = missing.slice(i, i + 4);
+        const infos = await Promise.all(
+          chunk.map((p) =>
+            invoke<BatchSlidePreviewInfo>("get_batch_slide_info", { imagePath: p, maxSize: 200 }).catch(
+              () => null
+            )
+          )
+        );
+        if (cancelled) return;
+        setImages((prev) =>
+          prev.map((im) => {
+            const hit = infos.find((x) => x && x.file_path === im.path);
+            if (!hit) return im;
+            return {
+              ...im,
+              preview: hit.preview_data_url,
+              width: hit.width,
+              height: hit.height,
+              format: hit.format,
+              fileSizeBytes: hit.file_size_bytes,
+              mpp_x: hit.mpp_x,
+              mpp_y: hit.mpp_y,
+              is_calibrated: hit.is_calibrated,
+            };
+          })
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -208,29 +369,31 @@ export default function MultiSlide() {
   }, []);
 
   const ingestImagePaths = useCallback(async (paths: string[]) => {
+    const epoch = queueEpochRef.current;
+    const existing = new Set(imagesRef.current.map((p) => p.path));
     const uniquePaths: string[] = [];
-    setImages((prev) => {
-      const existing = new Set(prev.map((p) => p.path));
-      const toAdd: ImageItem[] = [];
-      for (const p of paths) {
-        const ext = p.split(".").pop()?.toLowerCase() || "";
-        if (!SUPPORTED_EXT.includes(ext)) continue;
-        if (!existing.has(p)) {
-          existing.add(p);
-          uniquePaths.push(p);
-          toAdd.push({
-            path: p,
-            name: p.split(/[\\/]/).pop() || p,
-            status: "queued",
-          });
-        }
+    const toAdd: ImageItem[] = [];
+    for (const p of paths) {
+      const ext = p.split(".").pop()?.toLowerCase() || "";
+      if (!SUPPORTED_EXT.includes(ext)) continue;
+      if (!existing.has(p)) {
+        existing.add(p);
+        uniquePaths.push(p);
+        toAdd.push({
+          path: p,
+          name: p.split(/[\\/]/).pop() || p,
+          status: "queued",
+        });
       }
-      return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
-    });
+    }
+    if (toAdd.length === 0) return;
+
+    setImages((prev) => [...prev, ...toAdd]);
 
     // Hydrate fast 200px JPEG previews + true dims asynchronously in small batches
     const batchSize = 4;
     for (let i = 0; i < uniquePaths.length; i += batchSize) {
+      if (queueEpochRef.current !== epoch) break;
       const slice = uniquePaths.slice(i, i + batchSize);
       const infos = await Promise.all(
         slice.map((p) =>
@@ -239,6 +402,7 @@ export default function MultiSlide() {
           )
         )
       );
+      if (queueEpochRef.current !== epoch) break;
       setImages((prev) =>
         prev.map((im) => {
           const hit = infos.find((x) => x && x.file_path === im.path);
@@ -250,6 +414,9 @@ export default function MultiSlide() {
             height: hit.height,
             format: hit.format,
             fileSizeBytes: hit.file_size_bytes,
+            mpp_x: hit.mpp_x,
+            mpp_y: hit.mpp_y,
+            is_calibrated: hit.is_calibrated,
           };
         })
       );
@@ -326,9 +493,30 @@ export default function MultiSlide() {
   };
 
   const browseModelsDir = async () => {
-    const dir = await open({ directory: true, title: "Select ONNX Models Directory" });
+    const dir = await open({ directory: true, defaultPath: modelsDir || undefined, title: "Select ONNX Models Directory" });
     if (dir && typeof dir === "string") {
+      customModelsDirRef.current = true;
       await loadModels(dir);
+    }
+  };
+
+  const pickOnnxFile = async () => {
+    try {
+      const file = await open({
+        multiple: false,
+        defaultPath: modelsDir || undefined,
+        filters: [{ name: "ONNX Models", extensions: ["onnx"] }],
+        title: "Select ONNX Detection Model File",
+      });
+      if (file && typeof file === "string") {
+        const sepIdx = Math.max(file.lastIndexOf("\\"), file.lastIndexOf("/"));
+        const parentDir = sepIdx > 0 ? file.slice(0, sepIdx) : modelsDirRef.current;
+        const fileName = sepIdx >= 0 ? file.slice(sepIdx + 1) : file;
+        customModelsDirRef.current = true;
+        await loadModels(parentDir, fileName);
+      }
+    } catch (e) {
+      notif.error(`Failed to pick ONNX model: ${String(e)}`);
     }
   };
 
@@ -351,41 +539,52 @@ export default function MultiSlide() {
 
   const clearQueue = () => {
     if (isRunning) return;
+    queueEpochRef.current += 1;
     setImages([]);
     setResultsMap({});
     setSelectedPath(null);
     setProgress({ current: 0, total: 0, elapsedMs: 0, etaMs: 0, status: "" });
   };
 
-  const startBatchDetection = async () => {
-    if (images.length === 0 || !selectedModel) return;
+  const startBatchDetection = async (onlyPendingOrFailed = false) => {
+    const targetSlides = onlyPendingOrFailed
+      ? images.filter((im) => im.status === "queued" || im.status === "error")
+      : images;
+    if (targetSlides.length === 0 || !selectedModel) return;
+
+    const targetSet = new Set(targetSlides.map((s) => s.path));
     setIsRunning(true);
-    setResultsMap({});
+    if (!onlyPendingOrFailed) {
+      setResultsMap({});
+    }
     setImages((prev) =>
-      prev.map((img) => ({
-        ...img,
-        status: "queued",
-        detectionCount: undefined,
-        scanTimeMs: undefined,
-        errorMessage: undefined,
-      }))
+      prev.map((img) =>
+        targetSet.has(img.path)
+          ? {
+              ...img,
+              status: "queued",
+              detectionCount: undefined,
+              scanTimeMs: undefined,
+              errorMessage: undefined,
+            }
+          : img
+      )
     );
     setProgress({
       current: 0,
-      total: images.length,
+      total: targetSlides.length,
       elapsedMs: 0,
       etaMs: 0,
       status: "Loading ONNX model...",
     });
 
     try {
-      const cleanDir = modelsDirRef.current.replace(/[\\/]+$/, "");
-      const modelPath = cleanDir ? `${cleanDir}/${selectedModel}` : selectedModel;
-      const imagePaths = images.map((img) => img.path);
+      const imagePaths = targetSlides.map((img) => img.path);
 
       const res = await invoke<BatchDetectionResult>("run_batch_detection", {
         imagePaths,
-        modelPath,
+        modelsDir: modelsDirRef.current || null,
+        modelName: selectedModel,
         confidenceThreshold: confidence / 100,
         nmsThreshold: nms / 100,
         tiled,
@@ -394,23 +593,31 @@ export default function MultiSlide() {
         preferredProvider: provider,
       });
 
-      const nextMap: Record<string, BatchImageResult> = {};
-      for (const r of res.results) {
-        nextMap[r.file_path] = r;
+      setResultsMap((prev) => {
+        const nextMap: Record<string, BatchImageResult> = onlyPendingOrFailed ? { ...prev } : {};
+        for (const r of res.results) {
+          nextMap[r.file_path] = r;
+        }
+        return nextMap;
+      });
+
+      if (res.cancelled) {
+        setImages((prev) =>
+          prev.map((img) => (img.status === "scanning" ? { ...img, status: "queued" } : img))
+        );
       }
-      setResultsMap(nextMap);
 
       setProgress((prev) => ({
         ...prev,
         current: res.total_images,
-        total: images.length,
+        total: targetSlides.length,
         status: res.cancelled
-          ? `Stopped early (${res.total_images}/${images.length} processed)`
+          ? `Stopped early (${res.total_images}/${targetSlides.length} processed)`
           : `Completed: ${res.total_detections.toLocaleString()} objects in ${(res.total_time_ms / 1000).toFixed(1)}s`,
       }));
 
       if (!selectedPath && images.length > 0) {
-        setSelectedPath(images[0].path);
+        setSelectedPath(targetSlides[0].path);
       }
       if (res.cancelled) {
         notif.info("Batch analysis stopped safely.");
@@ -419,7 +626,13 @@ export default function MultiSlide() {
       }
     } catch (e) {
       setProgress({ current: 0, total: 0, elapsedMs: 0, etaMs: 0, status: `Error: ${String(e)}` });
-      setImages((prev) => prev.map((img) => ({ ...img, status: "error", errorMessage: String(e) })));
+      setImages((prev) =>
+        prev.map((img) =>
+          targetSet.has(img.path) && img.status !== "completed"
+            ? { ...img, status: "error", errorMessage: String(e) }
+            : img
+        )
+      );
       notif.error(`Batch detection error: ${String(e)}`);
     } finally {
       setIsRunning(false);
@@ -549,7 +762,7 @@ export default function MultiSlide() {
         nmsPct: nms,
         tiled,
         tileSize,
-        tileOverlap: 96,
+        tileOverlap: Math.round(tileSize * 0.15),
         provider,
       });
       await invoke("save_batch_export_file", { savePath, content: html });
@@ -605,6 +818,9 @@ export default function MultiSlide() {
 
   const completedCount = resultsList.filter((r) => r.status === "completed").length;
   const errorCount = images.filter((i) => i.status === "error").length;
+  const pendingOrFailedCount = images.filter(
+    (i) => i.status === "queued" || i.status === "error"
+  ).length;
   const totalDetections = resultsList.reduce((s, r) => s + r.detection_count, 0);
   const totalTimeMs = resultsList.reduce((s, r) => s + r.processing_time_ms, 0);
   const cohortClassCount = useMemo(
@@ -666,10 +882,10 @@ export default function MultiSlide() {
   };
 
   return (
-    <div className="flex-1 overflow-hidden page-enter">
-      <div className="h-full flex flex-col gap-3 p-4">
+    <div className="h-full w-full flex flex-col min-h-0 overflow-hidden page-enter">
+      <div className="flex-1 min-h-0 flex flex-col gap-3 p-3.5 overflow-hidden">
         {/* Top Truthful KPI Bar */}
-        <div className="grid grid-cols-4 gap-3 shrink-0">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
           {/* Card 1: Real Progress Ring */}
           <div className="glass-panel px-4 py-2.5 flex items-center gap-3">
             <CircularProgress
@@ -733,36 +949,99 @@ export default function MultiSlide() {
         {/* 3-Column Master-Detail Body */}
         <div className="flex-1 flex gap-3 min-h-0">
           {/* Left Rail: Model, Thresholds, Tiling & Queue Input */}
-          <div className="w-[270px] shrink-0 flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5">
-            {/* Model & Execution Card */}
-            <div className="glass-panel p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold tracking-widest uppercase" style={{ color: "var(--color-text-secondary)" }}>
-                  Detection Model
-                </span>
-                <div className="flex items-center gap-1">
-                  <button onClick={browseModelsDir} className="btn-glass p-1" title="Browse models folder">
-                    <FolderOpen size={11} />
-                  </button>
-                  <button onClick={() => loadModels()} className="btn-glass p-1" title="Refresh models">
-                    <RefreshCw size={11} />
-                  </button>
+          {!leftCollapsed && (
+            <div className="w-[248px] shrink-0 flex flex-col gap-3 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1">
+              {/* Model & Execution Card */}
+              <div className="glass-panel p-3 space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-bold tracking-wider uppercase whitespace-nowrap" style={{ color: "var(--color-text-secondary)" }}>
+                    Detection Model
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button onClick={pickOnnxFile} className="btn-glass p-1" title="Select .onnx file directly">
+                      <FilePlus size={11} />
+                    </button>
+                    <button onClick={browseModelsDir} className="btn-glass p-1" title="Browse models folder">
+                      <FolderOpen size={11} />
+                    </button>
+                    <button onClick={() => loadModels()} className="btn-glass p-1" title="Refresh models">
+                      <RefreshCw size={11} />
+                    </button>
+                    <button onClick={() => setLeftCollapsed(true)} className="btn-glass p-1" title="Collapse left rail">
+                      <PanelLeftClose size={11} />
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <select
-                className="glass-input text-[11px] w-full"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                disabled={isRunning}
-              >
-                {models.length === 0 && <option value="">No ONNX models found</option>}
-                {models.map((m) => (
-                  <option key={m} value={m}>
-                    {m.replace(/_/g, " ").replace(/\.onnx$/i, "")}
-                  </option>
-                ))}
-              </select>
+                <select
+                  className="glass-input text-[11px] w-full"
+                  style={{ padding: "6px 28px 6px 10px" }}
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  disabled={isRunning}
+                >
+                  {models.length === 0 && <option value="">No ONNX models found</option>}
+                  {models.map((m) => (
+                    <option key={m} value={m}>
+                      {(m.split(/[\\/]/).pop() || m).replace(/_/g, " ").replace(/\.onnx$/i, "")}
+                    </option>
+                  ))}
+                </select>
+
+                {modelsDir && (
+                  <div className="flex items-center justify-between gap-1 text-[9.5px]" style={{ color: "var(--color-text-muted)" }}>
+                    <span className="truncate font-mono" title={modelsDir}>
+                      {modelsDir}
+                    </span>
+                    {customModelsDirRef.current && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          customModelsDirRef.current = false;
+                          loadModels(settings.default_models_dir || undefined);
+                        }}
+                        className="shrink-0 text-[#32D5E8] hover:underline bg-transparent border-0 cursor-pointer p-0 text-[9.5px]"
+                      >
+                        Auto
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {models.length === 0 && (
+                  <div
+                    className="p-2 rounded-lg text-[10px] space-y-1.5"
+                    style={{ background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)", color: "var(--color-text-secondary)" }}
+                  >
+                    <p className="leading-snug">No ONNX detector weights found in folder.</p>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={pickOnnxFile}
+                        className="flex-1 py-1 px-2 rounded-md text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                        style={{
+                          background: "var(--color-surface-3)",
+                          color: "var(--color-text-primary)",
+                          border: "1px solid var(--color-border-default)",
+                        }}
+                      >
+                        <FilePlus size={10} /> Pick .onnx
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/llm?tab=pathology")}
+                        className="flex-1 py-1 px-2 rounded-md text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                        style={{
+                          background: "rgba(50, 213, 232, 0.14)",
+                          color: "#32D5E8",
+                          border: "1px solid rgba(50, 213, 232, 0.25)",
+                        }}
+                      >
+                        <ExternalLink size={10} /> AI Models
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--color-text-secondary)" }}>
                 <span className="flex items-center gap-1.5">
@@ -785,31 +1064,49 @@ export default function MultiSlide() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-3 pt-1">
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-[9px] font-bold uppercase" style={{ color: "var(--color-text-muted)" }}>Conf</span>
+                    <span className="text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Conf</span>
                     <span className="text-[11px] font-bold font-mono text-[#32D5E8]">{confidence}%</span>
                   </div>
-                  <input type="range" min={10} max={95} value={confidence} onChange={(e) => setConfidence(+e.target.value)} className="w-full" />
+                  <input type="range" min={10} max={95} value={confidence} onChange={(e) => setConfidence(+e.target.value)} className="w-full accent-[#32D5E8] cursor-pointer" />
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-[9px] font-bold uppercase" style={{ color: "var(--color-text-muted)" }}>NMS</span>
+                    <span className="text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>NMS</span>
                     <span className="text-[11px] font-bold font-mono text-[#32D5E8]">{nms}%</span>
                   </div>
-                  <input type="range" min={10} max={90} value={nms} onChange={(e) => setNms(+e.target.value)} className="w-full" />
+                  <input type="range" min={10} max={90} value={nms} onChange={(e) => setNms(+e.target.value)} className="w-full accent-[#32D5E8] cursor-pointer" />
                 </div>
               </div>
 
-              {/* Tiling Toggle */}
-              <div className="pt-1 space-y-1.5" style={{ borderTop: "1px solid var(--color-border-subtle)" }}>
-                <label className="flex items-center justify-between text-[11px] cursor-pointer" style={{ color: "var(--color-text-primary)" }}>
-                  <span className="flex items-center gap-1.5">
+              {/* Tiling Toggle (theme-matched switch instead of bright white checkbox) */}
+              <div className="pt-2 space-y-1.5" style={{ borderTop: "1px solid var(--color-border-subtle)" }}>
+                <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--color-text-primary)" }}>
+                  <span className="flex items-center gap-1.5 cursor-pointer" onClick={() => setTiled((t) => !t)}>
                     <Grid size={12} className="text-[#32D5E8]" /> Tiled High-Res Scan
                   </span>
-                  <input type="checkbox" checked={tiled} onChange={(e) => setTiled(e.target.checked)} />
-                </label>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={tiled}
+                    onClick={() => setTiled((t) => !t)}
+                    className="relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
+                    style={{
+                      background: tiled ? "rgba(50, 213, 232, 0.25)" : "var(--color-surface-3)",
+                      borderColor: tiled ? "#32D5E8" : "var(--color-border-default)",
+                    }}
+                  >
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full transition-transform"
+                      style={{
+                        transform: tiled ? "translateX(14px)" : "translateX(2px)",
+                        background: tiled ? "#32D5E8" : "var(--color-text-muted)",
+                      }}
+                    />
+                  </button>
+                </div>
                 {tiled && (
                   <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--color-text-secondary)" }}>
                     <span>Tile Window</span>
@@ -851,15 +1148,15 @@ export default function MultiSlide() {
                   Drop slides or folders here
                 </div>
                 <div className="text-[9px]" style={{ color: "var(--color-text-muted)" }}>
-                  PNG, JPG, TIFF, BMP, WebP
+                  PNG, JPG, TIFF, SVS, NDPI, BMP
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                <button onClick={addImages} className="btn-glass py-1.5 text-[10px] font-semibold flex items-center justify-center gap-1">
-                  <Plus size={11} /> Add Files
+                <button onClick={addImages} className="btn-glass py-1.5 px-2 text-[10.5px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap">
+                  <Plus size={11} className="shrink-0" /> Add Files
                 </button>
-                <button onClick={addFolder} className="btn-glass py-1.5 text-[10px] font-semibold flex items-center justify-center gap-1">
-                  <FolderOpen size={11} /> Add Folder
+                <button onClick={addFolder} className="btn-glass py-1.5 px-2 text-[10.5px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap">
+                  <FolderOpen size={11} className="shrink-0" /> Add Folder
                 </button>
               </div>
               {images.length > 0 && (
@@ -873,30 +1170,41 @@ export default function MultiSlide() {
               )}
             </div>
 
-            {/* Run / Stop Button */}
-            <div className="flex gap-2">
-              <button
-                onClick={startBatchDetection}
-                disabled={isRunning || images.length === 0 || !selectedModel}
-                className="btn-accent flex-1 flex items-center justify-center gap-2 text-[12px] font-bold py-3 rounded-xl disabled:opacity-45"
-              >
-                {isRunning ? (
-                  <>
-                    <Loader2 size={15} className="animate-spin" /> Running {progressPct}%
-                  </>
-                ) : (
-                  <>
-                    <Play size={15} fill="currentColor" /> Start Batch Scan
-                  </>
-                )}
-              </button>
-              {isRunning && (
+            {/* Run / Retry / Stop Buttons */}
+            <div className="space-y-2">
+              <div className="flex gap-2">
                 <button
-                  onClick={stopBatchDetection}
-                  className="px-3 rounded-xl bg-[#F16B75] text-white font-bold text-[11px] border-0 cursor-pointer flex items-center gap-1"
-                  title="Stop after current slide"
+                  onClick={() => startBatchDetection(false)}
+                  disabled={isRunning || images.length === 0 || !selectedModel}
+                  className="btn-accent flex-1 flex items-center justify-center gap-2 text-[12px] font-bold py-3 rounded-xl disabled:opacity-45"
                 >
-                  <StopIcon size={13} /> Stop
+                  {isRunning ? (
+                    <>
+                      <Loader2 size={15} className="animate-spin" /> Running {progressPct}%
+                    </>
+                  ) : (
+                    <>
+                      <Play size={15} fill="currentColor" /> {completedCount > 0 ? "Re-scan All" : "Start Batch Scan"}
+                    </>
+                  )}
+                </button>
+                {isRunning && (
+                  <button
+                    onClick={stopBatchDetection}
+                    className="px-3 rounded-xl bg-[#F16B75] text-white font-bold text-[11px] border-0 cursor-pointer flex items-center gap-1"
+                    title="Stop after current slide or tile"
+                  >
+                    <StopIcon size={13} /> Stop
+                  </button>
+                )}
+              </div>
+              {!isRunning && completedCount > 0 && pendingOrFailedCount > 0 && (
+                <button
+                  onClick={() => startBatchDetection(true)}
+                  disabled={!selectedModel}
+                  className="btn-glass w-full py-2 text-[11px] font-semibold flex items-center justify-center gap-1.5 text-[#32D5E8]"
+                >
+                  <RotateCcw size={12} /> Run Pending / Retry Failed ({pendingOrFailedCount})
                 </button>
               )}
             </div>
@@ -918,22 +1226,44 @@ export default function MultiSlide() {
                 </p>
               </div>
             )}
-          </div>
+            </div>
+          )}
 
           {/* Center Main Workspace: Unified Queue + Results (Table or Contact Sheet Grid) */}
           <div className="flex-1 glass-panel p-3 flex flex-col min-w-0 min-h-0">
             {/* Toolbar */}
             <div className="flex items-center justify-between gap-2 pb-2.5 flex-wrap" style={{ borderBottom: "1px solid var(--color-border-subtle)" }}>
               <div className="flex items-center gap-2 flex-wrap">
-                {/* Search */}
+                {leftCollapsed && (
+                  <button
+                    onClick={() => setLeftCollapsed(false)}
+                    className="btn-glass px-2 py-1 text-[10.5px] font-semibold flex items-center gap-1 text-[#32D5E8]"
+                    title="Expand Batch Controls"
+                  >
+                    <PanelLeftOpen size={12} /> Controls
+                  </button>
+                )}
+                {/* Search (explicit paddingLeft prevents .glass-input padding shorthand from overlapping Search icon) */}
                 <div className="relative">
-                  <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: "var(--color-text-muted)" }} />
+                  <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 z-10" style={{ color: "var(--color-text-muted)" }} />
                   <input
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter slides..."
-                    className="glass-input pl-7 pr-2.5 py-1 text-[11px] w-40"
+                    className="glass-input text-[11px] w-44"
+                    style={{ paddingLeft: 28, paddingRight: searchQuery ? 24 : 10, paddingTop: 5, paddingBottom: 5 }}
                   />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 border-0 bg-transparent p-0 cursor-pointer"
+                      style={{ color: "var(--color-text-muted)" }}
+                      title="Clear search"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Filter Pills */}
@@ -949,7 +1279,7 @@ export default function MultiSlide() {
                     <button
                       key={f.id}
                       onClick={() => setFilterMode(f.id)}
-                      className="px-2 py-1 rounded-md text-[10px] font-semibold border-0 cursor-pointer"
+                      className="px-2 py-1 rounded-md text-[10px] font-semibold border-0 cursor-pointer whitespace-nowrap"
                       style={{
                         background: filterMode === f.id ? "rgba(50, 213, 232, 0.16)" : "transparent",
                         color: filterMode === f.id ? "#32D5E8" : "var(--color-text-secondary)",
@@ -964,7 +1294,8 @@ export default function MultiSlide() {
                 <select
                   value={sortKey}
                   onChange={(e) => setSortKey(e.target.value as SortKey)}
-                  className="glass-input py-1 px-2 text-[10px]"
+                  className="glass-input text-[10.5px]"
+                  style={{ width: "auto", padding: "5px 26px 5px 10px" }}
                   title="Sort slides"
                 >
                   <option value="queue">Order: Queue</option>
@@ -974,9 +1305,9 @@ export default function MultiSlide() {
                 </select>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 {/* View Toggle */}
-                <div className="flex rounded-lg p-0.5" style={{ background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)" }}>
+                <div className="flex rounded-lg p-0.5 shrink-0" style={{ background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)" }}>
                   <button
                     onClick={() => setViewMode("table")}
                     className="p-1.5 rounded border-0 cursor-pointer"
@@ -1004,14 +1335,14 @@ export default function MultiSlide() {
                 <button
                   onClick={() => exportCsv("detailed")}
                   disabled={resultsList.length === 0}
-                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 disabled:opacity-40"
+                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"
                 >
                   <Download size={11} /> CSV
                 </button>
                 <button
                   onClick={exportHtml}
                   disabled={resultsList.length === 0}
-                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 text-[#20C997] border-[#20C997]/30 disabled:opacity-40"
+                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 whitespace-nowrap shrink-0 text-[#20C997] border-[#20C997]/30 disabled:opacity-40"
                   title="Export interactive cohort HTML report with live confidence slider, stacked charts & slide inspector"
                 >
                   <FileCode2 size={11} /> HTML Report
@@ -1019,7 +1350,7 @@ export default function MultiSlide() {
                 <button
                   onClick={() => setShowDashboardModal(true)}
                   disabled={resultsList.length === 0}
-                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 text-[#32D5E8] disabled:opacity-40"
+                  className="btn-glass flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 whitespace-nowrap shrink-0 text-[#32D5E8] disabled:opacity-40"
                 >
                   <LayoutGrid size={11} /> Cohort Dashboard
                 </button>
@@ -1040,16 +1371,16 @@ export default function MultiSlide() {
                 </div>
               </div>
             ) : viewMode === "table" ? (
-              <div className="flex-1 overflow-y-auto min-h-0 mt-2">
-                <table className="w-full border-collapse">
-                  <thead>
+              <div className="flex-1 overflow-auto custom-scrollbar min-h-0 mt-2 pr-1 pb-1">
+                <table className="w-full min-w-[540px] border-collapse">
+                  <thead className="sticky top-0 z-10" style={{ background: "var(--color-surface-1)" }}>
                     <tr style={{ borderBottom: "1px solid var(--color-border-default)" }}>
-                      <th className="text-left px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)", width: 34 }}>#</th>
-                      <th className="text-left px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Slide</th>
-                      <th className="text-left px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Detections & Classes</th>
-                      <th className="text-center px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Time</th>
-                      <th className="text-center px-2.5 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Status</th>
-                      <th className="text-right px-2 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)", width: 84 }}>Actions</th>
+                      <th className="text-left px-2 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)", width: 32 }}>#</th>
+                      <th className="text-left px-2 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Slide</th>
+                      <th className="text-left px-2 py-2 text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--color-text-muted)" }}>Detections</th>
+                      <th className="text-center px-2 py-2 text-[9px] font-bold uppercase tracking-wider whitespace-nowrap" style={{ color: "var(--color-text-muted)", width: 68 }}>Time</th>
+                      <th className="text-center px-2 py-2 text-[9px] font-bold uppercase tracking-wider whitespace-nowrap" style={{ color: "var(--color-text-muted)", width: 72 }}>Status</th>
+                      <th className="text-right px-2 py-2 text-[9px] font-bold uppercase tracking-wider whitespace-nowrap" style={{ color: "var(--color-text-muted)", width: 82 }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1068,11 +1399,11 @@ export default function MultiSlide() {
                             background: isSel ? "rgba(50, 213, 232, 0.08)" : "transparent",
                           }}
                         >
-                          <td className="px-2.5 py-2 text-[11px] font-mono" style={{ color: "var(--color-text-muted)" }}>
+                          <td className="px-2 py-2 text-[11px] font-mono" style={{ color: "var(--color-text-muted)" }}>
                             {queueIdx + 1}
                           </td>
-                          <td className="px-2.5 py-2">
-                            <div className="flex items-center gap-2.5">
+                          <td className="px-2 py-2">
+                            <div className="flex items-center gap-2">
                               {img.preview ? (
                                 <img
                                   src={img.preview}
@@ -1089,16 +1420,16 @@ export default function MultiSlide() {
                                 </div>
                               )}
                               <div className="min-w-0">
-                                <div className="text-[11px] font-semibold truncate max-w-[190px]" style={{ color: "var(--color-text-primary)" }}>
+                                <div className="text-[11px] font-semibold truncate max-w-[140px]" style={{ color: "var(--color-text-primary)" }} title={img.name}>
                                   {img.name}
                                 </div>
-                                <div className="text-[9px] font-mono" style={{ color: "var(--color-text-muted)" }}>
-                                  {img.width ? `${img.width}×${img.height}` : "…"}
+                                <div className="text-[9.5px] font-mono whitespace-nowrap" style={{ color: "var(--color-text-muted)" }}>
+                                  {img.width ? `${img.width}×${img.height} px` : "Loading…"}
                                 </div>
                               </div>
                             </div>
                           </td>
-                          <td className="px-2.5 py-2">
+                          <td className="px-2 py-2">
                             {res ? (
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span
@@ -1113,7 +1444,7 @@ export default function MultiSlide() {
                                 {clsSummary.slice(0, 3).map((cs) => (
                                   <span
                                     key={cs.class_name}
-                                    className="text-[9px] px-1.5 py-0.5 rounded font-medium"
+                                    className="text-[9px] px-1.5 py-0.5 rounded font-medium whitespace-nowrap"
                                     style={{ background: `${cs.color}20`, color: cs.color }}
                                   >
                                     {cs.class_name}: {cs.count}
@@ -1124,7 +1455,7 @@ export default function MultiSlide() {
                               <span className="text-[11px]" style={{ color: "var(--color-text-muted)" }}>—</span>
                             )}
                           </td>
-                          <td className="px-2.5 py-2 text-center font-mono text-[11px]" style={{ color: "var(--color-text-secondary)" }}>
+                          <td className="px-2 py-2 text-center font-mono text-[11px] whitespace-nowrap" style={{ color: "var(--color-text-secondary)" }}>
                             {res ? (
                               <span className="inline-flex items-center gap-1">
                                 <Clock size={10} style={{ color: "var(--color-text-muted)" }} />
@@ -1134,7 +1465,7 @@ export default function MultiSlide() {
                               "—"
                             )}
                           </td>
-                          <td className="px-2.5 py-2 text-center">{statusBadge(img)}</td>
+                          <td className="px-2 py-2 text-center">{statusBadge(img)}</td>
                           <td className="px-2 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center gap-0.5">
                               <button
@@ -1171,7 +1502,7 @@ export default function MultiSlide() {
               </div>
             ) : (
               /* Visual Contact Sheet Grid */
-              <div className="flex-1 overflow-y-auto min-h-0 mt-2.5 grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-2.5 content-start pr-1">
+              <div className="flex-1 overflow-y-auto custom-scrollbar min-h-0 mt-2.5 grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-2.5 content-start pr-1">
                 {displayedImages.map((img) => {
                   const res = resultsMap[img.path];
                   const isSel = selectedPath === img.path;
@@ -1186,11 +1517,27 @@ export default function MultiSlide() {
                         border: isSel ? "1.5px solid #32D5E8" : "1px solid var(--color-border-subtle)",
                       }}
                     >
-                      <div className="relative h-28 bg-[#060911] flex items-center justify-center overflow-hidden">
+                      <div
+                        className="relative h-28 flex items-center justify-center overflow-hidden group/thumb"
+                        style={{ background: "var(--color-surface-2)" }}
+                      >
                         {img.preview ? (
                           <img src={img.preview} alt="" className="w-full h-full object-cover" />
                         ) : (
                           <ImageIcon size={24} style={{ color: "var(--color-text-muted)" }} />
+                        )}
+                        {!isRunning && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeSlide(img.path);
+                            }}
+                            title="Remove slide"
+                            className="opacity-0 group-hover/thumb:opacity-100 absolute top-1.5 left-1.5 w-5 h-5 rounded-full flex items-center justify-center bg-black/70 text-rose-400 hover:bg-rose-500 hover:text-white transition-all"
+                          >
+                            <X size={11} />
+                          </button>
                         )}
                         {res && (
                           <span
@@ -1239,9 +1586,11 @@ export default function MultiSlide() {
             <SlideInspector
               slide={selectedSlide}
               result={resultsMap[selectedSlide.path]}
+              defaultConf={confidence}
+              defaultNms={nms}
               onClose={() => setSelectedPath(null)}
               onUpdateResultBoxes={handleUpdateResultBoxes}
-              onOpenInDetection={() => navigate("/detection")}
+              onOpenInDetection={(path) => navigate("/detection", { state: { slidePath: path } })}
               onNotify={(msg, isErr) => (isErr ? notif.error(msg) : notif.success(msg))}
             />
           )}
@@ -1252,6 +1601,7 @@ export default function MultiSlide() {
         <BatchDashboardModal
           results={resultsList}
           onClose={() => setShowDashboardModal(false)}
+          onSelectSlidePath={(path) => setSelectedPath(path)}
           onSelectSlideIndex={(idx) => {
             if (idx >= 0 && idx < resultsList.length) {
               setSelectedPath(resultsList[idx].file_path);

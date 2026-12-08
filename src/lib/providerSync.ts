@@ -7,7 +7,13 @@ import type { Model, ModelProvider } from '@/types'
 import type { ModelInfo } from '@/pages/llm/types'
 
 type ApiProvidersConfig = {
-  providers: Array<{ id: string; api_key?: string }>
+  providers: Array<{
+    id: string
+    provider_id?: string
+    api_key?: string
+    base_url?: string
+    selected_model?: string
+  }>
 }
 
 let syncing = false
@@ -83,12 +89,22 @@ export async function syncProvidersWithBackend(): Promise<void> {
     const KEY_MASK =
       '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022'
     let apiProviderKeys: Record<string, string> = {}
+    const apiProviderMeta: Record<string, { base_url?: string; selected_model?: string }> = {}
     try {
       const apiConfig =
         await invoke<ApiProvidersConfig>('llm_get_api_providers')
       for (const p of apiConfig.providers ?? []) {
-        if (p.api_key === KEY_MASK) {
-          apiProviderKeys[p.id] = KEY_MASK
+        const keysFor = [p.id, p.provider_id].filter(
+          (k): k is string => typeof k === 'string' && k.length > 0
+        )
+        for (const k of keysFor) {
+          if (p.api_key === KEY_MASK) {
+            apiProviderKeys[k] = KEY_MASK
+          }
+          apiProviderMeta[k] = {
+            base_url: p.base_url,
+            selected_model: p.selected_model,
+          }
         }
       }
     } catch {
@@ -100,12 +116,27 @@ export async function syncProvidersWithBackend(): Promise<void> {
     const remoteProviders: ModelProvider[] = predefinedProviders.map((p) => {
       const existing = existingMap.get(p.provider)
       const hasKey = !!apiProviderKeys[p.provider]
+      const meta = apiProviderMeta[p.provider]
+      const mergedModels = existing?.models?.length ? existing.models : [...p.models]
+      if (
+        meta?.selected_model &&
+        !mergedModels.some((m) => m.id === meta.selected_model)
+      ) {
+        mergedModels.unshift({
+          id: meta.selected_model,
+          name: meta.selected_model,
+          provider: p.provider,
+          version: '1.0',
+          capabilities: ['completion'],
+        })
+      }
       return {
         ...p,
+        base_url: meta?.base_url?.trim() || existing?.base_url || p.base_url,
         api_key: hasKey
           ? apiProviderKeys[p.provider]
           : existing?.api_key || p.api_key,
-        models: existing?.models?.length ? existing.models : p.models,
+        models: mergedModels,
       }
     })
 

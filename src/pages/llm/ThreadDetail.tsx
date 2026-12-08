@@ -76,8 +76,11 @@ import {
 } from '@/utils/error'
 import { useTranslation } from '@/i18n/react-i18next-compat'
 import { Button } from '@/components/ui/button'
-import { IconAlertCircle, IconRefresh, IconLoader2 } from '@tabler/icons-react'
-import { Sliders, Download, MessageSquarePlus, Cpu, Sparkles, Check, PanelLeft, Microscope } from 'lucide-react'
+import { IconAlertCircle, IconRefresh, IconLoader2, IconWifiOff } from '@tabler/icons-react'
+import { Sliders, Download, MessageSquarePlus, Cpu, Sparkles, Check, PanelLeft, Microscope, Settings2, X } from 'lucide-react'
+import { toast } from 'sonner'
+import { classifyChatError, isLocalProviderName } from '@/lib/networkError'
+import { syncProvidersWithBackend } from '@/lib/providerSync'
 import { useWorkspaceChatBridge, formatSlideContextForSystemPrompt } from '@/hooks/useWorkspaceChatBridge'
 import { useAssistant } from '@/hooks/useAssistant'
 import { usePrompt } from '@/hooks/usePrompt'
@@ -144,7 +147,15 @@ function ThreadDetail({
   const { threadId: rawThreadId } = useParams<{ threadId: string }>()
   const threadId = rawThreadId ?? ''
   const [searchParams] = useSearchParams()
-  const searchThreadModel = searchParams.get('threadModel') ? JSON.parse(searchParams.get('threadModel')!) as ThreadModel : undefined
+  const searchThreadModel = useMemo(() => {
+    const raw = searchParams.get('threadModel')
+    if (!raw) return undefined
+    try {
+      return JSON.parse(raw) as ThreadModel
+    } catch {
+      return undefined
+    }
+  }, [searchParams])
   const fontSize = useInterfaceSettings((state) => state.fontSize)
   const messageZoom = useInterfaceSettings((state) => state.messageZoom)
   const setCurrentThreadId = useThreads((state) => state.setCurrentThreadId)
@@ -231,6 +242,25 @@ function ThreadDetail({
   const [pendingContinueMessage, setPendingContinueMessage] =
     useState<UIMessage | null>(null)
   const [contextLimitError, setContextLimitError] = useState<Error | null>(null)
+  const [unattachedError, setUnattachedError] = useState<string | null>(null)
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  )
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true)
+    const onOffline = () => setIsOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
+
+  useEffect(() => {
+    void syncProvidersWithBackend().catch(() => {})
+  }, [])
   // Per-thread so the shimmer survives navigating away and back while the
   // embedding run is still in flight.
   const processingEmbeddings = useAppState(
@@ -766,7 +796,14 @@ function ThreadDetail({
 
   // Load messages on mount or threadId change (guarded against infinite re-render)
   useEffect(() => {
-    if (!threadId || currentThread.current === threadId) return;
+    setUnattachedError(null)
+    if (!threadId) {
+      currentThread.current = undefined
+      setChatMessages([])
+      setContextLimitError(null)
+      return
+    }
+    if (currentThread.current === threadId) return
 
     const existingSession = useChatSessions.getState().sessions[threadId];
     if (existingSession?.isStreaming) return;
@@ -776,7 +813,10 @@ function ThreadDetail({
     const localMessages = useMessages.getState().getMessages(threadId);
 
     const applyMessages = (messagesToSet: ThreadMessage[]) => {
-      if (!messagesToSet || messagesToSet.length === 0) return;
+      if (!messagesToSet || messagesToSet.length === 0) {
+        setChatMessages([]);
+        return;
+      }
 
       const emptyAssistantIds = messagesToSet
         .filter((m) => tissueMessageIsEmpty(m as unknown as TissueMessage))
@@ -811,10 +851,12 @@ function ThreadDetail({
     if (localMessages && localMessages.length > 0) {
       applyMessages(localMessages);
     } else {
+      setChatMessages([]);
       serviceHub
         .messages()
         .fetchMessages(threadId)
         .then((fetchedMessages) => {
+          if (currentThread.current !== threadId) return;
           if (fetchedMessages && fetchedMessages.length > 0) {
             applyMessages(fetchedMessages);
           }
@@ -994,6 +1036,9 @@ function ThreadDetail({
           }
         } catch (error) {
           console.error('Failed to process attachments:', error)
+          const msg = error instanceof Error ? error.message : String(error)
+          toast.error('Failed to process attachments', { description: msg })
+          setUnattachedError(`Failed to process attachments: ${msg}`)
           // Remove the preview message on failure
           if (hasDocuments) {
             setChatMessages((prev) =>
@@ -1101,20 +1146,19 @@ function ThreadDetail({
   )
 
   // Check for and send initial message from sessionStorage
-  const initialMessageSentRef = useRef(false)
+  const lastSentInitialThreadRef = useRef<string | null>(null)
 
   useEffect(() => {
-    // Prevent duplicate sends
-    if (initialMessageSentRef.current) return
+    if (!threadId || lastSentInitialThreadRef.current === threadId) return
 
     const initialMessageKey = `${SESSION_STORAGE_PREFIX.INITIAL_MESSAGE}${threadId}`
 
     const storedMessage = sessionStorage.getItem(initialMessageKey)
 
     if (storedMessage) {
-      // Mark as sent immediately to prevent duplicate sends
+      // Mark as sent immediately for this threadId to prevent duplicate sends
       sessionStorage.removeItem(initialMessageKey)
-      initialMessageSentRef.current = true
+      lastSentInitialThreadRef.current = threadId
 
       // Process message asynchronously
       ;(async () => {
@@ -1175,6 +1219,7 @@ function ThreadDetail({
       text: string,
       files?: Array<{ type: string; mediaType: string; url: string }>
     ) => {
+      setUnattachedError(null)
       clearBannerErrors()
       await processAndSendMessage(text, files)
     },
@@ -1548,6 +1593,8 @@ function ThreadDetail({
   // before streaming starts).
   useEffect(() => {
     if (!error) return
+    const errMessage =
+      error instanceof Error ? error.message : String(error || 'Error')
     let targetId: string | undefined
     let lastUserIdx = -1
     for (let i = chatMessages.length - 1; i >= 0; i--) {
@@ -1565,9 +1612,11 @@ function ThreadDetail({
     if (!targetId && lastUserIdx >= 0) {
       targetId = chatMessages[lastUserIdx].id
     }
-    if (!targetId) return
-    const errMessage =
-      error instanceof Error ? error.message : String(error || 'Error')
+    if (!targetId) {
+      setUnattachedError(errMessage)
+      return
+    }
+    setUnattachedError(null)
     // Context overflow is owned by the global "Increase Context Size" banner;
     // a per-message Regenerate would just re-overflow the same prompt.
     if (isContextOverflowMessage(errMessage)) {
@@ -1624,7 +1673,7 @@ function ThreadDetail({
       (thread?.model
         ? {
             id: thread.model.id,
-            name: thread.title,
+            name: thread.model.id,
             provider: thread.model.provider ?? '',
           }
         : undefined),
@@ -1752,6 +1801,27 @@ function ThreadDetail({
     return null
   }, [chatMessages])
 
+  const classifiedUnattachedError = useMemo(
+    () =>
+      unattachedError ? classifyChatError(unattachedError, selectedProvider) : null,
+    [unattachedError, selectedProvider]
+  )
+
+  const showOfflineCloudBanner =
+    !isOnline && Boolean(selectedProvider) && !isLocalProviderName(selectedProvider)
+
+  const handleSwitchToLocalModel = useCallback(() => {
+    const state = useModelProvider.getState()
+    const localProv = state.getProviderByName('llamacpp')
+    const firstLocal = localProv?.models?.[0]
+    if (firstLocal) {
+      state.selectModelProvider('llamacpp', firstLocal.id)
+      toast.success(`Switched to offline local model: ${firstLocal.name || firstLocal.id}`)
+    } else {
+      navigate('/llm?tab=local')
+    }
+  }, [navigate])
+
   const hasVisibleConversation =
     chatMessages.length > 0 ||
     !!pendingContinueMessage ||
@@ -1759,6 +1829,7 @@ function ThreadDetail({
     !!oomError ||
     !!backendError ||
     !!contextLimitError ||
+    !!unattachedError ||
     status === CHAT_STATUS.SUBMITTED
 
   const ctxLenConfigured =
@@ -1845,6 +1916,23 @@ function ThreadDetail({
         </div>
 
         <div className="jan-message-stream">
+          {showOfflineCloudBanner && (
+            <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs z-20 relative">
+              <div className="flex items-center gap-2 text-amber-200 min-w-0">
+                <IconWifiOff className="size-4 text-amber-400 shrink-0" />
+                <span className="truncate">
+                  You are offline. Cloud provider <strong>{selectedProvider}</strong> is unreachable until internet reconnects.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSwitchToLocalModel}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-amber-200 font-semibold text-[11px] shrink-0 cursor-pointer"
+              >
+                Use Offline Local Model
+              </button>
+            </div>
+          )}
           {!hasVisibleConversation ? (
             <div className="jan-welcome-scroll h-full w-full overflow-y-auto flex flex-col">
               <ChatWelcome />
@@ -1923,18 +2011,32 @@ function ThreadDetail({
                       )}
                     </div>
                   )}
-                  {(contextLimitError || oomError || backendError) && (
-                    <div className="px-4 py-3 mx-4 my-2 rounded-lg border border-destructive/10 bg-destructive/10">
+                  {(contextLimitError || oomError || backendError || classifiedUnattachedError) && (
+                    <div className="px-4 py-3 mx-4 my-2 rounded-lg border border-destructive/20 bg-destructive/10">
                       <div className="flex items-start gap-3">
                         <IconAlertCircle className="size-5 text-destructive shrink-0 mt-0.5" />
-                        <div className="flex-1">
-                          <p className="text-sm font-medium text-destructive mb-1">
-                            {oomError
-                              ? 'llama.cpp ran out of memory'
-                              : backendError
-                                ? 'GGML backend encountered an error'
-                                : 'Model ran out of context size'}
-                          </p>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-sm font-medium text-destructive mb-1">
+                              {oomError
+                                ? 'llama.cpp ran out of memory'
+                                : backendError
+                                  ? 'GGML backend encountered an error'
+                                  : contextLimitError
+                                    ? 'Model ran out of context size'
+                                    : classifiedUnattachedError?.title || 'Request failed'}
+                            </p>
+                            {classifiedUnattachedError && !oomError && !backendError && !contextLimitError && (
+                              <button
+                                type="button"
+                                aria-label="Dismiss error"
+                                onClick={() => setUnattachedError(null)}
+                                className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                              >
+                                <X className="size-4" />
+                              </button>
+                            )}
+                          </div>
                           <div className="table table-fixed w-full">
                             <span
                               className={
@@ -1945,9 +2047,16 @@ function ThreadDetail({
                               }
                               style={{ wordWrap: 'break-word' }}
                             >
-                              {oomError ?? backendError ?? contextBannerMessage}
+                              {oomError ??
+                                backendError ??
+                                (contextLimitError ? contextBannerMessage : classifiedUnattachedError?.message)}
                             </span>
                           </div>
+                          {classifiedUnattachedError && !oomError && !backendError && !contextLimitError && (
+                            <p className="mt-1.5 text-xs text-muted-foreground/85">
+                              {classifiedUnattachedError.hint}
+                            </p>
+                          )}
                           {oomError && (
                             <ul className="mt-2 list-disc pl-5 text-xs text-muted-foreground space-y-0.5">
                               <li>Reduce context size (ctx-size)</li>
@@ -1956,40 +2065,65 @@ function ThreadDetail({
                               <li>Use a smaller / more quantized model</li>
                             </ul>
                           )}
-                          {((error ?? contextLimitError)?.message
-                            ?.toLowerCase()
-                            .includes('context') &&
-                            ((error ?? contextLimitError)?.message
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            {((error ?? contextLimitError)?.message
                               ?.toLowerCase()
-                              .includes('size') ||
-                              (error ?? contextLimitError)?.message
+                              .includes('context') &&
+                              ((error ?? contextLimitError)?.message
                                 ?.toLowerCase()
-                                .includes('length') ||
-                              (error ?? contextLimitError)?.message
-                                ?.toLowerCase()
-                                .includes('limit'))) ||
-                          (error ?? contextLimitError)?.message ===
-                            OUT_OF_CONTEXT_SIZE ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="mt-3"
-                              onClick={handleContextSizeIncrease}
-                            >
-                              <IconAlertCircle className="size-4 mr-2" />
-                              Increase Context Size
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="mt-3"
-                              onClick={() => handleRegenerate()}
-                            >
-                              <IconRefresh className="size-4 mr-2" />
-                              {oomError || backendError ? 'Reload' : 'Regenerate'}
-                            </Button>
-                          )}
+                                .includes('size') ||
+                                (error ?? contextLimitError)?.message
+                                  ?.toLowerCase()
+                                  .includes('length') ||
+                                (error ?? contextLimitError)?.message
+                                  ?.toLowerCase()
+                                  .includes('limit'))) ||
+                            (error ?? contextLimitError)?.message ===
+                              OUT_OF_CONTEXT_SIZE ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={handleContextSizeIncrease}
+                              >
+                                <IconAlertCircle className="size-4 mr-2" />
+                                Increase Context Size
+                              </Button>
+                            ) : (
+                              (oomError || backendError || classifiedUnattachedError?.retryable) && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    setUnattachedError(null)
+                                    handleRegenerate()
+                                  }}
+                                >
+                                  <IconRefresh className="size-4 mr-2" />
+                                  {oomError || backendError ? 'Reload' : 'Retry'}
+                                </Button>
+                              )
+                            )}
+                            {classifiedUnattachedError?.actionType === 'provider_settings' && selectedProvider && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => navigate(`/settings/providers/${selectedProvider}`)}
+                              >
+                                <Settings2 className="size-4 mr-2" />
+                                Provider Settings
+                              </Button>
+                            )}
+                            {classifiedUnattachedError?.actionType === 'local_models' && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => navigate('/llm?tab=local')}
+                              >
+                                <Cpu className="size-4 mr-2" />
+                                Local Engine / Models
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>

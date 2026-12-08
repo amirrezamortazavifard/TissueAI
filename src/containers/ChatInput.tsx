@@ -517,29 +517,37 @@ const ChatInput = memo(function ChatInput({
 
         setCurrentAssistant(assistant)
 
-        const newThread = await createThread(
-          {
-            id: selectedModel?.id ?? defaultModel(selectedProvider),
-            provider: selectedProvider,
-          },
-          prompt, // Use prompt as thread title
-          assistant,
-          projectMetadata
-        )
+        try {
+          const newThread = await createThread(
+            {
+              id: selectedModel?.id ?? defaultModel(selectedProvider),
+              provider: selectedProvider,
+            },
+            prompt, // Use prompt as thread title
+            assistant,
+            projectMetadata
+          )
 
-        // Transfer agent mode from home screen to the new thread
-        if (isAgentMode) {
-          useAgentMode.getState().setAgentMode(newThread.id, true)
-          useAgentMode.getState().removeThread(agentModeKey)
+          // Transfer agent mode from home screen to the new thread
+          if (isAgentMode) {
+            useAgentMode.getState().setAgentMode(newThread.id, true)
+            useAgentMode.getState().removeThread(agentModeKey)
+          }
+
+          // Store the initial message for the new thread
+          sessionStorage.setItem(
+            `${SESSION_STORAGE_PREFIX.INITIAL_MESSAGE}${newThread.id}`,
+            JSON.stringify(messagePayload)
+          )
+
+          navigate(`/agent-workspace/${newThread.id}`)
+        } catch (err) {
+          console.error('Failed to create conversation:', err)
+          setMessage(
+            `Failed to start conversation: ${err instanceof Error ? err.message : String(err)}`
+          )
+          return
         }
-
-        // Store the initial message for the new thread
-        sessionStorage.setItem(
-          `${SESSION_STORAGE_PREFIX.INITIAL_MESSAGE}${newThread.id}`,
-          JSON.stringify(messagePayload)
-        )
-
-        navigate(`/agent-workspace/${newThread.id}`)
       }
 
       setPrompt('')
@@ -2762,10 +2770,19 @@ const ChatInput = memo(function ChatInput({
 
       {message && (
         <div className="-mt-0.5 mx-2 pb-2 px-3 pt-1.5 rounded-b-lg text-xs text-destructive transition-all duration-200 ease-in-out">
-          <div className="flex items-center gap-1 justify-between">
-            {message}
+          <div className="flex items-center gap-2 justify-between">
+            <span className="min-w-0 flex-1">{message}</span>
+            {!selectedModel && (
+              <button
+                type="button"
+                onClick={() => navigate('/llm')}
+                className="px-2 py-0.5 rounded bg-destructive/15 hover:bg-destructive/25 text-destructive font-medium text-[11px] shrink-0 cursor-pointer"
+              >
+                Open Model Manager
+              </button>
+            )}
             <IconX
-              className="size-3 text-muted-foreground cursor-pointer"
+              className="size-3 text-muted-foreground cursor-pointer shrink-0"
               onClick={() => {
                 setMessage('')
                 // Reset file input to allow re-uploading the same file

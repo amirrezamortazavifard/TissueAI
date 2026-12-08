@@ -1,6 +1,11 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
+import { defaultExportPath } from "../../lib/exportPath";
+import { useAppSettings } from "../../hooks/useAppSettings";
+import { buildWorklistHtmlReport } from "./worklistHtmlReport";
 import {
   ClipboardList,
   Plus,
@@ -17,6 +22,7 @@ import {
   BookOpen,
   Cpu,
   X,
+  FileCode2,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import type {
@@ -73,32 +79,69 @@ const SPECIALTY_DOMAINS = [
   "General / Research",
 ];
 
+interface WorklistSessionState {
+  activeView: WorklistView;
+  searchQuery: string;
+  priorityFilter: "all" | CasePriority;
+  sortBy: "modified" | "created" | "accession";
+  createOpen: boolean;
+  form: CreateCaseInput;
+}
+
 export default function WorklistPage() {
   const navigate = useNavigate();
   const notif = useNotification();
+  const appSettings = useAppSettings((s) => s.settings);
+  const initialSession = useRef(
+    getSessionValue<Partial<WorklistSessionState>>("page:worklist", {})
+  ).current;
 
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<WorklistView>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [priorityFilter, setPriorityFilter] = useState<"all" | CasePriority>("all");
-  const [sortBy, setSortBy] = useState<"modified" | "created" | "accession">("modified");
+  const [activeView, setActiveView] = useState<WorklistView>(
+    () => initialSession.activeView ?? "all"
+  );
+  const [searchQuery, setSearchQuery] = useState<string>(
+    () => initialSession.searchQuery ?? ""
+  );
+  const [priorityFilter, setPriorityFilter] = useState<"all" | CasePriority>(
+    () => initialSession.priorityFilter ?? "all"
+  );
+  const [sortBy, setSortBy] = useState<"modified" | "created" | "accession">(
+    () => initialSession.sortBy ?? "modified"
+  );
 
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState<boolean>(
+    () => initialSession.createOpen ?? false
+  );
   const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState<CreateCaseInput>({
-    accession_number: "",
-    patient_pseudonym: "",
-    title: "",
-    specialty_domain: "Surgical Pathology",
-    priority: "routine",
-    assigned_to: "",
-    clinical_history: "",
-    clinical_indication: "",
-    ordering_department: "",
-    is_synthetic: false,
-  });
+  const [form, setForm] = useState<CreateCaseInput>(
+    () =>
+      initialSession.form ?? {
+        accession_number: "",
+        patient_pseudonym: "",
+        title: "",
+        specialty_domain: "Surgical Pathology",
+        priority: "routine",
+        assigned_to: "",
+        clinical_history: "",
+        clinical_indication: "",
+        ordering_department: "",
+        is_synthetic: false,
+      }
+  );
+
+  useEffect(() => {
+    setSessionValue<WorklistSessionState>("page:worklist", {
+      activeView,
+      searchQuery,
+      priorityFilter,
+      sortBy,
+      createOpen,
+      form,
+    });
+  }, [activeView, searchQuery, priorityFilter, sortBy, createOpen, form]);
 
   const loadCases = useCallback(async () => {
     setLoading(true);
@@ -248,6 +291,21 @@ export default function WorklistPage() {
     }
   };
 
+  const handleExportHtmlDashboard = async () => {
+    try {
+      const outPath = await save({
+        defaultPath: defaultExportPath(appSettings.reports_dir, "worklist_cohort_report.html"),
+        filters: [{ name: "Interactive HTML Dashboard", extensions: ["html", "htm"] }],
+      });
+      if (!outPath) return;
+      const html = buildWorklistHtmlReport(cases);
+      await invoke("write_text_file", { path: outPath, content: html });
+      notif.success("Worklist Cohort HTML dashboard saved.");
+    } catch (err) {
+      notif.error(`HTML export failed: ${String(err)}`);
+    }
+  };
+
   return (
     <div className="h-full w-full overflow-y-auto p-6 space-y-5">
       {/* Header */}
@@ -267,6 +325,16 @@ export default function WorklistPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportHtmlDashboard}
+            disabled={cases.length === 0}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-[#20C997]/15 hover:bg-[#20C997]/25 text-[#20C997] border border-[#20C997]/30 transition-colors disabled:opacity-40"
+            title="Export Interactive HTML Cohort Dashboard"
+          >
+            <FileCode2 size={14} />
+            HTML Dashboard
+          </button>
           <button
             type="button"
             onClick={() => navigate("/knowledge")}

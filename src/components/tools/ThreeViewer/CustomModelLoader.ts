@@ -29,13 +29,23 @@ function normalizeLoadedObject(root: THREE.Object3D): THREE.Group {
 }
 
 /**
- * Reads a local 3D asset via Rust `read_file_bytes` and parses GLB/GLTF/OBJ/STL/PLY
+ * Reads either a bundled public URL (`/anatomy-models/...`) via `fetch` or a local
+ * 3D asset via Rust `read_file_bytes`, and parses GLB/GLTF/OBJ/STL/PLY
  * into normalized geometry chunks ready for SceneObject rendering.
  */
 export async function loadCustomThreeAsset(modelPath: string): Promise<THREE.Group> {
-  const rawBytes = await invoke<number[]>("read_file_bytes", { path: modelPath });
-  const uint8 = new Uint8Array(rawBytes);
-  const ext = modelPath.split(".").pop()?.toLowerCase() ?? "";
+  let uint8: Uint8Array;
+  if (modelPath.startsWith("/") || /^https?:\/\//i.test(modelPath)) {
+    const response = await fetch(modelPath);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch bundled 3D specimen "${modelPath}" (${response.status}).`);
+    }
+    uint8 = new Uint8Array(await response.arrayBuffer());
+  } else {
+    const rawBytes = await invoke<number[]>("read_file_bytes", { path: modelPath });
+    uint8 = new Uint8Array(rawBytes);
+  }
+  const ext = modelPath.split(".").pop()?.split("?")[0]?.toLowerCase() ?? "";
 
   if (ext === "glb" || ext === "gltf") {
     const loader = new GLTFLoader();

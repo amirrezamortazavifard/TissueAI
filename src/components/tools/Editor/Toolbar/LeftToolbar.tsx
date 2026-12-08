@@ -24,6 +24,7 @@ import {
   MapPin,
   Wand2,
   Hand,
+  FileCode2,
 } from "lucide-react";
 import { Tool } from "../Utils/types";
 
@@ -36,6 +37,7 @@ interface LeftToolbarProps {
   canRedo: boolean;
   onLoadImage: () => void;
   onSaveImage: () => void;
+  onExportHtml: () => void;
   imageLoaded: boolean;
 }
 
@@ -103,6 +105,7 @@ export default function LeftToolbar({
   canRedo,
   onLoadImage,
   onSaveImage,
+  onExportHtml,
   imageLoaded,
 }: LeftToolbarProps) {
   return (
@@ -113,6 +116,15 @@ export default function LeftToolbar({
         </button>
         <button onClick={onSaveImage} className="ed-tool-btn !w-full" title="Save Image (Ctrl+S)" disabled={!imageLoaded}>
           <Save size={14} />
+        </button>
+        <button
+          onClick={onExportHtml}
+          className="ed-tool-btn !w-full col-span-2"
+          title="Export Interactive HTML Showcase"
+          disabled={!imageLoaded}
+          style={{ color: imageLoaded ? "#32D5E8" : undefined }}
+        >
+          <FileCode2 size={14} />
         </button>
       </div>
 

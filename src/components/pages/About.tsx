@@ -22,8 +22,9 @@ import {
 } from "lucide-react";
 import Logo from "../ui/Logo";
 import { useAppSettings } from "../../hooks/useAppSettings";
-import { useAppUpdater } from "../../hooks/useAppUpdater";
+import { useAppUpdaterStore } from "../../hooks/useAppUpdater";
 import { useNotification } from "../../contexts/NotificationContext";
+import { useSessionState } from "../../lib/workspaceSession";
 
 const TECH_STACK = [
   { label: "Rust", color: "#f97316" },
@@ -57,7 +58,7 @@ export default function About() {
   const [diagOs, setDiagOs] = useState("windows / x86_64");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
-  const [showLicenses, setShowLicenses] = useState(false);
+  const [showLicenses, setShowLicenses] = useSessionState<boolean>("page:about:show_licenses", false);
 
   useEffect(() => {
     setLang(globalLang === "fa" ? "fa" : "en");
@@ -94,22 +95,28 @@ export default function About() {
     }
   };
 
-  const { checkForUpdate, updateState } = useAppUpdater();
+  const { checkForUpdate, openDialog } = useAppUpdaterStore();
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
     setUpdateMsg(null);
     try {
-      const [appHasUpdate, rt, rel] = await Promise.all([
-        checkForUpdate(true).catch(() => false),
-        invoke<{ installed: boolean; runtime_type?: string; build?: number | null }>("llm_get_runtime_info"),
-        invoke<{ build_number: number }>("llm_check_latest_release"),
+      await checkForUpdate(true);
+      const snap = useAppUpdaterStore.getState().snapshot;
+      if (snap.phase === "error" || (snap.latest_release && snap.phase !== "up_to_date")) {
+        openDialog();
+      }
+      const [rt, rel] = await Promise.all([
+        invoke<{ installed: boolean; runtime_type?: string; build?: number | null }>("llm_get_runtime_info").catch(() => null),
+        invoke<{ build_number: number }>("llm_check_latest_release").catch(() => null),
       ]);
       const appBanner =
-        appHasUpdate && updateState.updateInfo
-          ? `New TissueAI v${updateState.updateInfo.version} available! `
-          : "";
-      if (rt?.installed && rt.runtime_type === "managed" && rt.build) {
+        snap.latest_release && snap.phase !== "up_to_date"
+          ? `New TissueAI v${snap.latest_release.version} available! `
+          : snap.phase === "error" && snap.error
+            ? `${snap.error.message} `
+            : `TissueAI v${snap.current_version || appVersion} is up to date • `;
+      if (rt?.installed && rt.runtime_type === "managed" && rt.build && rel?.build_number) {
         if (rel.build_number > rt.build) {
           setUpdateMsg(
             lang === "en"
@@ -119,15 +126,15 @@ export default function About() {
         } else {
           setUpdateMsg(
             lang === "en"
-              ? `${appBanner ? appBanner : `Up to date: TissueAI v${appVersion} • `}llama.cpp b${rt.build}.`
-              : `${appBanner ? appBanner : `به‌روز است: TissueAI v${appVersion} • `}llama.cpp b${rt.build}.`
+              ? `${appBanner}llama.cpp b${rt.build}.`
+              : `${appBanner}llama.cpp b${rt.build}.`
           );
         }
       } else {
         setUpdateMsg(
           lang === "en"
-            ? `${appBanner}TissueAI v${appVersion} • Latest llama.cpp release: b${rel.build_number}.`
-            : `${appBanner}TissueAI v${appVersion} • آخرین نسخه llama.cpp: b${rel.build_number}.`
+            ? `${appBanner}${rel?.build_number ? `llama.cpp b${rel.build_number}` : ""}`.trim()
+            : `${appBanner}${rel?.build_number ? `llama.cpp b${rel.build_number}` : ""}`.trim()
         );
       }
     } catch {

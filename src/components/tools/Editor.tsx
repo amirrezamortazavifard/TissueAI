@@ -8,6 +8,11 @@ import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { defaultExportPath } from "../../lib/exportPath";
 import {
+  getSessionValue,
+  setSessionValue,
+  registerBeforeSessionFlush,
+} from "../../lib/workspaceSession";
+import {
   Tool,
   BrushType,
   Point,
@@ -52,17 +57,80 @@ import StatusBar from "./Editor/Panels/StatusBar";
 import SelectionOverlay from "./Editor/Selection/SelectionOverlay";
 import NewCanvasDialog from "./Editor/Dialogs/NewCanvasDialog";
 import ResizeDialog from "./Editor/Dialogs/ResizeDialog";
+import { buildEditorHtmlReport } from "./Editor/editorHtmlReport";
 
 const SUPPORTED_EXT = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"];
+
+interface EditorPrefsSession {
+  adjustments: ImageAdjustments;
+  tool: Tool;
+  primaryColor: string;
+  secondaryColor: string;
+  penThickness: number;
+  eraserThickness: number;
+  brushType: BrushType;
+  brushHardness: number;
+  brushOpacity: number;
+  fillColor: string;
+  strokeColor: string;
+  fontSize: number;
+  fontFamily: string;
+  fontBold: boolean;
+  fontItalic: boolean;
+  floodFillTolerance: number;
+  roundedRectRadius: number;
+  measureUnit: MeasureUnit;
+  umPerPx: number;
+  stainPreset: StainPreset;
+  customStains: CustomStainVector[];
+  recordedRois: Array<{
+    name: string;
+    shape_type: "rectangle" | "point";
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+    color: string;
+    notes?: string;
+  }>;
+  showRulers: boolean;
+  showGrid: boolean;
+  showStatusBar: boolean;
+  showRightPanel: boolean;
+}
+
+interface EditorCanvasSession {
+  imageLoaded: boolean;
+  canvasWidth: number;
+  canvasHeight: number;
+  layers: Layer[];
+  activeLayerId: string;
+  layerDataUrls: Record<string, string>;
+}
 
 export default function Editor() {
   const notif = useNotification();
   const canvasRef = useRef<DrawingCanvasHandle>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const initialPrefs = useRef(
+    getSessionValue<Partial<EditorPrefsSession>>("tab:editor", {})
+  ).current;
+  const initialCanvas = useRef(
+    getSessionValue<Partial<EditorCanvasSession>>("tab:editor_canvas", {})
+  ).current;
+  const pendingRestoreLayersRef = useRef<Record<string, string> | null>(
+    initialCanvas.imageLoaded && initialCanvas.layerDataUrls
+      ? initialCanvas.layerDataUrls
+      : null
+  );
 
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [canvasWidth, setCanvasWidth] = useState(800);
-  const [canvasHeight, setCanvasHeight] = useState(600);
+  const [imageLoaded, setImageLoaded] = useState<boolean>(
+    () => Boolean(initialCanvas.imageLoaded && initialCanvas.layerDataUrls)
+  );
+  const [canvasWidth, setCanvasWidth] = useState<number>(() => initialCanvas.canvasWidth ?? 800);
+  const [canvasHeight, setCanvasHeight] = useState<number>(
+    () => initialCanvas.canvasHeight ?? 600
+  );
   const [mousePos, setMousePos] = useState<Point>({ x: 0, y: 0 });
   const pendingImage = useRef<{ base64: string; w: number; h: number; fitOnLoad?: boolean } | null>(null);
 
@@ -74,37 +142,73 @@ export default function Editor() {
   const [navigatorThumb, setNavigatorThumb] = useState("");
 
   // Multi-layer State
-  const [layers, setLayers] = useState<Layer[]>([
-    { id: "layer-1", name: "Background", visible: true, locked: false, opacity: 100, blendMode: "normal" },
-  ]);
-  const [activeLayerId, setActiveLayerId] = useState<string>("layer-1");
-  const [adjustments, setAdjustments] = useState<ImageAdjustments>(DEFAULT_ADJUSTMENTS);
+  const [layers, setLayers] = useState<Layer[]>(
+    () =>
+      initialCanvas.layers && initialCanvas.layers.length > 0
+        ? initialCanvas.layers
+        : [{ id: "layer-1", name: "Background", visible: true, locked: false, opacity: 100, blendMode: "normal" }]
+  );
+  const [activeLayerId, setActiveLayerId] = useState<string>(
+    () => initialCanvas.activeLayerId ?? "layer-1"
+  );
+  const [adjustments, setAdjustments] = useState<ImageAdjustments>(
+    () => initialPrefs.adjustments ?? DEFAULT_ADJUSTMENTS
+  );
 
   // Tool & Style State
-  const [tool, setTool] = useState<Tool>("brush");
-  const [primaryColor, setPrimaryColor] = useState("#32D5E8");
-  const [secondaryColor, setSecondaryColor] = useState("#080D18");
-  const [penThickness, setPenThickness] = useState(6);
-  const [eraserThickness, setEraserThickness] = useState(20);
-  const [brushType, setBrushType] = useState<BrushType>("default");
-  const [brushHardness, setBrushHardness] = useState(85);
-  const [brushOpacity, setBrushOpacity] = useState(100);
-  const [fillColor, setFillColor] = useState("transparent");
-  const [strokeColor, setStrokeColor] = useState("#32D5E8");
-  const [fontSize, setFontSize] = useState(24);
-  const [fontFamily, setFontFamily] = useState("Inter");
-  const [fontBold, setFontBold] = useState(false);
-  const [fontItalic, setFontItalic] = useState(false);
-  const [floodFillTolerance, setFloodFillTolerance] = useState(28);
-  const [roundedRectRadius, setRoundedRectRadius] = useState(10);
+  const [tool, setTool] = useState<Tool>(() => initialPrefs.tool ?? "brush");
+  const [primaryColor, setPrimaryColor] = useState<string>(
+    () => initialPrefs.primaryColor ?? "#32D5E8"
+  );
+  const [secondaryColor, setSecondaryColor] = useState<string>(
+    () => initialPrefs.secondaryColor ?? "#080D18"
+  );
+  const [penThickness, setPenThickness] = useState<number>(() => initialPrefs.penThickness ?? 6);
+  const [eraserThickness, setEraserThickness] = useState<number>(
+    () => initialPrefs.eraserThickness ?? 20
+  );
+  const [brushType, setBrushType] = useState<BrushType>(
+    () => initialPrefs.brushType ?? "default"
+  );
+  const [brushHardness, setBrushHardness] = useState<number>(
+    () => initialPrefs.brushHardness ?? 85
+  );
+  const [brushOpacity, setBrushOpacity] = useState<number>(
+    () => initialPrefs.brushOpacity ?? 100
+  );
+  const [fillColor, setFillColor] = useState<string>(
+    () => initialPrefs.fillColor ?? "transparent"
+  );
+  const [strokeColor, setStrokeColor] = useState<string>(
+    () => initialPrefs.strokeColor ?? "#32D5E8"
+  );
+  const [fontSize, setFontSize] = useState<number>(() => initialPrefs.fontSize ?? 24);
+  const [fontFamily, setFontFamily] = useState<string>(() => initialPrefs.fontFamily ?? "Inter");
+  const [fontBold, setFontBold] = useState<boolean>(() => initialPrefs.fontBold ?? false);
+  const [fontItalic, setFontItalic] = useState<boolean>(() => initialPrefs.fontItalic ?? false);
+  const [floodFillTolerance, setFloodFillTolerance] = useState<number>(
+    () => initialPrefs.floodFillTolerance ?? 28
+  );
+  const [roundedRectRadius, setRoundedRectRadius] = useState<number>(
+    () => initialPrefs.roundedRectRadius ?? 10
+  );
   const appSettings = useAppSettings((s) => s.settings);
-  const [measureUnit, setMeasureUnit] = useState<MeasureUnit>("px");
-  const [umPerPx, setUmPerPx] = useState(() => appSettings.default_um_per_px || 0.5);
-  const [stainPreset, setStainPreset] = useState<StainPreset>("he");
-  const [customStains, setCustomStains] = useState<CustomStainVector[]>([
-    { name: "Stain 1 (Nuclei)", r: 0.644, g: 0.716, b: 0.267 },
-    { name: "Stain 2 (Marker)", r: 0.268, g: 0.570, b: 0.776 },
-  ]);
+  const [measureUnit, setMeasureUnit] = useState<MeasureUnit>(
+    () => initialPrefs.measureUnit ?? "px"
+  );
+  const [umPerPx, setUmPerPx] = useState<number>(
+    () => initialPrefs.umPerPx ?? (appSettings.default_um_per_px || 0.5)
+  );
+  const [stainPreset, setStainPreset] = useState<StainPreset>(
+    () => initialPrefs.stainPreset ?? "he"
+  );
+  const [customStains, setCustomStains] = useState<CustomStainVector[]>(
+    () =>
+      initialPrefs.customStains ?? [
+        { name: "Stain 1 (Nuclei)", r: 0.644, g: 0.716, b: 0.267 },
+        { name: "Stain 2 (Marker)", r: 0.268, g: 0.570, b: 0.776 },
+      ]
+  );
   const [showCustomStainDialog, setShowCustomStainDialog] = useState(false);
 
   // Interactive Drawing / Shape / Selection State
@@ -143,16 +247,20 @@ export default function Editor() {
   // Pathology ROI & Cell Counter Tracking
   const [recordedRois, setRecordedRois] = useState<
     Array<{ name: string; shape_type: "rectangle" | "point"; x: number; y: number; width?: number; height?: number; color: string; notes?: string }>
-  >([]);
+  >(() => initialPrefs.recordedRois ?? []);
   const cellCountRef = useRef(0);
 
   // View & Dialogs
   const [showNewDialog, setShowNewDialog] = useState(false);
   const [showResizeDialog, setShowResizeDialog] = useState(false);
-  const [showRulers, setShowRulers] = useState(true);
-  const [showGrid, setShowGrid] = useState(false);
-  const [showStatusBar, setShowStatusBar] = useState(true);
-  const [showRightPanel, setShowRightPanel] = useState(true);
+  const [showRulers, setShowRulers] = useState<boolean>(() => initialPrefs.showRulers ?? true);
+  const [showGrid, setShowGrid] = useState<boolean>(() => initialPrefs.showGrid ?? false);
+  const [showStatusBar, setShowStatusBar] = useState<boolean>(
+    () => initialPrefs.showStatusBar ?? true
+  );
+  const [showRightPanel, setShowRightPanel] = useState<boolean>(
+    () => initialPrefs.showRightPanel ?? true
+  );
   const [viewportSize, setViewportSize] = useState({ width: 800, height: 600 });
   const [gridSize] = useState(25);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -204,6 +312,129 @@ export default function Editor() {
     setHistoryEntries([...historyManager.current.getEntries()]);
   }, []);
 
+  const snapshotCanvasSession = useCallback(
+    (
+      overrideLayers?: Layer[],
+      overrideActiveId?: string,
+      wOverride?: number,
+      hOverride?: number
+    ) => {
+      if (!imageLoaded) {
+        setSessionValue<EditorCanvasSession>(
+          "tab:editor_canvas",
+          {
+            imageLoaded: false,
+            canvasWidth: wOverride || canvasWidth,
+            canvasHeight: hOverride || canvasHeight,
+            layers: overrideLayers || layers,
+            activeLayerId: overrideActiveId || activeLayerId,
+            layerDataUrls: {},
+          },
+          400
+        );
+        return;
+      }
+      if (!canvasRef.current) return;
+      const targetLayers = overrideLayers || layers;
+      const layerDataUrls: Record<string, string> = {};
+      for (const layer of targetLayers) {
+        const c = canvasRef.current.getLayerCanvas(layer.id);
+        if (c && c.width > 0 && c.height > 0) {
+          try {
+            layerDataUrls[layer.id] = c.toDataURL("image/png");
+          } catch {
+            // Ignore tainted/unreadable canvas
+          }
+        }
+      }
+      setSessionValue<EditorCanvasSession>(
+        "tab:editor_canvas",
+        {
+          imageLoaded: true,
+          canvasWidth: wOverride || canvasWidth,
+          canvasHeight: hOverride || canvasHeight,
+          layers: targetLayers.map((l) => ({ ...l, thumbnail: undefined })),
+          activeLayerId: overrideActiveId || activeLayerId,
+          layerDataUrls,
+        },
+        700
+      );
+    },
+    [imageLoaded, canvasWidth, canvasHeight, layers, activeLayerId]
+  );
+
+  // Flush latest Editor canvas pixels before app exit / visibility hide
+  useEffect(() => {
+    return registerBeforeSessionFlush(() => {
+      snapshotCanvasSession();
+    });
+  }, [snapshotCanvasSession]);
+
+  // Continuously checkpoint Editor preferences & tools
+  useEffect(() => {
+    setSessionValue<EditorPrefsSession>("tab:editor", {
+      adjustments,
+      tool,
+      primaryColor,
+      secondaryColor,
+      penThickness,
+      eraserThickness,
+      brushType,
+      brushHardness,
+      brushOpacity,
+      fillColor,
+      strokeColor,
+      fontSize,
+      fontFamily,
+      fontBold,
+      fontItalic,
+      floodFillTolerance,
+      roundedRectRadius,
+      measureUnit,
+      umPerPx,
+      stainPreset,
+      customStains,
+      recordedRois,
+      showRulers,
+      showGrid,
+      showStatusBar,
+      showRightPanel,
+    });
+  }, [
+    adjustments,
+    tool,
+    primaryColor,
+    secondaryColor,
+    penThickness,
+    eraserThickness,
+    brushType,
+    brushHardness,
+    brushOpacity,
+    fillColor,
+    strokeColor,
+    fontSize,
+    fontFamily,
+    fontBold,
+    fontItalic,
+    floodFillTolerance,
+    roundedRectRadius,
+    measureUnit,
+    umPerPx,
+    stainPreset,
+    customStains,
+    recordedRois,
+    showRulers,
+    showGrid,
+    showStatusBar,
+    showRightPanel,
+  ]);
+
+  // Persist canvas metadata changes (layer visibility, order, rename, opacity, etc.)
+  useEffect(() => {
+    if (pendingRestoreLayersRef.current) return;
+    snapshotCanvasSession();
+  }, [layers, activeLayerId, canvasWidth, canvasHeight, imageLoaded, snapshotCanvasSession]);
+
   const commitToHistory = useCallback(
     (label: string = "Canvas edit", overrideLayers?: Layer[], overrideActiveId?: string, wOverride?: number, hOverride?: number) => {
       if (!canvasRef.current) return;
@@ -220,8 +451,9 @@ export default function Editor() {
       );
       updateHistoryState();
       requestAnimationFrame(() => refreshThumbnails());
+      snapshotCanvasSession(targetLayers, targetActive, wOverride, hOverride);
     },
-    [layers, activeLayerId, canvasWidth, canvasHeight, updateHistoryState, refreshThumbnails]
+    [layers, activeLayerId, canvasWidth, canvasHeight, updateHistoryState, refreshThumbnails, snapshotCanvasSession]
   );
 
   const handleUndo = useCallback(() => {
@@ -273,6 +505,73 @@ export default function Editor() {
     setRecordedRois([]);
     cellCountRef.current = 0;
   }, []);
+
+  // Restore saved multi-layer canvas pixels after mount
+  useEffect(() => {
+    if (!imageLoaded || !pendingRestoreLayersRef.current) return;
+    const savedLayerUrls = pendingRestoreLayersRef.current;
+    let cancelled = false;
+    let retries = 0;
+
+    const attemptRestore = () => {
+      if (cancelled) return;
+      if (!canvasRef.current) {
+        if (retries < 25) {
+          retries++;
+          requestAnimationFrame(attemptRestore);
+        }
+        return;
+      }
+
+      const missing = layers.some((l) => savedLayerUrls[l.id] && !canvasRef.current?.getLayerCanvas(l.id));
+      if (missing && retries < 25) {
+        retries++;
+        requestAnimationFrame(attemptRestore);
+        return;
+      }
+
+      pendingRestoreLayersRef.current = null;
+      Promise.all(
+        layers.map(
+          (layer) =>
+            new Promise<void>((resolve) => {
+              const url = savedLayerUrls[layer.id];
+              const c = canvasRef.current?.getLayerCanvas(layer.id);
+              if (!url || !c) {
+                resolve();
+                return;
+              }
+              const img = new Image();
+              img.onload = () => {
+                if (!cancelled) {
+                  c.width = canvasWidth;
+                  c.height = canvasHeight;
+                  const ctx = c.getContext("2d");
+                  if (ctx) {
+                    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+                    ctx.drawImage(img, 0, 0);
+                  }
+                }
+                resolve();
+              };
+              img.onerror = () => resolve();
+              img.src = url;
+            })
+        )
+      ).then(() => {
+        if (cancelled || !canvasRef.current) return;
+        canvasRef.current.forceRender();
+        historyManager.current.clear();
+        commitToHistory("Restored session", layers, activeLayerId, canvasWidth, canvasHeight);
+        requestAnimationFrame(() => fitCanvasToViewport(canvasWidth, canvasHeight));
+      });
+    };
+
+    requestAnimationFrame(attemptRestore);
+    return () => {
+      cancelled = true;
+    };
+  }, [imageLoaded]);
 
   useEffect(() => {
     if (imageLoaded && pendingImage.current && canvasRef.current) {
@@ -364,6 +663,61 @@ export default function Editor() {
       notif.error(`Save failed: ${String(err)}`);
     }
   }, [appSettings.reports_dir, notif]);
+
+  const handleExportHtmlReport = useCallback(async () => {
+    const compositeCanvas = canvasRef.current?.getCompositeCanvas();
+    if (!compositeCanvas || !imageLoaded) return;
+
+    const outPath = await save({
+      filters: [{ name: "Interactive HTML Showcase", extensions: ["html", "htm"] }],
+      defaultPath: defaultExportPath(appSettings.reports_dir, "tissue_editor_showcase.html"),
+    });
+    if (!outPath) return;
+
+    try {
+      const afterDataUrl = compositeCanvas.toDataURL("image/png");
+      const baseLayerId = layers[layers.length - 1]?.id || activeLayerId;
+      const baseCanvas = canvasRef.current?.getLayerCanvas(baseLayerId);
+      const beforeDataUrl = baseCanvas ? baseCanvas.toDataURL("image/png") : afterDataUrl;
+
+      const html = buildEditorHtmlReport({
+        width: canvasWidth,
+        height: canvasHeight,
+        umPerPx,
+        beforeDataUrl,
+        afterDataUrl,
+        layers: layers.map((l) => ({
+          id: l.id,
+          name: l.name,
+          visible: l.visible,
+          opacity: l.opacity,
+          blendMode: l.blendMode,
+        })),
+        adjustments,
+        stainPreset,
+        customStains,
+        recordedRois,
+      });
+
+      await invoke("write_text_file", { path: outPath, content: html });
+      notif.success("Interactive Editor HTML showcase saved.");
+    } catch (err) {
+      notif.error(`HTML export failed: ${String(err)}`);
+    }
+  }, [
+    imageLoaded,
+    appSettings.reports_dir,
+    layers,
+    activeLayerId,
+    canvasWidth,
+    canvasHeight,
+    umPerPx,
+    adjustments,
+    stainPreset,
+    customStains,
+    recordedRois,
+    notif,
+  ]);
 
   const handleNewCanvas = useCallback(
     async (w: number, h: number, bg: string) => {
@@ -1533,6 +1887,7 @@ export default function Editor() {
         onOpen={handleLoadImage}
         onSave={handleSaveImage}
         onSaveAs={handleSaveImage}
+        onExportHtml={handleExportHtmlReport}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onCutSelection={handleCutSelection}
@@ -1662,6 +2017,7 @@ export default function Editor() {
           canRedo={canRedo}
           onLoadImage={handleLoadImage}
           onSaveImage={handleSaveImage}
+          onExportHtml={handleExportHtmlReport}
           imageLoaded={imageLoaded}
         />
 

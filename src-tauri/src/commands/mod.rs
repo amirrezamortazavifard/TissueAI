@@ -22,6 +22,8 @@ pub mod workflow;
 pub mod settings;
 pub mod pathology;
 pub mod onnx_manager;
+pub mod session;
+pub mod updater;
 
 
 

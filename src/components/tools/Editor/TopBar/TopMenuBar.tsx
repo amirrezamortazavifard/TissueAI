@@ -5,6 +5,7 @@ interface TopMenuBarProps {
   onOpen: () => void;
   onSave: () => void;
   onSaveAs: () => void;
+  onExportHtml: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onCutSelection: () => void;
@@ -85,6 +86,8 @@ export default function TopMenuBar(props: TopMenuBarProps) {
         { label: "", divider: true },
         { label: "Save...", shortcut: "Ctrl+S", action: props.onSave, disabled: !props.imageLoaded },
         { label: "Save As (PNG / JPEG)...", shortcut: "Ctrl+Shift+S", action: props.onSaveAs, disabled: !props.imageLoaded },
+        { label: "", divider: true },
+        { label: "Export Interactive HTML Showcase...", action: props.onExportHtml, disabled: !props.imageLoaded },
       ],
     },
     {

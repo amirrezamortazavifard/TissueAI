@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { useParams } from "react-router-dom";
 import {
   Microscope,
@@ -16,12 +16,17 @@ import {
   Columns2,
   MessageSquare,
   Sparkles,
+  FileCode2,
 } from "lucide-react";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { useNotification } from "../../../contexts/NotificationContext";
 import { useAppSettings } from "../../../hooks/useAppSettings";
+import { defaultExportPath } from "../../../lib/exportPath";
 import { useAgentWorkspace } from "@/hooks/useAgentWorkspace";
+import { getSessionValue, setSessionValue } from "../../../lib/workspaceSession";
 import { useWorkspaceChatBridge } from "@/hooks/useWorkspaceChatBridge";
+import { useThreads } from "@/hooks/useThreads";
+import { useMessages } from "@/hooks/useMessages";
 import {
   useChatAttachments,
   NEW_THREAD_ATTACHMENT_KEY,
@@ -50,6 +55,7 @@ import DetectionObjectsTable from "./DetectionObjectsTable";
 import FolderScannerModal from "./FolderScannerModal";
 import AnalysisDashboard from "./AnalysisDashboard";
 import WorkspaceChatSidebar from "./WorkspaceChatSidebar";
+import { buildAgentWorkspaceHtmlReport } from "./agentWorkspaceHtmlReport";
 
 import "../../../styles/agent-workspace.css";
 
@@ -118,6 +124,28 @@ function dataUrlToAttachmentPayload(dataUrl: string): {
   return { base64, mimeType, size };
 }
 
+interface AgentWorkspaceSessionState {
+  selectedImage: string | null;
+  folderImages: FolderImage[];
+  selectedModel: string;
+  modelsDir: string;
+  hasRunAnalysis: boolean;
+  detections: DetectionInfo[];
+  lastRun: LastRunSummary | null;
+  tiledEnabled: boolean;
+  tileSize: number;
+  tileOverlap: number;
+  selectedDetection: number | null;
+  focusMode: boolean;
+  focusTarget: BoundingBox | null;
+  hiddenClasses: number[];
+  confidenceThreshold: number;
+  nmsThreshold: number;
+  viewMode: WorkspaceViewMode;
+  threadsDrawerOpen: boolean;
+  chatWidth: number;
+}
+
 export default function AgentWorkspaceMain() {
   const { threadId } = useParams<{ threadId?: string }>();
   const notif = useNotification();
@@ -125,40 +153,63 @@ export default function AgentWorkspaceMain() {
   const workspaceFolder = useAgentWorkspace((s) => s.folder);
   const setWorkspaceFolder = useAgentWorkspace((s) => s.setFolder);
   const setActiveSlideContext = useWorkspaceChatBridge((s) => s.setActiveSlideContext);
+  const initialSession = useRef(
+    getSessionValue<Partial<AgentWorkspaceSessionState>>("tab:agent_workspace", {})
+  ).current;
 
   const viewerRef = useRef<WsiViewerHandle>(null);
 
   // Slide & Image State
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [selectedImage, setSelectedImage] = useState<string | null>(
+    () => initialSession.selectedImage ?? null
+  );
   const [imageInfo, setImageInfo] = useState<DetectionImageInfo | null>(null);
   const [isLoadingImage, setIsLoadingImage] = useState(false);
-  const [folderImages, setFolderImages] = useState<FolderImage[]>([]);
+  const [folderImages, setFolderImages] = useState<FolderImage[]>(
+    () => initialSession.folderImages ?? []
+  );
 
   // Model & Detection State
   const [models, setModels] = useState<string[]>([]);
-  const [selectedModel, setSelectedModel] = useState<string>("");
-  const [modelsDir, setModelsDir] = useState<string>("");
+  const [selectedModel, setSelectedModel] = useState<string>(
+    () => initialSession.selectedModel ?? ""
+  );
+  const [modelsDir, setModelsDir] = useState<string>(() => initialSession.modelsDir ?? "");
   const [isProcessing, setIsProcessing] = useState(false);
-  const [hasRunAnalysis, setHasRunAnalysis] = useState(false);
-  const [detections, setDetections] = useState<DetectionInfo[]>([]);
-  const [lastRun, setLastRun] = useState<LastRunSummary | null>(null);
+  const [hasRunAnalysis, setHasRunAnalysis] = useState<boolean>(
+    () => initialSession.hasRunAnalysis ?? false
+  );
+  const [detections, setDetections] = useState<DetectionInfo[]>(
+    () => initialSession.detections ?? []
+  );
+  const [lastRun, setLastRun] = useState<LastRunSummary | null>(
+    () => initialSession.lastRun ?? null
+  );
 
   // Inference Tiling Settings
-  const [tiledEnabled, setTiledEnabled] = useState<boolean>(true);
-  const [tileSize, setTileSize] = useState<number>(640);
-  const [tileOverlap, setTileOverlap] = useState<number>(96);
+  const [tiledEnabled, setTiledEnabled] = useState<boolean>(
+    () => initialSession.tiledEnabled ?? true
+  );
+  const [tileSize, setTileSize] = useState<number>(() => initialSession.tileSize ?? 640);
+  const [tileOverlap, setTileOverlap] = useState<number>(() => initialSession.tileOverlap ?? 96);
   const [showPipelineSettings, setShowPipelineSettings] = useState(false);
 
   // ROI Selection, Focus & Thresholds
-  const [selectedDetection, setSelectedDetection] = useState<number | null>(null);
-  const [focusMode, setFocusMode] = useState<boolean>(false);
-  const [focusTarget, setFocusTarget] = useState<BoundingBox | null>(null);
-  const [hiddenClasses, setHiddenClasses] = useState<Set<number>>(new Set());
+  const [selectedDetection, setSelectedDetection] = useState<number | null>(
+    () => initialSession.selectedDetection ?? null
+  );
+  const [focusMode, setFocusMode] = useState<boolean>(() => initialSession.focusMode ?? false);
+  const [focusTarget, setFocusTarget] = useState<BoundingBox | null>(
+    () => initialSession.focusTarget ?? null
+  );
+  const [hiddenClasses, setHiddenClasses] = useState<Set<number>>(
+    () => new Set(initialSession.hiddenClasses ?? [])
+  );
   const [confidenceThreshold, setConfidenceThreshold] = useState<number>(
-    Math.round((settings.confidence_threshold ?? 0.5) * 100)
+    () => initialSession.confidenceThreshold ?? Math.round((settings.confidence_threshold ?? 0.5) * 100)
   );
   const [nmsThreshold, setNmsThreshold] = useState<number>(
-    Math.round((settings.nms_threshold ?? 0.45) * 100)
+    () => initialSession.nmsThreshold ?? Math.round((settings.nms_threshold ?? 0.45) * 100)
   );
   const [thumbnails, setThumbnails] = useState<Map<number, string>>(new Map());
 
@@ -166,15 +217,106 @@ export default function AgentWorkspaceMain() {
   const [sysMetrics, setSysMetrics] = useState<SystemMetrics>({ cpu: null, ram: null });
 
   // Layout & View Mode (Default to full AI Chat when opened on a thread URL without a slide, otherwise Split Studio)
-  const [viewMode, setViewMode] = useState<WorkspaceViewMode>(() =>
-    threadId ? "chat" : "split"
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>(
+    () => initialSession.viewMode ?? (threadId ? "chat" : "split")
   );
-  const [threadsDrawerOpen, setThreadsDrawerOpen] = useState<boolean>(() => Boolean(threadId));
+  const [threadsDrawerOpen, setThreadsDrawerOpen] = useState<boolean>(
+    () => initialSession.threadsDrawerOpen ?? Boolean(threadId)
+  );
   const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [isDetectionTableOpen, setIsDetectionTableOpen] = useState(false);
   const [isTelemetryOpen, setIsTelemetryOpen] = useState(false);
-  const [chatWidth, setChatWidth] = useState(520);
+  const [chatWidth, setChatWidth] = useState<number>(() => initialSession.chatWidth ?? 520);
   const isResizingRef = useRef(false);
+
+  // Restore previously open slide & backend DetectionState without clearing detections
+  useEffect(() => {
+    if (!initialSession.selectedImage) return;
+    let cancelled = false;
+    setIsLoadingImage(true);
+    invoke<DetectionImageInfo>("load_detection_image_info", {
+      imagePath: initialSession.selectedImage,
+      maxPreviewDim: 4096,
+    })
+      .then((info) => {
+        if (!cancelled) {
+          setImageInfo(info);
+          if (info.preview_data_url && (initialSession.detections?.length ?? 0) > 0) {
+            generateRoiThumbnails(
+              info.preview_data_url,
+              info.width,
+              info.height,
+              initialSession.detections || []
+            )
+              .then((t) => {
+                if (!cancelled) setThumbnails(t);
+              })
+              .catch(() => {});
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingImage(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Continuously checkpoint AgentWorkspace state
+  useEffect(() => {
+    setSessionValue<AgentWorkspaceSessionState>("tab:agent_workspace", {
+      selectedImage,
+      folderImages,
+      selectedModel,
+      modelsDir,
+      hasRunAnalysis,
+      detections,
+      lastRun,
+      tiledEnabled,
+      tileSize,
+      tileOverlap,
+      selectedDetection,
+      focusMode,
+      focusTarget,
+      hiddenClasses: Array.from(hiddenClasses),
+      confidenceThreshold,
+      nmsThreshold,
+      viewMode,
+      threadsDrawerOpen,
+      chatWidth,
+    });
+  }, [
+    selectedImage,
+    folderImages,
+    selectedModel,
+    modelsDir,
+    hasRunAnalysis,
+    detections,
+    lastRun,
+    tiledEnabled,
+    tileSize,
+    tileOverlap,
+    selectedDetection,
+    focusMode,
+    focusTarget,
+    hiddenClasses,
+    confidenceThreshold,
+    nmsThreshold,
+    viewMode,
+    threadsDrawerOpen,
+    chatWidth,
+  ]);
+
+  // Ensure chat panel is visible whenever user opens or navigates to a thread
+  useEffect(() => {
+    if (!threadId) return;
+    setViewMode((prev) => (prev === "slide" ? (selectedImage ? "split" : "chat") : prev));
+    if (viewMode === "split" && chatWidth < 740) {
+      setThreadsDrawerOpen(false);
+    }
+  }, [threadId]);
 
   // Open threads drawer automatically in Chat Focus mode when switching to a thread
   useEffect(() => {
@@ -259,7 +401,9 @@ export default function AgentWorkspaceMain() {
         setModelsDir(dir);
         const result = await invoke<string[]>("list_models_in_directory", { directory: dir });
         setModels(result);
-        if (result.length > 0) setSelectedModel(result[0]);
+        if (result.length > 0) {
+          setSelectedModel((prev) => (prev && result.includes(prev) ? prev : result[0]));
+        }
       } catch (e) {
         console.error("Failed to load models:", e);
       }
@@ -544,6 +688,51 @@ export default function AgentWorkspaceMain() {
       notif.success(`Exported ${visibleBoxes.length} detections to CSV.`);
     } catch (e) {
       notif.error(`Failed to export CSV: ${e}`);
+    }
+  };
+
+  const handleExportHtmlReport = async () => {
+    const activeTid = threadId || useThreads.getState().currentThreadId || "";
+    const activeThread = activeTid ? useThreads.getState().threads[activeTid] : undefined;
+    const rawMsgs = activeTid ? useMessages.getState().getMessages(activeTid) : [];
+    const transcript = rawMsgs.map((m: any) => {
+      const parts = Array.isArray(m.content) ? m.content : [];
+      const text = parts
+        .filter((p: any) => p?.type === "text" && p?.text?.value)
+        .map((p: any) => p.text.value)
+        .join("\n")
+        .trim();
+      return {
+        id: String(m.id || Date.now()),
+        role: String(m.role || "assistant"),
+        text: text || "[Attachment / Tool Call]",
+        timestamp: m.created_at ? new Date(m.created_at).toLocaleString() : "",
+      };
+    });
+
+    if (!imageInfo && detections.length === 0 && transcript.length === 0) return;
+    try {
+      const base =
+        selectedImage?.split("\\").pop()?.split("/").pop()?.replace(/\.[^/.]+$/, "") ||
+        "agent_workspace";
+      const outPath = await save({
+        defaultPath: defaultExportPath(settings.reports_dir, `${base}_agent_report.html`),
+        filters: [{ name: "Interactive HTML Report", extensions: ["html", "htm"] }],
+      });
+      if (!outPath) return;
+      const html = buildAgentWorkspaceHtmlReport({
+        slidePath: selectedImage,
+        imageInfo,
+        selectedModel,
+        detections,
+        lastRun,
+        threadTitle: activeThread?.title || "Pathology Copilot Session",
+        messages: transcript,
+      });
+      await invoke("write_text_file", { path: outPath, content: html });
+      notif.success("Interactive Agent Workspace HTML report saved.");
+    } catch (e) {
+      notif.error(`HTML report export failed: ${String(e)}`);
     }
   };
 
@@ -970,6 +1159,16 @@ export default function AgentWorkspaceMain() {
         >
           <Play size={15} />
           <span>{isProcessing ? "Detecting..." : "Start Detection"}</span>
+        </button>
+
+        <button
+          className="aw-footer-btn"
+          onClick={() => void handleExportHtmlReport()}
+          disabled={!imageInfo && detections.length === 0}
+          title="Export Interactive HTML Session + Slide Report"
+        >
+          <FileCode2 size={15} style={{ color: "var(--primary)" }} />
+          <span>HTML Report</span>
         </button>
 
         <button

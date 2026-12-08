@@ -5,7 +5,9 @@ use crate::roi::geometry::RoiShape;
 use crate::roi::manager::RoiItem;
 use crate::roi::measurement::MeasurementEngine;
 use crate::scientific_models::scientific_image::SpatialCalibration;
+use crate::commands::roi::RoiState;
 use serde::{Deserialize, Serialize};
+use tauri::State;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +35,8 @@ pub struct PolygonsToRoisParams {
     pub polygons: Vec<StarDistPolygon>,
     pub slide_id: String,
     pub pixel_size_um: f64,
+    #[serde(default)]
+    pub add_to_manager: bool,
 }
 
 #[tauri::command]
@@ -61,7 +65,10 @@ pub fn ai_wsi_plan_tiles(params: WsiTilingParams) -> Result<Vec<InferenceTileWin
 }
 
 #[tauri::command]
-pub fn ai_stardist_to_rois(params: PolygonsToRoisParams) -> Result<Vec<RoiItem>, String> {
+pub fn ai_stardist_to_rois(
+    params: PolygonsToRoisParams,
+    roi_state: State<'_, RoiState>,
+) -> Result<Vec<RoiItem>, String> {
     let mut rois = Vec::with_capacity(params.polygons.len());
     let px_scale = if params.pixel_size_um > 0.0 {
         params.pixel_size_um
@@ -91,6 +98,9 @@ pub fn ai_stardist_to_rois(params: PolygonsToRoisParams) -> Result<Vec<RoiItem>,
             is_visible: true,
             measurements: Some(measurements),
         };
+        if params.add_to_manager {
+            roi_state.manager.add(roi.clone(), Some(&calib));
+        }
         rois.push(roi);
     }
 

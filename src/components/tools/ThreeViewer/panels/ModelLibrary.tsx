@@ -70,7 +70,8 @@ export default function ModelLibrary() {
 
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({
     Cells: true,
-    "Vessels & Ducts": true,
+    "Pathology & Division": true,
+    "Vessels & Glands": true,
   });
   const [importingRois, setImportingRois] = useState(false);
   const [roiNotice, setRoiNotice] = useState<string | null>(null);
@@ -244,9 +245,14 @@ export default function ModelLibrary() {
                     >
                       <Box size={13} style={{ color: model.color }} />
                     </div>
-                    <span className="text-xs font-medium text-white/75 group-hover:text-white transition-colors">
-                      {model.name}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-xs font-medium text-white/80 group-hover:text-white transition-colors block truncate">
+                        {model.name}
+                      </span>
+                      <span className="text-[10px] text-[#8998AE] block truncate">
+                        {model.hint}
+                      </span>
+                    </div>
                   </button>
                 ))}
               </div>

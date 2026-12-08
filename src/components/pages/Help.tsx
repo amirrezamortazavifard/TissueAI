@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useNotification } from "../../contexts/NotificationContext";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 
 type HelpCategory = "all" | "workspaces" | "ai" | "3d" | "troubleshooting";
 
@@ -578,13 +579,34 @@ function CollapsibleSection({
   );
 }
 
+interface HelpSessionState {
+  category: HelpCategory;
+  query: string;
+  openIds: string[];
+}
+
 export default function Help() {
   const globalLang = useAppSettings((s) => s.settings.language);
   const notif = useNotification();
+  const initialSession = useRef(
+    getSessionValue<Partial<HelpSessionState>>("page:help", {})
+  ).current;
   const [lang, setLang] = useState<"en" | "fa">(globalLang === "fa" ? "fa" : "en");
-  const [category, setCategory] = useState<HelpCategory>("all");
-  const [query, setQuery] = useState("");
-  const [openIds, setOpenIds] = useState<Set<string>>(new Set(["overview"]));
+  const [category, setCategory] = useState<HelpCategory>(
+    () => initialSession.category ?? "all"
+  );
+  const [query, setQuery] = useState<string>(() => initialSession.query ?? "");
+  const [openIds, setOpenIds] = useState<Set<string>>(
+    () => new Set(initialSession.openIds ?? ["overview"])
+  );
+
+  useEffect(() => {
+    setSessionValue<HelpSessionState>("page:help", {
+      category,
+      query,
+      openIds: Array.from(openIds),
+    });
+  }, [category, query, openIds]);
 
   useEffect(() => {
     setLang(globalLang === "fa" ? "fa" : "en");

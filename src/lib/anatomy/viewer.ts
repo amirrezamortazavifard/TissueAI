@@ -18,6 +18,9 @@ const PLINTH_TOP = PLINTH_Y + 0.17;
 const HOME_CAMERA = { x: 0, y: 1.05, z: 8.2 };
 const HOME_TARGET = { x: 0, y: 0.02, z: 0 };
 
+export type AnatomicalViewPreset = "iso" | "anterior" | "posterior" | "lateral" | "superior";
+export type ClipAxis = "x" | "y" | "z";
+
 export class AnatomyViewer {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -28,6 +31,7 @@ export class AnatomyViewer {
   private callbacks: ViewerCallbacks;
   private container: HTMLElement;
   private organ: LoadedOrgan | null = null;
+  private currentModelUrl: string | null = null;
   private plinth!: THREE.Mesh;
   private contactShadow!: THREE.Mesh;
 
@@ -36,9 +40,12 @@ export class AnatomyViewer {
   private resizeObserver: ResizeObserver;
   private intersectionObserver: IntersectionObserver;
   private clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+  private clipOffset = 0;
   private depthMaterial = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, depthTest: true });
   private crossSection = false;
   private isolated = false;
+  private wireframe = false;
+  private xray = false;
 
   private width = 1;
   private height = 1;
@@ -73,6 +80,7 @@ export class AnatomyViewer {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !lowPower,
       alpha: true,
+      preserveDrawingBuffer: true,
       powerPreference: "high-performance",
       stencil: false,
       depth: true,
@@ -94,11 +102,12 @@ export class AnatomyViewer {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
-    this.controls.enablePan = false;
-    this.controls.minDistance = 4.8;
-    this.controls.maxDistance = 12;
+    this.controls.enablePan = true;
+    this.controls.panSpeed = 0.65;
+    this.controls.minDistance = 2.6;
+    this.controls.maxDistance = 15;
     this.controls.autoRotate = true;
-    this.controls.autoRotateSpeed = 0.65;
+    this.controls.autoRotateSpeed = 0.5;
     this.controls.target.set(HOME_TARGET.x, HOME_TARGET.y, HOME_TARGET.z);
 
     this.assets = new AnatomyAssetManager(this.renderer);
@@ -129,22 +138,22 @@ export class AnatomyViewer {
   }
 
   private buildEnvironment() {
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.42));
-    this.scene.add(new THREE.HemisphereLight(0xfff8ee, 0x33252d, 0.72));
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+    this.scene.add(new THREE.HemisphereLight(0xf1f7ff, 0x162238, 0.8));
 
-    const key = new THREE.DirectionalLight(0xfff3e7, 3.5);
+    const key = new THREE.DirectionalLight(0xffffff, 3.2);
     key.position.set(4.8, 6.5, 6.8);
     this.scene.add(key);
-    const fill = new THREE.DirectionalLight(0xe6ecff, 1.12);
+    const fill = new THREE.DirectionalLight(0xdbeafe, 1.25);
     fill.position.set(-4.5, 1.2, 5.2);
     this.scene.add(fill);
-    const rim = new THREE.DirectionalLight(0xffb7a5, 1.6);
+    const rim = new THREE.DirectionalLight(0x67e8f9, 1.25);
     rim.position.set(-4, 3.5, -5.5);
     this.scene.add(rim);
-    const warm = new THREE.PointLight(0xff8d70, 0.72, 11, 2);
-    warm.position.set(-3, -1.4, 3.5);
-    this.scene.add(warm);
-    const glow = new THREE.PointLight(0xee7c6a, 0.5, 8, 2);
+    const bounce = new THREE.PointLight(0x94a3b8, 0.55, 11, 2);
+    bounce.position.set(-3, -1.4, 3.5);
+    this.scene.add(bounce);
+    const glow = new THREE.PointLight(0x32d5e8, 0.65, 9, 2);
     glow.name = "organ-glow";
     glow.position.set(2.8, 0.4, 2.8);
     this.scene.add(glow);
@@ -152,8 +161,8 @@ export class AnatomyViewer {
     this.scene.environment = this.buildEnvironmentMap();
 
     this.plinth = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.3, 2.48, 0.34, 56),
-      new THREE.MeshStandardMaterial({ color: 0xead7c1, roughness: 0.78, metalness: 0 }),
+      new THREE.CylinderGeometry(2.25, 2.42, 0.28, 64),
+      new THREE.MeshStandardMaterial({ color: 0x162032, roughness: 0.62, metalness: 0.18 }),
     );
     this.plinth.position.y = PLINTH_Y;
     this.scene.add(this.plinth);
@@ -164,7 +173,7 @@ export class AnatomyViewer {
         map: contactShadowTexture(),
         transparent: true,
         depthWrite: false,
-        opacity: 0.62,
+        opacity: 0.65,
         toneMapped: false,
       }),
     );
@@ -173,7 +182,7 @@ export class AnatomyViewer {
     this.contactShadow.renderOrder = 1;
     this.scene.add(this.contactShadow);
 
-    const positions = new Float32Array(48 * 3);
+    const positions = new Float32Array(42 * 3);
     for (let i = 0; i < positions.length; i += 3) {
       positions[i] = (Math.random() - 0.5) * 9;
       positions[i + 1] = (Math.random() - 0.5) * 6;
@@ -184,7 +193,7 @@ export class AnatomyViewer {
     this.scene.add(
       new THREE.Points(
         particleGeometry,
-        new THREE.PointsMaterial({ color: 0xe7a18e, size: 0.013, transparent: true, opacity: 0.16 }),
+        new THREE.PointsMaterial({ color: 0x38bdf8, size: 0.014, transparent: true, opacity: 0.14 }),
       ),
     );
   }
@@ -193,8 +202,8 @@ export class AnatomyViewer {
     const width = 16;
     const height = 32;
     const data = new Uint8Array(width * height * 4);
-    const top = new THREE.Color(0xfff3e4);
-    const bottom = new THREE.Color(0x6b4f45);
+    const top = new THREE.Color(0xf0f7ff);
+    const bottom = new THREE.Color(0x182438);
     const mixed = new THREE.Color();
     for (let y = 0; y < height; y += 1) {
       mixed.copy(bottom).lerp(top, Math.pow(1 - y / (height - 1), 0.7));
@@ -223,7 +232,16 @@ export class AnatomyViewer {
   }
 
   async setOrgan(modelUrl: string, hotspots: Hotspot[], accent: string) {
+    if (this.currentModelUrl === modelUrl && this.organ) {
+      const glow = this.scene.getObjectByName("organ-glow") as THREE.PointLight | undefined;
+      glow?.color.set(accent);
+      this.callbacks.onLoading(false, 1);
+      this.dirty = true;
+      return;
+    }
+
     const request = ++this.loadRequest;
+    this.currentModelUrl = modelUrl;
     this.select(null);
     this.callbacks.onLoading(true, 0);
 
@@ -244,6 +262,7 @@ export class AnatomyViewer {
       this.organ = null;
       this.dirty = true;
     }
+    if (request !== this.loadRequest || this.disposed) return;
 
     this.tween(this.camera.position, { z: 9.2, duration: 0.42, ease: "power2.inOut" });
 
@@ -267,6 +286,7 @@ export class AnatomyViewer {
     this.hotspots.attach(organ.pivot, hotspots, organ.meshes);
     this.hotspots.setPixelSize(DOT_PIXELS, this.height, CAMERA_FOV);
     if (this.crossSection) this.applyClipping(true);
+    this.applyMaterialModes();
 
     const glow = this.scene.getObjectByName("organ-glow") as THREE.PointLight | undefined;
     glow?.color.set(accent);
@@ -457,6 +477,15 @@ export class AnatomyViewer {
     this.select(null);
   }
 
+  selectHotspotById(id: string | null) {
+    this.select(id);
+  }
+
+  captureSnapshot(): string {
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL("image/png");
+  }
+
   attachCallout(element: HTMLElement | null) {
     this.calloutEl = element;
     this.positionCallout();
@@ -476,8 +505,8 @@ export class AnatomyViewer {
     const pivot = this.organ?.pivot;
     if (event.key === "ArrowLeft" && pivot) pivot.rotation.y -= 0.08;
     if (event.key === "ArrowRight" && pivot) pivot.rotation.y += 0.08;
-    if (event.key === "+") this.camera.position.z = Math.max(4.8, this.camera.position.z - 0.35);
-    if (event.key === "-") this.camera.position.z = Math.min(12, this.camera.position.z + 0.35);
+    if (event.key === "+") this.zoom(-1);
+    if (event.key === "-") this.zoom(1);
     if (event.key === "Escape") this.select(null);
     this.dirty = true;
   };
@@ -495,20 +524,45 @@ export class AnatomyViewer {
     if (this.organ) this.tween(this.organ.pivot.rotation, { x: 0.05, y: -0.28, z: 0, duration: 0.8, ease: "power3.out" });
   }
 
+  setViewPreset(preset: AnatomicalViewPreset) {
+    this.select(null);
+    const target = { ...HOME_TARGET };
+    const pos =
+      preset === "anterior"
+        ? { x: 0, y: 0.2, z: 8.0 }
+        : preset === "posterior"
+          ? { x: 0, y: 0.2, z: -8.0 }
+          : preset === "lateral"
+            ? { x: 8.0, y: 0.25, z: 0 }
+            : preset === "superior"
+              ? { x: 0, y: 8.0, z: 0.35 }
+              : { ...HOME_CAMERA };
+    this.tween(this.camera.position, { ...pos, duration: 0.65, ease: "power3.out" });
+    this.tween(this.controls.target, { ...target, duration: 0.65, ease: "power3.out" });
+    if (this.organ) {
+      this.tween(this.organ.pivot.rotation, { x: 0, y: 0, z: 0, duration: 0.65, ease: "power3.out" });
+    }
+  }
+
   zoom(direction: 1 | -1) {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const currentDist = Math.max(offset.length(), 0.01);
+    const nextDist = THREE.MathUtils.clamp(currentDist + direction * 1.15, 2.6, 15);
+    offset.setLength(nextDist).add(this.controls.target);
     this.tween(this.camera.position, {
-      z: THREE.MathUtils.clamp(this.camera.position.z + direction * 1.2, 4.8, 12),
-      duration: 0.5,
+      x: offset.x,
+      y: offset.y,
+      z: offset.z,
+      duration: 0.45,
       ease: "power2.out",
     });
   }
 
   toggleIsolate() {
     this.isolated = !this.isolated;
-    const plinth = this.plinth.material as THREE.MeshStandardMaterial;
-    plinth.transparent = true;
-    this.tween(plinth, { opacity: this.isolated ? 0.15 : 1, duration: 0.45 });
-    this.tween(this.contactShadow.material, { opacity: this.isolated ? 0.08 : 0.55, duration: 0.45 });
+    this.plinth.visible = !this.isolated;
+    this.contactShadow.visible = !this.isolated;
+    this.dirty = true;
     return this.isolated;
   }
 
@@ -519,14 +573,32 @@ export class AnatomyViewer {
       this.clipPlane,
       { constant: -1.8 },
       {
-        constant: this.crossSection ? 0 : -1.8,
-        duration: 0.85,
+        constant: this.crossSection ? this.clipOffset : -1.8,
+        duration: 0.65,
         ease: "power2.inOut",
         onUpdate: () => (this.dirty = true),
       },
     );
-    this.busy(0.95);
+    this.busy(0.75);
     return this.crossSection;
+  }
+
+  setClipAxis(axis: ClipAxis) {
+    if (axis === "x") this.clipPlane.normal.set(-1, 0, 0);
+    else if (axis === "y") this.clipPlane.normal.set(0, -1, 0);
+    else this.clipPlane.normal.set(0, 0, -1);
+    if (this.crossSection) {
+      this.clipPlane.constant = this.clipOffset;
+    }
+    this.dirty = true;
+  }
+
+  setClipOffset(offset: number) {
+    this.clipOffset = THREE.MathUtils.clamp(offset, -1.8, 1.8);
+    if (this.crossSection) {
+      this.clipPlane.constant = this.clipOffset;
+      this.dirty = true;
+    }
   }
 
   private applyClipping(enabled: boolean) {
@@ -540,16 +612,35 @@ export class AnatomyViewer {
   }
 
   toggleLayers() {
-    if (!this.organ) return false;
-    let enabled = false;
+    this.wireframe = !this.wireframe;
+    this.applyMaterialModes();
+    return this.wireframe;
+  }
+
+  toggleXRay() {
+    this.xray = !this.xray;
+    this.applyMaterialModes();
+    return this.xray;
+  }
+
+  private applyMaterialModes() {
+    if (!this.organ) return;
     this.materials(this.organ).forEach((material) => {
-      if (material instanceof THREE.MeshStandardMaterial) {
-        material.wireframe = !material.wireframe;
-        enabled = material.wireframe;
+      if ("wireframe" in material) {
+        (material as THREE.MeshStandardMaterial).wireframe = this.wireframe;
       }
+      if (this.xray) {
+        material.transparent = true;
+        material.opacity = 0.42;
+        material.depthWrite = false;
+      } else {
+        material.transparent = Boolean(material.userData.__origTransparent ?? false);
+        material.opacity = typeof material.userData.__origOpacity === "number" ? material.userData.__origOpacity : 1;
+        material.depthWrite = Boolean(material.userData.__origDepthWrite ?? true);
+      }
+      material.needsUpdate = true;
     });
     this.dirty = true;
-    return enabled;
   }
 
   dispose() {
@@ -586,9 +677,9 @@ function contactShadowTexture() {
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d")!;
   const gradient = ctx.createRadialGradient(size / 2, size / 2, size * 0.04, size / 2, size / 2, size * 0.5);
-  gradient.addColorStop(0, "rgba(94, 62, 42, 0.62)");
-  gradient.addColorStop(0.45, "rgba(94, 62, 42, 0.26)");
-  gradient.addColorStop(1, "rgba(94, 62, 42, 0)");
+  gradient.addColorStop(0, "rgba(6, 10, 18, 0.72)");
+  gradient.addColorStop(0.45, "rgba(6, 10, 18, 0.28)");
+  gradient.addColorStop(1, "rgba(6, 10, 18, 0)");
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, size, size);
   const texture = new THREE.CanvasTexture(canvas);

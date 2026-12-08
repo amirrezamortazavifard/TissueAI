@@ -1,3 +1,4 @@
+use crate::commands::session::active_rois_file_path;
 use crate::roi::{
     BooleanEngine, BooleanOp, RoiItem, RoiManager, RoiMeasurements,
 };
@@ -6,9 +7,26 @@ use std::path::Path;
 use std::sync::Arc;
 use tauri::State;
 
-#[derive(Default)]
 pub struct RoiState {
     pub manager: Arc<RoiManager>,
+}
+
+impl Default for RoiState {
+    fn default() -> Self {
+        let manager = Arc::new(RoiManager::default());
+        let path = active_rois_file_path();
+        if path.is_file() {
+            let _ = manager.load_from_path(&path);
+        }
+        Self { manager }
+    }
+}
+
+impl RoiState {
+    pub fn persist(&self) {
+        let path = active_rois_file_path();
+        let _ = self.manager.save_to_path(&path);
+    }
 }
 
 #[tauri::command]
@@ -17,7 +35,9 @@ pub fn roi_add(
     calibration: Option<SpatialCalibration>,
     state: State<'_, RoiState>,
 ) -> Result<RoiItem, String> {
-    Ok(state.manager.add(item, calibration.as_ref()))
+    let added = state.manager.add(item, calibration.as_ref());
+    state.persist();
+    Ok(added)
 }
 
 #[tauri::command]
@@ -31,20 +51,27 @@ pub fn roi_update(
     calibration: Option<SpatialCalibration>,
     state: State<'_, RoiState>,
 ) -> Result<RoiItem, String> {
-    state
+    let updated = state
         .manager
         .update(item, calibration.as_ref())
-        .ok_or_else(|| "Failed to update ROI item: not found".to_string())
+        .ok_or_else(|| "Failed to update ROI item: not found".to_string())?;
+    state.persist();
+    Ok(updated)
 }
 
 #[tauri::command]
 pub fn roi_delete(roi_id: String, state: State<'_, RoiState>) -> Result<bool, String> {
-    Ok(state.manager.delete(&roi_id))
+    let deleted = state.manager.delete(&roi_id);
+    if deleted {
+        state.persist();
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
 pub fn roi_clear(slide_id: Option<String>, state: State<'_, RoiState>) -> Result<bool, String> {
     state.manager.clear(slide_id.as_deref());
+    state.persist();
     Ok(true)
 }
 
@@ -102,12 +129,20 @@ pub fn roi_measure_with_image(
 
 #[tauri::command]
 pub fn roi_undo(state: State<'_, RoiState>) -> Result<bool, String> {
-    Ok(state.manager.undo())
+    let ok = state.manager.undo();
+    if ok {
+        state.persist();
+    }
+    Ok(ok)
 }
 
 #[tauri::command]
 pub fn roi_redo(state: State<'_, RoiState>) -> Result<bool, String> {
-    Ok(state.manager.redo())
+    let ok = state.manager.redo();
+    if ok {
+        state.persist();
+    }
+    Ok(ok)
 }
 
 #[tauri::command]
@@ -120,7 +155,9 @@ pub fn roi_save_to_file(path: String, state: State<'_, RoiState>) -> Result<bool
 
 #[tauri::command]
 pub fn roi_load_from_file(path: String, state: State<'_, RoiState>) -> Result<usize, String> {
-    state.manager.load_from_path(Path::new(&path))
+    let count = state.manager.load_from_path(Path::new(&path))?;
+    state.persist();
+    Ok(count)
 }
 
 #[tauri::command]
@@ -164,7 +201,9 @@ pub fn roi_boolean_operation(
         measurements: None,
     };
 
-    Ok(state.manager.add(result_item, None))
+    let added = state.manager.add(result_item, None);
+    state.persist();
+    Ok(added)
 }
 
 #[tauri::command]

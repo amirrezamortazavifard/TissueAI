@@ -7,6 +7,7 @@ import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
 import { defaultExportPath } from "../../lib/exportPath";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import ColorAnalysisViewport, { ColorViewportHandle } from "./color-analysis/ColorAnalysisViewport";
 import ColorLeftPanel from "./color-analysis/ColorLeftPanel";
 import ColorResultsPanel from "./color-analysis/ColorResultsPanel";
@@ -34,10 +35,46 @@ import {
 
 const SUPPORTED_EXTENSIONS = ["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "svs", "ndpi"];
 
+interface ColorAnalysisSessionState {
+  imagePath: string | null;
+  toolMode: ToolMode;
+  colorSpace: ColorSpace;
+  clusterCount: number;
+  excludeBackground: boolean;
+  seedTolerance: number;
+  brushRadius: number;
+  clusterResult: ColorClusterAnalysisResult | null;
+  colors: DominantColor[];
+  selectedColors: number[];
+  clusterLabels: Record<number, string>;
+  rois: ColorRoiItem[];
+  roiComparisons: ColorRoiComparisonItem[];
+  stainType: string;
+  deconvChannels: ColorDeconvChannelSummary[];
+  activeChannel: number;
+  ihcThresholds: IhcThresholds;
+  showIhcOverlay: boolean;
+  customStain: CustomStainVectorsInput | null;
+  colorThreshold: number;
+  objectResult: ColorObjectCountResponse | null;
+  selectedObjectId: number | null;
+  showContours: boolean;
+  heatmapRadius: number;
+  heatmapOpacity: number;
+  heatmapUrl: string | null;
+  showHeatmap: boolean;
+  quantResults: { pixel_count: number; percentage: number } | null;
+  statusText: string;
+  reportFormat: ColorReportFormat;
+}
+
 export default function ColorAnalysis() {
   const notif = useNotification();
   const appSettings = useAppSettings((s) => s.settings);
   const viewportRef = useRef<ColorViewportHandle>(null);
+  const initialSession = useRef(
+    getSessionValue<Partial<ColorAnalysisSessionState>>("tab:color_analysis", {})
+  ).current;
 
   // Image & History state
   const [imageInfo, setImageInfo] = useState<ColorImageInfo | null>(null);
@@ -50,34 +87,63 @@ export default function ColorAnalysis() {
   const [error, setError] = useState<string | null>(null);
 
   // Tool & Clustering settings
-  const [toolMode, setToolMode] = useState<ToolMode>("select");
-  const [colorSpace, setColorSpace] = useState<ColorSpace>("rgb");
-  const [clusterCount, setClusterCount] = useState(5);
-  const [excludeBackground, setExcludeBackground] = useState(true);
-  const [seedTolerance, setSeedTolerance] = useState(24);
-  const [brushRadius, setBrushRadius] = useState(10);
-  const [clusterResult, setClusterResult] = useState<ColorClusterAnalysisResult | null>(null);
-  const [colors, setColors] = useState<DominantColor[]>([]);
-  const [selectedColors, setSelectedColors] = useState<number[]>([]);
-  const [clusterLabels, setClusterLabels] = useState<Record<number, string>>({});
+  const [toolMode, setToolMode] = useState<ToolMode>(() => initialSession.toolMode ?? "select");
+  const [colorSpace, setColorSpace] = useState<ColorSpace>(
+    () => initialSession.colorSpace ?? "rgb"
+  );
+  const [clusterCount, setClusterCount] = useState<number>(
+    () => initialSession.clusterCount ?? 5
+  );
+  const [excludeBackground, setExcludeBackground] = useState<boolean>(
+    () => initialSession.excludeBackground ?? true
+  );
+  const [seedTolerance, setSeedTolerance] = useState<number>(
+    () => initialSession.seedTolerance ?? 24
+  );
+  const [brushRadius, setBrushRadius] = useState<number>(() => initialSession.brushRadius ?? 10);
+  const [clusterResult, setClusterResult] = useState<ColorClusterAnalysisResult | null>(
+    () => initialSession.clusterResult ?? null
+  );
+  const [colors, setColors] = useState<DominantColor[]>(() => initialSession.colors ?? []);
+  const [selectedColors, setSelectedColors] = useState<number[]>(
+    () => initialSession.selectedColors ?? []
+  );
+  const [clusterLabels, setClusterLabels] = useState<Record<number, string>>(
+    () => initialSession.clusterLabels ?? {}
+  );
   const [hoveredClusterMaskUrl, setHoveredClusterMaskUrl] = useState<string | null>(null);
   const clusterMaskCacheRef = useRef<Map<number, string>>(new Map());
 
   // Multi-ROI & Comparison
-  const [rois, setRois] = useState<ColorRoiItem[]>([]);
-  const [roiComparisons, setRoiComparisons] = useState<ColorRoiComparisonItem[]>([]);
+  const [rois, setRois] = useState<ColorRoiItem[]>(() => initialSession.rois ?? []);
+  const [roiComparisons, setRoiComparisons] = useState<ColorRoiComparisonItem[]>(
+    () => initialSession.roiComparisons ?? []
+  );
 
   // Stain Deconvolution & IHC
-  const [stainType, setStainType] = useState<string>(STAIN_TYPES[0]);
-  const [deconvChannels, setDeconvChannels] = useState<ColorDeconvChannelSummary[]>([]);
-  const [activeChannel, setActiveChannel] = useState<number>(-1);
-  const [ihcThresholds, setIhcThresholds] = useState<IhcThresholds>({
-    weak: 0.15,
-    moderate: 0.35,
-    strong: 0.6,
-  });
-  const [showIhcOverlay, setShowIhcOverlay] = useState(false);
-  const [customStain, setCustomStain] = useState<CustomStainVectorsInput | null>(null);
+  const [stainType, setStainType] = useState<string>(
+    () => initialSession.stainType ?? STAIN_TYPES[0]
+  );
+  const [deconvChannels, setDeconvChannels] = useState<ColorDeconvChannelSummary[]>(
+    () => initialSession.deconvChannels ?? []
+  );
+  const [activeChannel, setActiveChannel] = useState<number>(
+    () => initialSession.activeChannel ?? -1
+  );
+  const [ihcThresholds, setIhcThresholds] = useState<IhcThresholds>(
+    () =>
+      initialSession.ihcThresholds ?? {
+        weak: 0.15,
+        moderate: 0.35,
+        strong: 0.6,
+      }
+  );
+  const [showIhcOverlay, setShowIhcOverlay] = useState<boolean>(
+    () => initialSession.showIhcOverlay ?? false
+  );
+  const [customStain, setCustomStain] = useState<CustomStainVectorsInput | null>(
+    () => initialSession.customStain ?? null
+  );
   const [stainPickTarget, setStainPickTarget] = useState<"stain1" | "stain2" | "bg" | null>(null);
 
   // Histogram & Profiles
@@ -92,24 +158,46 @@ export default function ColorAnalysis() {
   });
 
   // Counting & Heatmap
-  const [colorThreshold, setColorThreshold] = useState(22);
+  const [colorThreshold, setColorThreshold] = useState<number>(
+    () => initialSession.colorThreshold ?? 22
+  );
   const [minArea] = useState(15);
-  const [objectResult, setObjectResult] = useState<ColorObjectCountResponse | null>(null);
-  const [selectedObjectId, setSelectedObjectId] = useState<number | null>(null);
-  const [showContours, setShowContours] = useState(false);
-  const [heatmapRadius, setHeatmapRadius] = useState(30);
-  const [heatmapOpacity, setHeatmapOpacity] = useState(0.75);
-  const [heatmapUrl, setHeatmapUrl] = useState<string | null>(null);
-  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [objectResult, setObjectResult] = useState<ColorObjectCountResponse | null>(
+    () => initialSession.objectResult ?? null
+  );
+  const [selectedObjectId, setSelectedObjectId] = useState<number | null>(
+    () => initialSession.selectedObjectId ?? null
+  );
+  const [showContours, setShowContours] = useState<boolean>(
+    () => initialSession.showContours ?? false
+  );
+  const [heatmapRadius, setHeatmapRadius] = useState<number>(
+    () => initialSession.heatmapRadius ?? 30
+  );
+  const [heatmapOpacity, setHeatmapOpacity] = useState<number>(
+    () => initialSession.heatmapOpacity ?? 0.75
+  );
+  const [heatmapUrl, setHeatmapUrl] = useState<string | null>(
+    () => initialSession.heatmapUrl ?? null
+  );
+  const [showHeatmap, setShowHeatmap] = useState<boolean>(
+    () => initialSession.showHeatmap ?? false
+  );
 
   // Manipulation & Quantitative
-  const [quantResults, setQuantResults] = useState<{ pixel_count: number; percentage: number } | null>(null);
+  const [quantResults, setQuantResults] = useState<{ pixel_count: number; percentage: number } | null>(
+    () => initialSession.quantResults ?? null
+  );
   const [livePixel, setLivePixel] = useState<ColorPixelInspection | null>(null);
 
   // UI & Export
   const [isProcessing, setIsProcessing] = useState(false);
-  const [statusText, setStatusText] = useState("Select an image to begin");
-  const [reportFormat, setReportFormat] = useState<ColorReportFormat>("csv");
+  const [statusText, setStatusText] = useState<string>(
+    () => initialSession.statusText ?? "Select an image to begin"
+  );
+  const [reportFormat, setReportFormat] = useState<ColorReportFormat>(
+    () => initialSession.reportFormat ?? "csv"
+  );
   const [isExporting, setIsExporting] = useState(false);
   const [isSendingRois, setIsSendingRois] = useState(false);
 
@@ -159,8 +247,97 @@ export default function ColorAnalysis() {
     [notif]
   );
 
+  // Restore previously open image & ColorAnalysisState without clearing restored results
+  useEffect(() => {
+    if (!initialSession.imagePath) return;
+    let cancelled = false;
+    invoke<ColorImageInfo>("color_load_image", { path: initialSession.imagePath })
+      .then((info) => {
+        if (cancelled) return;
+        setImageInfo(info);
+        setDisplayUrl(info.preview_data_url);
+        setOriginalUrl(info.preview_data_url);
+        invoke<ColorHistogramData>("color_compute_histogram", { bins: 64 })
+          .then((h) => {
+            if (!cancelled) setHistogram(h);
+          })
+          .catch(() => { });
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Continuously checkpoint ColorAnalysis tab state for crash/exit recovery
+  useEffect(() => {
+    setSessionValue<ColorAnalysisSessionState>("tab:color_analysis", {
+      imagePath: imageInfo?.file_path ?? initialSession.imagePath ?? null,
+      toolMode,
+      colorSpace,
+      clusterCount,
+      excludeBackground,
+      seedTolerance,
+      brushRadius,
+      clusterResult,
+      colors,
+      selectedColors,
+      clusterLabels,
+      rois,
+      roiComparisons,
+      stainType,
+      deconvChannels,
+      activeChannel,
+      ihcThresholds,
+      showIhcOverlay,
+      customStain,
+      colorThreshold,
+      objectResult,
+      selectedObjectId,
+      showContours,
+      heatmapRadius,
+      heatmapOpacity,
+      heatmapUrl,
+      showHeatmap,
+      quantResults,
+      statusText,
+      reportFormat,
+    });
+  }, [
+    imageInfo?.file_path,
+    toolMode,
+    colorSpace,
+    clusterCount,
+    excludeBackground,
+    seedTolerance,
+    brushRadius,
+    clusterResult,
+    colors,
+    selectedColors,
+    clusterLabels,
+    rois,
+    roiComparisons,
+    stainType,
+    deconvChannels,
+    activeChannel,
+    ihcThresholds,
+    showIhcOverlay,
+    customStain,
+    colorThreshold,
+    objectResult,
+    selectedObjectId,
+    showContours,
+    heatmapRadius,
+    heatmapOpacity,
+    heatmapUrl,
+    showHeatmap,
+    quantResults,
+    statusText,
+    reportFormat,
+  ]);
+
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
-  const lastLoadedCaseImageRef = useRef<string | null>(null);
+  const lastLoadedCaseImageRef = useRef<string | null>(initialSession.imagePath ?? null);
   useEffect(() => {
     if (
       activeCaseContext?.imagePath &&
@@ -774,7 +951,7 @@ export default function ColorAnalysis() {
           roiId: `color-${Date.now()}`,
           label: `${count} stain/color object ROI(s)`,
           sourceModule: "ColorAnalysis",
-        }).catch(() => {});
+        }).catch(() => { });
       }
     } catch (e) {
       notif.error(`Send to ROIs failed: ${e}`);

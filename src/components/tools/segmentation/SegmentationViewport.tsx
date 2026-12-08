@@ -23,10 +23,12 @@ import {
   ManualMeasurement,
   ManualPolygonData,
   OverlayMode,
+  PlannedTile,
   Point2D,
   ScaleCalibrationInfo,
   SegImageInfo,
   SmartSeed,
+  StarDistPolygonItem,
 } from "./types";
 
 export interface SegmentationViewportHandle {
@@ -61,6 +63,9 @@ interface SegmentationViewportProps {
   manualPolygons: ManualPolygonData[];
   selectedPolygonId: string | null;
   manualMeasurements: ManualMeasurement[];
+  // Overlays for WSI tiles & StarDist polygons
+  plannedTiles?: PlannedTile[];
+  sdPolygons?: StarDistPolygonItem[];
   // Callbacks
   onChangeOverlayMode: (mode: OverlayMode) => void;
   onChangeMaskOpacity: (opacity: number) => void;
@@ -155,6 +160,8 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
       manualPolygons,
       selectedPolygonId,
       manualMeasurements,
+      plannedTiles,
+      sdPolygons,
       onChangeOverlayMode,
       onChangeMaskOpacity,
       onTogglePeekOriginal,
@@ -543,6 +550,54 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
         }
         ctx.restore();
       }
+
+      // 2b. Planned WSI Tiles Overlay
+      if (plannedTiles && plannedTiles.length > 0) {
+        const sxScale =
+          imageInfo.original_width && imageInfo.original_width > 0
+            ? imageInfo.width / imageInfo.original_width
+            : 1;
+        const syScale =
+          imageInfo.original_height && imageInfo.original_height > 0
+            ? imageInfo.height / imageInfo.original_height
+            : 1;
+        ctx.save();
+        ctx.strokeStyle = "rgba(167, 139, 250, 0.65)";
+        ctx.fillStyle = "rgba(167, 139, 250, 0.06)";
+        ctx.lineWidth = 1;
+        for (let i = 0; i < Math.min(plannedTiles.length, 400); i++) {
+          const t = plannedTiles[i];
+          const tl = toScreen({ x: t.x * sxScale, y: t.y * syScale });
+          const br = toScreen({ x: (t.x + t.width) * sxScale, y: (t.y + t.height) * syScale });
+          const rw = br.x - tl.x;
+          const rh = br.y - tl.y;
+          ctx.fillRect(tl.x, tl.y, rw, rh);
+          ctx.strokeRect(tl.x, tl.y, rw, rh);
+        }
+        ctx.restore();
+      }
+
+      // 2c. StarDist Nuclei Contours Overlay
+      if (sdPolygons && sdPolygons.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "#32D5E8";
+        ctx.fillStyle = "rgba(50, 213, 232, 0.16)";
+        ctx.lineWidth = 1.25;
+        for (const poly of sdPolygons) {
+          if (!poly.vertices || poly.vertices.length < 3) continue;
+          ctx.beginPath();
+          const first = toScreen(poly.vertices[0]);
+          ctx.moveTo(first.x, first.y);
+          for (let i = 1; i < poly.vertices.length; i++) {
+            const sp = toScreen(poly.vertices[i]);
+            ctx.lineTo(sp.x, sp.y);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }, [
       getLayout,
       imageInfo,
@@ -558,6 +613,8 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
       draftPolygonPoints,
       cursorImgCoords,
       manualMeasurements,
+      plannedTiles,
+      sdPolygons,
     ]);
 
     useEffect(() => {
@@ -578,33 +635,39 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
       [getLayout, imageInfo]
     );
 
-    const handleWheel = useCallback(
-      (e: React.WheelEvent<HTMLDivElement>) => {
-        const layout = getLayout();
-        const container = containerRef.current;
-        if (!layout || !container || !imageInfo) return;
+    const wheelHandlerRef = useRef<(e: WheelEvent) => void>(() => {});
+    wheelHandlerRef.current = (e: WheelEvent) => {
+      const layout = getLayout();
+      const container = containerRef.current;
+      if (!layout || !container || !imageInfo) return;
 
-        e.preventDefault();
-        const rect = container.getBoundingClientRect();
-        const cx = e.clientX - rect.left;
-        const cy = e.clientY - rect.top;
+      e.preventDefault();
+      const rect = container.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
 
-        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * factor));
-        if (nextZoom === zoom) return;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * factor));
+      if (nextZoom === zoom) return;
 
-        const imgX = (cx - layout.offsetX) / layout.effScale;
-        const imgY = (cy - layout.offsetY) / layout.effScale;
-        const nextEffScale = layout.baseScale * nextZoom;
+      const imgX = (cx - layout.offsetX) / layout.effScale;
+      const imgY = (cy - layout.offsetY) / layout.effScale;
+      const nextEffScale = layout.baseScale * nextZoom;
 
-        setZoom(nextZoom);
-        setPan({
-          x: cx - imgX * nextEffScale + (imageInfo.width * nextEffScale) / 2 - layout.cw / 2,
-          y: cy - imgY * nextEffScale + (imageInfo.height * nextEffScale) / 2 - layout.ch / 2,
-        });
-      },
-      [getLayout, imageInfo, zoom]
-    );
+      setZoom(nextZoom);
+      setPan({
+        x: cx - imgX * nextEffScale + (imageInfo.width * nextEffScale) / 2 - layout.cw / 2,
+        y: cy - imgY * nextEffScale + (imageInfo.height * nextEffScale) / 2 - layout.ch / 2,
+      });
+    };
+
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el) return;
+      const listener = (e: WheelEvent) => wheelHandlerRef.current(e);
+      el.addEventListener("wheel", listener, { passive: false });
+      return () => el.removeEventListener("wheel", listener);
+    }, []);
 
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (!imageInfo || !containerRef.current) return;
@@ -845,7 +908,6 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
 
         <div
           ref={containerRef}
-          onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -876,7 +938,7 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
             if (e.dataTransfer.files?.length) onDropFiles(e.dataTransfer.files);
           }}
           className="flex-1 relative rounded-xl overflow-hidden flex items-center justify-center min-h-0 select-none"
-          style={{ background: "rgba(0,0,0,0.36)", cursor: cursorClass }}
+          style={{ background: "var(--color-bg-0)", border: "1px solid var(--border-1)", cursor: cursorClass }}
         >
           {imageInfo && layout ? (
             <>
@@ -945,13 +1007,13 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
             <div
               className="absolute inset-2 rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-2 pointer-events-none z-20"
               style={{
-                borderColor: "#5BA8F5",
-                background: "rgba(8, 13, 24, 0.78)",
-                backdropFilter: "blur(4px)",
+                borderColor: "#32D5E8",
+                background: "color-mix(in srgb, var(--color-bg-0) 88%, transparent)",
+                backdropFilter: "blur(6px)",
               }}
             >
-              <Upload size={26} style={{ color: "#5BA8F5" }} />
-              <p className="text-[12px] font-semibold" style={{ color: "#E8EEF8" }}>
+              <Upload size={26} style={{ color: "#32D5E8" }} />
+              <p className="text-[12px] font-semibold" style={{ color: "var(--text-1)" }}>
                 Drop image to load into Segmentation
               </p>
             </div>
@@ -972,28 +1034,28 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
           {/* Floating Viewport Toolbar */}
           {imageInfo && (
             <div
-              className="absolute top-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-xl z-10"
+              className="absolute top-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-xl z-10 shadow-md"
               style={{
-                background: "rgba(11, 18, 32, 0.84)",
+                background: "color-mix(in srgb, var(--color-bg-0) 90%, transparent)",
                 border: "1px solid var(--border-2)",
-                backdropFilter: "blur(8px)",
+                backdropFilter: "blur(10px)",
               }}
               onPointerDown={(e) => e.stopPropagation()}
             >
               <button
                 onClick={() => setZoom((z) => Math.max(MIN_ZOOM, +(z / 1.25).toFixed(2)))}
-                className="p-1 rounded hover:bg-white/10"
+                className="p-1 rounded hover:bg-[var(--bg-2)]"
                 style={{ color: "var(--text-2)" }}
                 title="Zoom Out"
               >
                 <ZoomOut size={13} />
               </button>
-              <span className="text-[10px] font-bold min-w-[36px] text-center tabular-nums text-white">
+              <span className="text-[10px] font-bold min-w-[36px] text-center tabular-nums" style={{ color: "var(--text-1)" }}>
                 {Math.round(zoom * 100)}%
               </span>
               <button
                 onClick={() => setZoom((z) => Math.min(MAX_ZOOM, +(z * 1.25).toFixed(2)))}
-                className="p-1 rounded hover:bg-white/10"
+                className="p-1 rounded hover:bg-[var(--bg-2)]"
                 style={{ color: "var(--text-2)" }}
                 title="Zoom In"
               >
@@ -1001,7 +1063,7 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
               </button>
               <button
                 onClick={resetViewport}
-                className="p-1 rounded hover:bg-white/10"
+                className="p-1 rounded hover:bg-[var(--bg-2)]"
                 style={{ color: "var(--text-2)" }}
                 title="Fit View"
               >
@@ -1013,8 +1075,8 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
                   <div className="w-[1px] h-3.5 mx-0.5" style={{ background: "var(--border-2)" }} />
                   <button
                     onClick={cycleOverlayMode}
-                    className="px-1.5 py-0.5 rounded hover:bg-white/10 text-[9.5px] font-semibold flex items-center gap-1"
-                    style={{ color: overlayMode === "hidden" ? "var(--text-4)" : "#5BA8F5" }}
+                    className="px-1.5 py-0.5 rounded hover:bg-[var(--bg-2)] text-[9.5px] font-semibold flex items-center gap-1"
+                    style={{ color: overlayMode === "hidden" ? "var(--text-4)" : "#32D5E8" }}
                     title="Cycle Mask Overlay Mode"
                   >
                     <Layers size={11} />
@@ -1033,9 +1095,9 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
                     onPointerDown={() => onTogglePeekOriginal(true)}
                     onPointerUp={() => onTogglePeekOriginal(false)}
                     onPointerLeave={() => onTogglePeekOriginal(false)}
-                    className="p-1 rounded hover:bg-white/10"
+                    className="p-1 rounded hover:bg-[var(--bg-2)]"
                     style={{ color: isPeekingOriginal ? "#F5B942" : "var(--text-2)" }}
-                    title="Hold to compare Original Image"
+                    title="Hold (or press Space) to compare Original Image"
                   >
                     {isPeekingOriginal ? <EyeOff size={13} /> : <Eye size={13} />}
                   </button>
@@ -1049,25 +1111,27 @@ const SegmentationViewport = forwardRef<SegmentationViewportHandle, Segmentation
             <div className="absolute bottom-3 left-3 flex items-center gap-3 pointer-events-none z-10">
               {scaleBar && (
                 <div
-                  className="px-2 py-1 rounded-lg flex flex-col items-start gap-1"
+                  className="px-2.5 py-1.5 rounded-lg flex flex-col items-start gap-1 shadow-md"
                   style={{
-                    background: "rgba(11, 18, 32, 0.8)",
-                    border: "1px solid var(--border-1)",
+                    background: "color-mix(in srgb, var(--color-bg-0) 92%, transparent)",
+                    border: "1px solid var(--border-2)",
+                    backdropFilter: "blur(10px)",
                   }}
                 >
-                  <span className="text-[9px] font-semibold text-white/90 leading-none">
+                  <span className="text-[9.5px] font-semibold leading-none tabular-nums" style={{ color: "var(--text-1)" }}>
                     {scaleBar.label}
                   </span>
-                  <div className="h-[3px] rounded-full" style={{ width: `${scaleBar.widthPx}px`, background: "#5BA8F5" }} />
+                  <div className="h-[3px] rounded-full" style={{ width: `${scaleBar.widthPx}px`, background: "#32D5E8" }} />
                 </div>
               )}
               {cursorImgCoords && (
                 <div
-                  className="px-2 py-1 rounded-lg text-[9px] font-mono tabular-nums"
+                  className="px-2.5 py-1.5 rounded-lg text-[9.5px] font-mono font-medium tabular-nums shadow-md"
                   style={{
-                    background: "rgba(11, 18, 32, 0.8)",
-                    border: "1px solid var(--border-1)",
-                    color: "var(--text-2)",
+                    background: "color-mix(in srgb, var(--color-bg-0) 92%, transparent)",
+                    border: "1px solid var(--border-2)",
+                    backdropFilter: "blur(10px)",
+                    color: "var(--text-1)",
                   }}
                 >
                   X:{cursorImgCoords.x} Y:{cursorImgCoords.y}

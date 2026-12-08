@@ -7,6 +7,14 @@ fn default_um_per_px() -> f64 {
     0.5
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_update_channel() -> String {
+    "stable".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TissueAiAppSettings {
     pub theme: String,
@@ -24,6 +32,12 @@ pub struct TissueAiAppSettings {
     pub default_um_per_px: f64,
     #[serde(default)]
     pub reports_dir: String,
+    #[serde(default = "default_true")]
+    pub auto_download_updates: bool,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    #[serde(default)]
+    pub skipped_update_version: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +113,9 @@ impl Default for TissueAiAppSettings {
             auto_save_interval_sec: 60,
             default_um_per_px: 0.5,
             reports_dir,
+            auto_download_updates: true,
+            update_channel: "stable".to_string(),
+            skipped_update_version: String::new(),
         }
     }
 }

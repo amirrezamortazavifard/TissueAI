@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Cpu, ArrowLeft, CheckCircle2, Clock, ShieldAlert, Play } from "lucide-react";
 import { useAppSettings } from "../../hooks/useAppSettings";
+import { useSessionState } from "../../lib/workspaceSession";
 import OnnxDynamicCatalogPanel from "../../components/pathology/OnnxDynamicCatalogPanel";
 import type { AiApplicationManifest } from "../../types/pathology";
 
@@ -11,7 +12,10 @@ export default function AiAppsPage() {
   const settings = useAppSettings((s) => s.settings);
   const [manifests, setManifests] = useState<AiApplicationManifest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<"all" | "installed" | "planned">("all");
+  const [filter, setFilter] = useSessionState<"all" | "installed" | "planned">(
+    "page:ai_apps:filter",
+    "all"
+  );
 
   const loadRegistry = () => {
     invoke<AiApplicationManifest[]>("pathology_get_ai_registry", {

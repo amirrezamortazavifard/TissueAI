@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from "react";
-import { Minus, Square, X, Search, Bell, Trash2, CheckCircle2, AlertCircle, Info, Clock } from "lucide-react";
+import { Minus, Square, X, Search, Bell, Trash2, CheckCircle2, AlertCircle, AlertTriangle, Info, Clock, Download, RotateCcw, RefreshCw } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { useLocation } from "react-router-dom";
 import { useNotification } from "../../contexts/NotificationContext";
+import { useAppUpdaterStore } from "../../hooks/useAppUpdater";
+import { useAppSettings } from "../../hooks/useAppSettings";
 import Logo from "../ui/Logo";
 import CommandPaletteModal from "./CommandPaletteModal";
 
@@ -51,13 +53,32 @@ export default function Header() {
       : location.pathname.startsWith("/cases/")
         ? "Case Workspace"
         : routeLabels[location.pathname] || "Dashboard";
-  const { notifications, removeNotification, clearAll } = useNotification();
-  const notifCount = notifications.length;
+  const { history, unreadCount, markAllAsRead, removeFromHistory, clearHistory } = useNotification();
+  const notifCount = history.length;
+
+  const formatRelativeTime = (ts: number) => {
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return "just now";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    return `${Math.floor(diffHr / 24)}d ago`;
+  };
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const notifRef = useRef<HTMLDivElement>(null);
+  const { snapshot: updateSnap, openDialog: openUpdateDialog } = useAppUpdaterStore();
+  const skippedVersion = useAppSettings((s) => s.settings.skipped_update_version);
+  const relUpdate = updateSnap.latest_release;
+  const hasVisibleUpdate =
+    Boolean(relUpdate) &&
+    !(relUpdate?.version === skippedVersion && updateSnap.phase === "available") &&
+    ["available", "downloading", "paused", "verifying", "ready_to_install", "installing"].includes(
+      updateSnap.phase
+    );
 
   // Global shortcut: Ctrl+P everywhere, or Ctrl+K outside /agent-workspace
   useEffect(() => {
@@ -167,6 +188,42 @@ export default function Header() {
         </div>
 
         <div data-tauri-drag-region="false" className="flex items-center gap-1.5 z-30 relative pointer-events-auto">
+          {hasVisibleUpdate && relUpdate && (
+            <button
+              type="button"
+              data-tauri-drag-region="false"
+              onClick={openUpdateDialog}
+              className="h-7 px-2.5 rounded-lg flex items-center gap-1.5 text-[10.5px] font-bold transition-all duration-200 cursor-pointer pointer-events-auto"
+              style={{
+                background:
+                  updateSnap.phase === "ready_to_install"
+                    ? "linear-gradient(135deg, rgba(32,201,151,0.22), rgba(50,213,232,0.18))"
+                    : "rgba(50, 213, 232, 0.14)",
+                color: updateSnap.phase === "ready_to_install" ? "#20C997" : "#32D5E8",
+                border: `1px solid ${
+                  updateSnap.phase === "ready_to_install"
+                    ? "rgba(32,201,151,0.45)"
+                    : "rgba(50,213,232,0.32)"
+                }`,
+              }}
+              title={`TissueAI v${relUpdate.version} — Click to open Updater`}
+            >
+              {updateSnap.phase === "ready_to_install" || updateSnap.phase === "installing" ? (
+                <RotateCcw size={12} />
+              ) : updateSnap.phase === "downloading" || updateSnap.phase === "verifying" ? (
+                <RefreshCw size={12} className="animate-spin" />
+              ) : (
+                <Download size={12} />
+              )}
+              <span className="hidden sm:inline tabular-nums">
+                {updateSnap.phase === "ready_to_install"
+                  ? "Restart & Update"
+                  : updateSnap.phase === "downloading"
+                    ? `${Math.round(updateSnap.percentage)}%`
+                    : `v${relUpdate.version}`}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             data-tauri-drag-region="false"
@@ -182,14 +239,21 @@ export default function Header() {
             <button
               type="button"
               data-tauri-drag-region="false"
-              onClick={() => setNotifOpen((v) => !v)}
+              onClick={() => {
+                setNotifOpen((v) => {
+                  const next = !v;
+                  if (next && unreadCount > 0) markAllAsRead();
+                  return next;
+                });
+              }}
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.05] transition-all duration-200 relative cursor-pointer pointer-events-auto"
               title="Notifications & Background Jobs"
+              aria-label="Notifications & Background Jobs"
             >
               <Bell size={15} />
-              {(notifCount > 0 || activeJobs.length > 0) && (
+              {(unreadCount > 0 || activeJobs.length > 0) && (
                 <span className="absolute top-1 right-1 min-w-[14px] h-[14px] flex items-center justify-center bg-[#32D5E8] rounded-full text-[8px] font-bold text-[#080D18] px-1 shadow-[0_0_6px_rgba(50,213,232,0.4)]">
-                  {notifCount + activeJobs.length > 9 ? "9+" : notifCount + activeJobs.length}
+                  {unreadCount + activeJobs.length > 9 ? "9+" : unreadCount + activeJobs.length}
                 </span>
               )}
             </button>
@@ -209,7 +273,7 @@ export default function Header() {
                   {notifCount > 0 && (
                     <button
                       type="button"
-                      onClick={clearAll}
+                      onClick={clearHistory}
                       className="text-[10px] text-[#8998AE] hover:text-[#32D5E8] inline-flex items-center gap-1"
                     >
                       <Trash2 size={10} /> Clear
@@ -257,13 +321,13 @@ export default function Header() {
                   </div>
                 )}
 
-                {notifications.length === 0 && activeJobs.length === 0 ? (
+                {history.length === 0 && activeJobs.length === 0 ? (
                   <div className="py-6 text-center text-xs text-[#607085]">
                     All clear — no active notifications or queued tasks.
                   </div>
                 ) : (
                   <div className="max-h-56 overflow-y-auto space-y-1.5">
-                    {notifications.map((n) => (
+                    {history.map((n) => (
                       <div
                         key={n.id}
                         className="px-2.5 py-2 rounded-lg bg-white/[0.03] border border-white/[0.06] flex items-start justify-between gap-2 text-xs"
@@ -273,16 +337,29 @@ export default function Header() {
                             <CheckCircle2 size={13} className="text-emerald-400 shrink-0 mt-0.5" />
                           ) : n.type === "error" ? (
                             <AlertCircle size={13} className="text-red-400 shrink-0 mt-0.5" />
+                          ) : n.type === "warning" ? (
+                            <AlertTriangle size={13} className="text-amber-400 shrink-0 mt-0.5" />
                           ) : (
                             <Info size={13} className="text-[#32D5E8] shrink-0 mt-0.5" />
                           )}
-                          <span className="text-[#E8EEF8] text-[11px] leading-snug break-words">
-                            {n.message}
-                          </span>
+                          <div className="min-w-0">
+                            {n.title && (
+                              <span className="block text-[#E8EEF8] font-semibold text-[11px] leading-snug break-words">
+                                {n.title}
+                              </span>
+                            )}
+                            <span className="text-[#E8EEF8] text-[11px] leading-snug break-words">
+                              {n.message}
+                            </span>
+                            <span className="block text-[9px] text-[#607085] mt-0.5">
+                              {formatRelativeTime(n.timestamp)}
+                            </span>
+                          </div>
                         </div>
                         <button
                           type="button"
-                          onClick={() => removeNotification(n.id)}
+                          aria-label="Remove notification"
+                          onClick={() => removeFromHistory(n.id)}
                           className="text-[#607085] hover:text-white shrink-0"
                         >
                           <X size={11} />

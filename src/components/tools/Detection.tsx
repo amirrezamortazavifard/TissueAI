@@ -1,27 +1,33 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   Microscope,
   Play,
+  Square,
   RotateCcw,
-  ChevronDown,
-  ChevronUp,
   Crosshair,
   RefreshCw,
+  FolderOpen,
+  ExternalLink,
   Cpu,
   Grid,
   Sparkles,
   Image as ImageIcon,
   SquareDashedMousePointer,
   Trash2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightOpen,
 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
 import { defaultExportPath } from "../../lib/exportPath";
+import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import DetectionViewport, { DetectionViewportHandle } from "./detection/DetectionViewport";
 import DetectionResultsPanel from "./detection/DetectionResultsPanel";
 import { buildDetectionHtmlReport } from "./detection/detectionHtmlReport";
@@ -61,11 +67,47 @@ function toDetectionInfoList(boxes: BoundingBox[]): DetectionInfo[] {
     }));
 }
 
+interface DetectionSessionState {
+  imagePath: string | null;
+  engineMode: DetectionEngineMode;
+  modelsDir: string;
+  selectedModel: string;
+  exemplarBoxes: ExemplarBoxInput[];
+  exemplarDrawMode: boolean;
+  exemplarNegativeMode: boolean;
+  exemplarLabel: string;
+  rotationInvariant: boolean;
+  scaleInvariant: boolean;
+  confidenceThreshold: number;
+  nmsThreshold: number;
+  tiledEnabled: boolean;
+  tileSize: number;
+  tileOverlap: number;
+  detections: DetectionInfo[];
+  rawCandidateCount: number;
+  hasRunAnalysis: boolean;
+  processingTime: number;
+  lastRunMeta: { provider: string; tiled: boolean; tilesProcessed: number } | null;
+  selectedDetection: number | null;
+  focusMode: boolean;
+  focusTarget: BoundingBox | null;
+  hiddenClasses: number[];
+  leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
+  showBoxes: boolean;
+  showLabels: boolean;
+  exportFormat: DetectionExportFormat;
+}
+
 export default function Detection() {
   const location = useLocation();
+  const navigate = useNavigate();
   const notif = useNotification();
   const { settings } = useAppSettings();
   const viewportRef = useRef<DetectionViewportHandle>(null);
+  const initialSession = useRef(
+    getSessionValue<Partial<DetectionSessionState>>("tab:detection", {})
+  ).current;
 
   // Image & Metadata state
   const [imageInfo, setImageInfo] = useState<DetectionImageInfo | null>(null);
@@ -73,82 +115,153 @@ export default function Detection() {
   const [isDragOver, setIsDragOver] = useState(false);
 
   // Model & Engine state
-  const [engineMode, setEngineMode] = useState<DetectionEngineMode>("onnx");
-  const [modelsDir, setModelsDir] = useState<string>(settings.default_models_dir || "");
+  const [engineMode, setEngineMode] = useState<DetectionEngineMode>(
+    () => initialSession.engineMode ?? "onnx"
+  );
+  const [modelsDir, setModelsDir] = useState<string>(
+    () => initialSession.modelsDir || settings.default_models_dir || ""
+  );
   const [models, setModels] = useState<string[]>([]);
-  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [selectedModel, setSelectedModel] = useState<string>(
+    () => initialSession.selectedModel ?? ""
+  );
   const [modelMeta, setModelMeta] = useState<ModelMetadataInfo | null>(null);
   const [isInspectingModel, setIsInspectingModel] = useState(false);
 
   // Exemplar (Default) Cell/Object Finder state
-  const [exemplarBoxes, setExemplarBoxes] = useState<ExemplarBoxInput[]>([]);
-  const [exemplarDrawMode, setExemplarDrawMode] = useState(true);
-  const [exemplarNegativeMode, setExemplarNegativeMode] = useState(false);
-  const [exemplarLabel, setExemplarLabel] = useState("Exemplar Cell");
-  const [rotationInvariant, setRotationInvariant] = useState(true);
-  const [scaleInvariant, setScaleInvariant] = useState(true);
+  const [exemplarBoxes, setExemplarBoxes] = useState<ExemplarBoxInput[]>(
+    () => initialSession.exemplarBoxes ?? []
+  );
+  const [exemplarDrawMode, setExemplarDrawMode] = useState<boolean>(
+    () => initialSession.exemplarDrawMode ?? true
+  );
+  const [exemplarNegativeMode, setExemplarNegativeMode] = useState<boolean>(
+    () => initialSession.exemplarNegativeMode ?? false
+  );
+  const [exemplarLabel, setExemplarLabel] = useState<string>(
+    () => initialSession.exemplarLabel ?? "Exemplar Cell"
+  );
+  const [rotationInvariant, setRotationInvariant] = useState<boolean>(
+    () => initialSession.rotationInvariant ?? true
+  );
+  const [scaleInvariant, setScaleInvariant] = useState<boolean>(
+    () => initialSession.scaleInvariant ?? true
+  );
 
   // Inference & Tiling options
   const [confidenceThreshold, setConfidenceThreshold] = useState(
-    Math.round((settings.confidence_threshold ?? 0.5) * 100)
+    () => initialSession.confidenceThreshold ?? Math.round((settings.confidence_threshold ?? 0.5) * 100)
   );
   const [nmsThreshold, setNmsThreshold] = useState(
-    Math.round((settings.nms_threshold ?? 0.45) * 100)
+    () => initialSession.nmsThreshold ?? Math.round((settings.nms_threshold ?? 0.45) * 100)
   );
-  const [tiledEnabled, setTiledEnabled] = useState(false);
-  const [tileSize, setTileSize] = useState(640);
-  const [tileOverlap, setTileOverlap] = useState(96);
-  const settingsTouchedRef = useRef(false);
+  const [tiledEnabled, setTiledEnabled] = useState<boolean>(
+    () => initialSession.tiledEnabled ?? false
+  );
+  const [tileSize, setTileSize] = useState<number>(() => initialSession.tileSize ?? 640);
+  const [tileOverlap, setTileOverlap] = useState<number>(() => initialSession.tileOverlap ?? 96);
+  const settingsTouchedRef = useRef(
+    initialSession.confidenceThreshold !== undefined || initialSession.nmsThreshold !== undefined
+  );
 
   // Detection results & live re-filtering state
   const [isProcessing, setIsProcessing] = useState(false);
-  const [detections, setDetections] = useState<DetectionInfo[]>([]);
-  const [rawCandidateCount, setRawCandidateCount] = useState(0);
-  const [hasRunAnalysis, setHasRunAnalysis] = useState(false);
-  const [processingTime, setProcessingTime] = useState(0);
+  const [progress, setProgress] = useState<{
+    current: number;
+    total: number;
+    percentage: number;
+    message: string;
+  } | null>(null);
+  const [detections, setDetections] = useState<DetectionInfo[]>(
+    () => initialSession.detections ?? []
+  );
+  const [rawCandidateCount, setRawCandidateCount] = useState<number>(
+    () => initialSession.rawCandidateCount ?? 0
+  );
+  const [hasRunAnalysis, setHasRunAnalysis] = useState<boolean>(
+    () => initialSession.hasRunAnalysis ?? false
+  );
+  const [processingTime, setProcessingTime] = useState<number>(
+    () => initialSession.processingTime ?? 0
+  );
   const [lastRunMeta, setLastRunMeta] = useState<{
     provider: string;
     tiled: boolean;
     tilesProcessed: number;
-  } | null>(null);
+  } | null>(() => initialSession.lastRunMeta ?? null);
 
   // Selection, Focus & Overlay state
-  const [selectedDetection, setSelectedDetection] = useState<number | null>(null);
-  const [focusMode, setFocusMode] = useState(false);
-  const [focusTarget, setFocusTarget] = useState<BoundingBox | null>(null);
-  const [hiddenClasses, setHiddenClasses] = useState<Set<number>>(new Set());
-  const [classFilterOpen, setClassFilterOpen] = useState(true);
-  const [showBoxes, setShowBoxes] = useState(true);
-  const [showLabels, setShowLabels] = useState(false);
+  const [selectedDetection, setSelectedDetection] = useState<number | null>(
+    () => initialSession.selectedDetection ?? null
+  );
+  const [focusMode, setFocusMode] = useState<boolean>(() => initialSession.focusMode ?? false);
+  const [focusTarget, setFocusTarget] = useState<BoundingBox | null>(
+    () => initialSession.focusTarget ?? null
+  );
+  const [hiddenClasses, setHiddenClasses] = useState<Set<number>>(
+    () => new Set(initialSession.hiddenClasses ?? [])
+  );
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(
+    () => initialSession.leftCollapsed ?? false
+  );
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(
+    () => initialSession.rightCollapsed ?? false
+  );
+  const [showBoxes, setShowBoxes] = useState<boolean>(() => initialSession.showBoxes ?? true);
+  const [showLabels, setShowLabels] = useState<boolean>(() => initialSession.showLabels ?? false);
   const [animationPhase, setAnimationPhase] = useState<"idle" | "detecting" | "revealing">("idle");
   const [revealedCount, setRevealedCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  const tiledEnabledRef = useRef(tiledEnabled);
+  tiledEnabledRef.current = tiledEnabled;
+  const customModelsDirRef = useRef(Boolean(initialSession.modelsDir));
+  const selectedDetectionRef = useRef(selectedDetection);
+  selectedDetectionRef.current = selectedDetection;
+  const detectionsRef = useRef(detections);
+  detectionsRef.current = detections;
+
   // Export & ROI state
-  const [exportFormat, setExportFormat] = useState<DetectionExportFormat>("csv");
+  const [exportFormat, setExportFormat] = useState<DetectionExportFormat>(
+    () => initialSession.exportFormat ?? "csv"
+  );
   const [isExporting, setIsExporting] = useState(false);
   const [isSendingRois, setIsSendingRois] = useState(false);
 
-  // Sync defaults if async settings hydrate before user touches sliders
+  // Sync defaults if async settings hydrate before user touches sliders or models folder
   useEffect(() => {
     if (!settingsTouchedRef.current) {
       setConfidenceThreshold(Math.round((settings.confidence_threshold ?? 0.5) * 100));
       setNmsThreshold(Math.round((settings.nms_threshold ?? 0.45) * 100));
     }
-    if (settings.default_models_dir && settings.default_models_dir !== modelsDir) {
+    if (!customModelsDirRef.current && settings.default_models_dir && settings.default_models_dir !== modelsDir) {
       setModelsDir(settings.default_models_dir);
     }
-  }, [settings.confidence_threshold, settings.nms_threshold, settings.default_models_dir]);
+  }, [settings.confidence_threshold, settings.nms_threshold, settings.default_models_dir, modelsDir]);
 
   const loadModels = useCallback(
     async (explicitDir?: string) => {
       try {
-        const dir =
+        let dir =
           explicitDir ||
+          modelsDir ||
           settings.default_models_dir ||
           (await invoke<string>("get_models_directory"));
+        let result = await invoke<string[]>("list_models_in_directory", { directory: dir });
+        if (!explicitDir && result.length === 0) {
+          const autoDir = await invoke<string>("get_models_directory").catch(() => "");
+          if (autoDir && autoDir !== dir) {
+            const autoList = await invoke<string[]>("list_models_in_directory", {
+              directory: autoDir,
+            }).catch(() => [] as string[]);
+            if (autoList.length > 0) {
+              dir = autoDir;
+              result = autoList;
+              customModelsDirRef.current = false;
+            }
+          }
+        }
         setModelsDir(dir);
-        const result = await invoke<string[]>("list_models_in_directory", { directory: dir });
         setModels(result);
         setSelectedModel((prev) => (prev && result.includes(prev) ? prev : result[0] || ""));
       } catch (e) {
@@ -156,8 +269,24 @@ export default function Detection() {
         setModels([]);
       }
     },
-    [settings.default_models_dir]
+    [modelsDir, settings.default_models_dir]
   );
+
+  const handleBrowseModelsDir = useCallback(async () => {
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        defaultPath: modelsDir || undefined,
+      });
+      if (picked && typeof picked === "string") {
+        customModelsDirRef.current = true;
+        await loadModels(picked);
+      }
+    } catch (e) {
+      notif.error(`Failed to open models directory: ${e}`);
+    }
+  }, [modelsDir, loadModels, notif]);
 
   useEffect(() => {
     loadModels();
@@ -223,7 +352,7 @@ export default function Detection() {
         setRevealedCount(0);
 
         // Auto-suggest tiled inference for large high-res tissue fields (> 1600px)
-        if (Math.max(info.width, info.height) > 1600 && !tiledEnabled) {
+        if (Math.max(info.width, info.height) > 1600 && !tiledEnabledRef.current) {
           setTiledEnabled(true);
         }
       } catch (e: unknown) {
@@ -234,17 +363,113 @@ export default function Detection() {
         setIsLoadingImage(false);
       }
     },
-    [notif, tiledEnabled, settings.default_um_per_px]
+    [notif, settings.default_um_per_px]
   );
+
+  // Restore previously open image & backend DetectionState on startup without wiping restored results
+  useEffect(() => {
+    const state = location.state as { slidePath?: string } | null;
+    if (state?.slidePath || !initialSession.imagePath) return;
+    let cancelled = false;
+    setIsLoadingImage(true);
+    invoke<DetectionImageInfo>("load_detection_image_info", {
+      imagePath: initialSession.imagePath,
+      maxPreviewDim: 4096,
+    })
+      .then((info) => {
+        if (cancelled) return;
+        const fallbackUm = settings.default_um_per_px || 0;
+        const normalizedInfo: DetectionImageInfo =
+          (!info.is_calibrated || info.mpp_x <= 0) && fallbackUm > 0
+            ? { ...info, mpp_x: fallbackUm, mpp_y: fallbackUm, is_calibrated: true }
+            : info;
+        setImageInfo(normalizedInfo);
+      })
+      .catch(() => { })
+      .finally(() => {
+        if (!cancelled) setIsLoadingImage(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Continuously checkpoint Detection tab state for crash/exit recovery
+  useEffect(() => {
+    setSessionValue<DetectionSessionState>("tab:detection", {
+      imagePath: imageInfo?.file_path ?? initialSession.imagePath ?? null,
+      engineMode,
+      modelsDir,
+      selectedModel,
+      exemplarBoxes,
+      exemplarDrawMode,
+      exemplarNegativeMode,
+      exemplarLabel,
+      rotationInvariant,
+      scaleInvariant,
+      confidenceThreshold,
+      nmsThreshold,
+      tiledEnabled,
+      tileSize,
+      tileOverlap,
+      detections,
+      rawCandidateCount,
+      hasRunAnalysis,
+      processingTime,
+      lastRunMeta,
+      selectedDetection,
+      focusMode,
+      focusTarget,
+      hiddenClasses: Array.from(hiddenClasses),
+      leftCollapsed,
+      rightCollapsed,
+      showBoxes,
+      showLabels,
+      exportFormat,
+    });
+  }, [
+    imageInfo?.file_path,
+    engineMode,
+    modelsDir,
+    selectedModel,
+    exemplarBoxes,
+    exemplarDrawMode,
+    exemplarNegativeMode,
+    exemplarLabel,
+    rotationInvariant,
+    scaleInvariant,
+    confidenceThreshold,
+    nmsThreshold,
+    tiledEnabled,
+    tileSize,
+    tileOverlap,
+    detections,
+    rawCandidateCount,
+    hasRunAnalysis,
+    processingTime,
+    lastRunMeta,
+    selectedDetection,
+    focusMode,
+    focusTarget,
+    hiddenClasses,
+    leftCollapsed,
+    rightCollapsed,
+    showBoxes,
+    showLabels,
+    exportFormat,
+  ]);
 
   // Auto-load slide when navigated from Home quick-slide launcher or Case Workspace
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
-  const lastLoadedCaseImageRef = useRef<string | null>(null);
+  const lastLoadedCaseImageRef = useRef<string | null>(initialSession.imagePath ?? null);
+  const lastNavSlideRef = useRef<string | null>(null);
   useEffect(() => {
     const state = location.state as { slidePath?: string } | null;
-    if (state?.slidePath) {
+    if (state?.slidePath && lastNavSlideRef.current !== state.slidePath) {
+      lastNavSlideRef.current = state.slidePath;
       loadImageByPath(state.slidePath);
     } else if (
+      !state?.slidePath &&
       activeCaseContext?.imagePath &&
       lastLoadedCaseImageRef.current !== activeCaseContext.imagePath
     ) {
@@ -252,6 +477,27 @@ export default function Detection() {
       loadImageByPath(activeCaseContext.imagePath);
     }
   }, [location.state, activeCaseContext?.imagePath, loadImageByPath]);
+
+  // Subscribe to backend detection tile/template progress events
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+    listen<{ current: number; total: number; percentage: number; message: string }>(
+      "detection-progress",
+      (ev) => {
+        if (mounted) setProgress(ev.payload);
+      }
+    )
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => { });
+    return () => {
+      mounted = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   // Tauri native drag-and-drop file handler
   useEffect(() => {
@@ -318,8 +564,18 @@ export default function Detection() {
     const file = files[0] as File & { path?: string };
     if (file?.path) {
       loadImageByPath(file.path);
+    } else if (files.length > 0) {
+      notif.info("Use the Select Image button or drag a file directly from Explorer.");
     }
   };
+
+  const handleCancelDetection = useCallback(async () => {
+    try {
+      await invoke("cancel_detection");
+    } catch {
+      // ignore if already finished
+    }
+  }, []);
 
   const handleStartDetection = async () => {
     if (!imageInfo) {
@@ -336,6 +592,7 @@ export default function Detection() {
     }
 
     setIsProcessing(true);
+    setProgress({ current: 0, total: 1, percentage: 0, message: "Preparing inference..." });
     setError(null);
     setAnimationPhase("detecting");
     setRevealedCount(0);
@@ -347,41 +604,42 @@ export default function Detection() {
       const result =
         engineMode === "exemplar"
           ? await invoke<AdvancedDetectionResult>("run_exemplar_detection", {
-              params: {
-                imagePath: imageInfo.file_path,
-                exemplars: exemplarBoxes.map((b) => ({
-                  x1: b.x1,
-                  y1: b.y1,
-                  x2: b.x2,
-                  y2: b.y2,
-                  negative: b.negative,
-                  label: b.label ?? exemplarLabel,
-                })),
-                confidenceThreshold: confidenceThreshold / 100,
-                nmsThreshold: nmsThreshold / 100,
-                rotationInvariant,
-                scaleInvariant,
-                className: exemplarLabel,
-              },
-            })
+            params: {
+              imagePath: imageInfo.file_path,
+              exemplars: exemplarBoxes.map((b) => ({
+                x1: b.x1,
+                y1: b.y1,
+                x2: b.x2,
+                y2: b.y2,
+                negative: b.negative,
+                label: b.label ?? exemplarLabel,
+              })),
+              confidenceThreshold: confidenceThreshold / 100,
+              nmsThreshold: nmsThreshold / 100,
+              rotationInvariant,
+              scaleInvariant,
+              className: exemplarLabel,
+            },
+          })
           : await invoke<AdvancedDetectionResult>("run_detection_advanced", {
-              params: {
-                imagePath: imageInfo.file_path,
-                modelsDir,
-                modelName: selectedModel,
-                confidenceThreshold: confidenceThreshold / 100,
-                nmsThreshold: nmsThreshold / 100,
-                executionProvider: settings.execution_provider || "cpu",
-                tiledEnabled,
-                tileSize,
-                tileOverlap,
-              },
-            });
+            params: {
+              imagePath: imageInfo.file_path,
+              modelsDir,
+              modelName: selectedModel,
+              confidenceThreshold: confidenceThreshold / 100,
+              nmsThreshold: nmsThreshold / 100,
+              executionProvider: settings.execution_provider || "cpu",
+              tiledEnabled,
+              tileSize,
+              tileOverlap,
+            },
+          });
 
       const infoList = toDetectionInfoList(result.detections);
       setDetections(infoList);
       setRawCandidateCount(result.raw_candidate_count);
       setHasRunAnalysis(true);
+      setRightCollapsed(false);
       setProcessingTime(result.processing_time_ms);
       setLastRunMeta({
         provider: result.execution_provider,
@@ -392,8 +650,7 @@ export default function Detection() {
       setRevealedCount(0);
 
       notif.success(
-        `Detected ${infoList.length} objects (${(result.processing_time_ms / 1000).toFixed(2)}s${
-          result.tiled ? `, ${result.tiles_processed} tiles` : ""
+        `Detected ${infoList.length} objects (${(result.processing_time_ms / 1000).toFixed(2)}s${result.tiled ? `, ${result.tiles_processed} tiles` : ""
         })`
       );
 
@@ -407,14 +664,20 @@ export default function Detection() {
           status: "completed",
           summary: `Detected ${infoList.length} candidate object(s) via ${result.execution_provider}`,
           intendedUseNote: "Research Use Only (RUO) — requires pathologist verification.",
-        }).catch(() => {});
+        }).catch(() => { });
       }
     } catch (e) {
-      setError(`Detection failed: ${e}`);
-      notif.error(`Detection failed: ${e}`);
+      const msg = String(e);
+      if (msg.toLowerCase().includes("cancelled")) {
+        notif.info("Detection cancelled");
+      } else {
+        setError(`Detection failed: ${msg}`);
+        notif.error(`Detection failed: ${msg}`);
+      }
       setAnimationPhase("idle");
     } finally {
       setIsProcessing(false);
+      setProgress(null);
     }
   };
 
@@ -429,11 +692,29 @@ export default function Detection() {
           nmsThreshold: nmsThreshold / 100,
         });
         if (!cancelled) {
-          setDetections(toDetectionInfoList(res.detections));
+          const nextList = toDetectionInfoList(res.detections);
+          const prevBox =
+            selectedDetectionRef.current !== null
+              ? detectionsRef.current.find((d) => d.index === selectedDetectionRef.current)?.original_box
+              : null;
+          const matching = prevBox
+            ? nextList.find(
+              (d) =>
+                d.original_box.class_id === prevBox.class_id &&
+                Math.abs(d.original_box.x - prevBox.x) < 1 &&
+                Math.abs(d.original_box.y - prevBox.y) < 1
+            )
+            : null;
+          setDetections(nextList);
           setRawCandidateCount(res.raw_candidate_count);
-          setSelectedDetection(null);
-          setFocusMode(false);
-          setFocusTarget(null);
+          if (matching) {
+            setSelectedDetection(matching.index);
+            setFocusTarget(matching.original_box);
+          } else {
+            setSelectedDetection(null);
+            setFocusMode(false);
+            setFocusTarget(null);
+          }
           setAnimationPhase("idle");
         }
       } catch {
@@ -447,16 +728,100 @@ export default function Detection() {
     };
   }, [confidenceThreshold, nmsThreshold, hasRunAnalysis, isProcessing]);
 
-  const uniqueClasses = useMemo(
-    () =>
-      [...new Map(detections.map((d) => [d.original_box.class_id, d.original_box.class_name])).entries()],
-    [detections]
-  );
-
   const visibleDetections = useMemo(
     () => detections.filter((d) => !hiddenClasses.has(d.original_box.class_id)),
     [detections, hiddenClasses]
   );
+
+  const handleRemoveDetection = useCallback((det: DetectionInfo) => {
+    setDetections((prev) => prev.filter((d) => d.index !== det.index));
+    if (selectedDetectionRef.current === det.index) {
+      setSelectedDetection(null);
+      setFocusMode(false);
+      setFocusTarget(null);
+    }
+  }, []);
+
+  // Keyboard shortcuts for fast slide review
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (isProcessing) {
+          handleCancelDetection();
+        } else if (focusMode) {
+          setFocusMode(false);
+          setFocusTarget(null);
+        } else if (selectedDetection !== null) {
+          setSelectedDetection(null);
+          setFocusTarget(null);
+        }
+        return;
+      }
+
+      if (!imageInfo) return;
+
+      if (e.key === "b" || e.key === "B") {
+        setShowBoxes((v) => !v);
+      } else if (e.key === "l" || e.key === "L") {
+        setShowLabels((v) => !v);
+      } else if (e.key === "r" || e.key === "R") {
+        viewportRef.current?.resetViewport();
+      } else if ((e.key === "f" || e.key === "F") && selectedDetection !== null) {
+        setFocusMode((v) => !v);
+      } else if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        selectedDetection !== null &&
+        !isProcessing
+      ) {
+        const cur = visibleDetections.find((d) => d.index === selectedDetection);
+        if (cur) {
+          e.preventDefault();
+          handleRemoveDetection(cur);
+        }
+      } else if (
+        (e.key === "ArrowDown" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowLeft") &&
+        visibleDetections.length > 0
+      ) {
+        e.preventDefault();
+        const dir = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+        const curIdx = visibleDetections.findIndex((d) => d.index === selectedDetection);
+        const nextIdx =
+          curIdx === -1
+            ? dir > 0
+              ? 0
+              : visibleDetections.length - 1
+            : (curIdx + dir + visibleDetections.length) % visibleDetections.length;
+        const targetDet = visibleDetections[nextIdx];
+        if (targetDet) {
+          setSelectedDetection(targetDet.index);
+          setFocusTarget(targetDet.original_box);
+          viewportRef.current?.zoomToBox(targetDet.original_box);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    imageInfo,
+    isProcessing,
+    focusMode,
+    selectedDetection,
+    visibleDetections,
+    handleCancelDetection,
+    handleRemoveDetection,
+  ]);
 
   const avgConfidence = useMemo(() => {
     if (visibleDetections.length === 0) return 0;
@@ -662,6 +1027,7 @@ export default function Detection() {
         slideId: null,
         mppX: imageInfo.is_calibrated ? imageInfo.mpp_x : null,
         mppY: imageInfo.is_calibrated ? imageInfo.mpp_y : null,
+        groupName: engineMode === "exemplar" ? "Exemplar Detections" : "YOLO Detections",
       });
       notif.success(`Added ${count} detections to ROI Manager`);
     } catch (e) {
@@ -679,542 +1045,582 @@ export default function Detection() {
   return (
     <div className="flex h-full gap-3 p-3">
       {/* Left Panel - IMAGE INPUT & MODEL CONFIGURATION */}
-      <div className="w-[272px] shrink-0 glass-panel p-4 flex flex-col gap-3.5 overflow-y-auto">
-        <div className="flex items-center justify-between">
-          <h2
-            style={{ color: "var(--text-1)" }}
-            className="text-[13px] font-bold tracking-wider uppercase"
-          >
-            Object Detection
-          </h2>
-          {modelMeta && (
-            <span
-              className="text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1"
-              style={{
-                background: "rgba(50, 213, 232, 0.12)",
-                color: "#32D5E8",
-                border: "1px solid rgba(50, 213, 232, 0.25)",
-              }}
-              title="Active ONNX Runtime Execution Provider"
+      {!leftCollapsed && (
+        <div className="w-[272px] shrink-0 glass-panel p-4 flex flex-col gap-3.5 overflow-y-auto">
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              style={{ color: "var(--text-1)" }}
+              className="text-[13px] font-bold tracking-wider uppercase truncate"
             >
-              <Cpu size={10} />
-              {modelMeta.execution_provider}
-            </span>
-          )}
-        </div>
-
-        {/* Image preview card */}
-        <div className="glass-card p-2.5">
-          <div className="flex items-center gap-3">
-            {imageInfo ? (
-              <img
-                src={imageInfo.preview_data_url}
-                alt=""
-                className="w-14 h-14 rounded-lg object-cover shrink-0"
-                style={{ border: "1px solid var(--border-2)" }}
-              />
-            ) : (
-              <div
-                className="w-14 h-14 rounded-lg flex items-center justify-center shrink-0"
-                style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}
-              >
-                <ImageIcon size={18} style={{ color: "var(--text-5)" }} />
-              </div>
-            )}
-            <div className="flex-1 min-w-0">
-              <p style={{ color: "var(--text-1)" }} className="text-[11px] font-semibold truncate">
-                {isLoadingImage ? "Loading image..." : fileName || "No image"}
-              </p>
-              {imageInfo && (
-                <p style={{ color: "var(--text-4)" }} className="text-[9px] mt-0.5 tabular-nums">
-                  {imageInfo.width} × {imageInfo.height} • {imageInfo.format}
-                  {imageInfo.is_calibrated && imageInfo.mpp_x > 0
-                    ? ` • ${imageInfo.mpp_x.toFixed(2)} µm/px`
-                    : ""}
-                </p>
+              Object Detection
+            </h2>
+            <div className="flex items-center gap-1 shrink-0">
+              {modelMeta && engineMode === "onnx" && (
+                <span
+                  className="text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1"
+                  style={{
+                    background: "rgba(50, 213, 232, 0.12)",
+                    color: "#32D5E8",
+                    border: "1px solid rgba(50, 213, 232, 0.25)",
+                  }}
+                  title="Active ONNX Runtime Execution Provider"
+                >
+                  <Cpu size={10} />
+                  {modelMeta.execution_provider}
+                </span>
               )}
               <button
-                onClick={handleSelectImage}
-                className="mt-1.5 text-[9px] font-semibold px-2.5 py-1 rounded-md transition-all flex items-center gap-1"
+                onClick={() => setLeftCollapsed(true)}
+                className="p-1 rounded-lg transition-colors"
+                style={{ color: "var(--text-3)", background: "var(--bg-2)" }}
+                title="Collapse Controls Panel"
+              >
+                <PanelLeftClose size={13} />
+              </button>
+            </div>
+          </div>
+
+          {/* Image preview card */}
+          <div className="glass-card p-2.5">
+            <div className="flex items-center gap-3">
+              {imageInfo ? (
+                <img
+                  src={imageInfo.preview_data_url}
+                  alt=""
+                  className="w-14 h-14 rounded-lg object-cover shrink-0"
+                  style={{ border: "1px solid var(--border-2)" }}
+                />
+              ) : (
+                <div
+                  className="w-14 h-14 rounded-lg flex items-center justify-center shrink-0"
+                  style={{ background: "var(--bg-2)", border: "1px solid var(--border-2)" }}
+                >
+                  <ImageIcon size={18} style={{ color: "var(--text-5)" }} />
+                </div>
+              )}
+              <div className="flex-1 min-w-0">
+                <p style={{ color: "var(--text-1)" }} className="text-[11px] font-semibold truncate">
+                  {isLoadingImage ? "Loading image..." : fileName || "No image"}
+                </p>
+                {imageInfo && (
+                  <p style={{ color: "var(--text-4)" }} className="text-[9px] mt-0.5 tabular-nums">
+                    {imageInfo.width} × {imageInfo.height} • {imageInfo.format}
+                    {imageInfo.is_calibrated && imageInfo.mpp_x > 0
+                      ? ` • ${imageInfo.mpp_x.toFixed(2)} µm/px`
+                      : ""}
+                  </p>
+                )}
+                <button
+                  onClick={handleSelectImage}
+                  className="mt-1.5 text-[9px] font-semibold px-2.5 py-1 rounded-md transition-all flex items-center gap-1"
+                  style={{
+                    color: "#32D5E8",
+                    background: "rgba(50, 213, 232, 0.1)",
+                    border: "1px solid rgba(50, 213, 232, 0.25)",
+                  }}
+                >
+                  <Microscope size={10} />
+                  {imageInfo ? "Change Image" : "Select Image"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Model Selection & Inspection */}
+          {/* Detection Engine Selector */}
+          <div>
+            <span
+              style={{ color: "var(--text-4)" }}
+              className="text-[10px] font-bold tracking-widest uppercase block mb-1.5"
+            >
+              Detection Engine
+            </span>
+            <div
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl mb-2.5"
+              style={{ background: "var(--bg-1)", border: "1px solid var(--border-1)" }}
+            >
+              <button
+                onClick={() => setEngineMode("onnx")}
+                className="py-1.5 px-2 rounded-lg text-[10px] font-bold transition-all"
                 style={{
-                  color: "#32D5E8",
-                  background: "rgba(50, 213, 232, 0.1)",
-                  border: "1px solid rgba(50, 213, 232, 0.25)",
+                  background: engineMode === "onnx" ? "rgba(50, 213, 232, 0.16)" : "transparent",
+                  color: engineMode === "onnx" ? "#32D5E8" : "var(--text-4)",
                 }}
               >
-                <Microscope size={10} />
-                {imageInfo ? "Change Image" : "Select Image"}
+                ONNX / AI Model
+              </button>
+              <button
+                onClick={() => setEngineMode("exemplar")}
+                className="py-1.5 px-2 rounded-lg text-[10px] font-bold transition-all"
+                style={{
+                  background: engineMode === "exemplar" ? "rgba(32, 201, 151, 0.16)" : "transparent",
+                  color: engineMode === "exemplar" ? "#20C997" : "var(--text-4)",
+                }}
+              >
+                Default (Exemplar)
               </button>
             </div>
-          </div>
-        </div>
 
-        {/* Model Selection & Inspection */}
-        {/* Detection Engine Selector */}
-        <div>
-          <span
-            style={{ color: "var(--text-4)" }}
-            className="text-[10px] font-bold tracking-widest uppercase block mb-1.5"
-          >
-            Detection Engine
-          </span>
-          <div
-            className="grid grid-cols-2 gap-1 p-1 rounded-xl mb-2.5"
-            style={{ background: "var(--bg-1)", border: "1px solid var(--border-1)" }}
-          >
-            <button
-              onClick={() => setEngineMode("onnx")}
-              className="py-1.5 px-2 rounded-lg text-[10px] font-bold transition-all"
-              style={{
-                background: engineMode === "onnx" ? "rgba(50, 213, 232, 0.16)" : "transparent",
-                color: engineMode === "onnx" ? "#32D5E8" : "var(--text-4)",
-              }}
-            >
-              ONNX / AI Model
-            </button>
-            <button
-              onClick={() => setEngineMode("exemplar")}
-              className="py-1.5 px-2 rounded-lg text-[10px] font-bold transition-all"
-              style={{
-                background: engineMode === "exemplar" ? "rgba(32, 201, 151, 0.16)" : "transparent",
-                color: engineMode === "exemplar" ? "#20C997" : "var(--text-4)",
-              }}
-            >
-              Default (Exemplar)
-            </button>
-          </div>
-
-          {engineMode === "exemplar" ? (
-            <div
-              className="p-2.5 rounded-xl space-y-2.5"
-              style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase text-[#20C997] flex items-center gap-1">
-                  <SquareDashedMousePointer size={12} /> Exemplar Box Mode
-                </span>
-                <button
-                  onClick={() => setExemplarDrawMode((v) => !v)}
-                  className="text-[9.5px] font-semibold px-2 py-0.5 rounded-md"
-                  style={{
-                    background: exemplarDrawMode ? "rgba(32,201,151,0.18)" : "var(--bg-1)",
-                    color: exemplarDrawMode ? "#20C997" : "var(--text-3)",
-                  }}
-                >
-                  {exemplarDrawMode ? "Draw: ON" : "Pan Mode"}
-                </button>
-              </div>
-
-              <p className="text-[9.5px] leading-relaxed" style={{ color: "var(--text-4)" }}>
-                Drag a box around one example cell on the image. Hold <strong className="text-white">Shift+Drag</strong> to mark negative areas to ignore.
-              </p>
-
-              <div className="grid grid-cols-2 gap-1">
-                <button
-                  onClick={() => {
-                    setExemplarDrawMode(true);
-                    setExemplarNegativeMode(false);
-                  }}
-                  className="py-1 rounded-lg text-[9.5px] font-bold border"
-                  style={{
-                    borderColor: !exemplarNegativeMode ? "#20C997" : "var(--border-2)",
-                    background: !exemplarNegativeMode ? "rgba(32,201,151,0.14)" : "transparent",
-                    color: !exemplarNegativeMode ? "#20C997" : "var(--text-4)",
-                  }}
-                >
-                  + Example Cell
-                </button>
-                <button
-                  onClick={() => {
-                    setExemplarDrawMode(true);
-                    setExemplarNegativeMode(true);
-                  }}
-                  className="py-1 rounded-lg text-[9.5px] font-bold border"
-                  style={{
-                    borderColor: exemplarNegativeMode ? "#F16B75" : "var(--border-2)",
-                    background: exemplarNegativeMode ? "rgba(241,107,117,0.14)" : "transparent",
-                    color: exemplarNegativeMode ? "#F16B75" : "var(--text-4)",
-                  }}
-                >
-                  - Exclude Box
-                </button>
-              </div>
-
-              <div>
-                <span className="text-[9px] uppercase block mb-1" style={{ color: "var(--text-4)" }}>
-                  Object Label
-                </span>
-                <input
-                  value={exemplarLabel}
-                  onChange={(e) => setExemplarLabel(e.target.value)}
-                  placeholder="Exemplar Cell"
-                  className="glass-input w-full text-[10.5px] py-1 px-2"
-                />
-              </div>
-
-              <div className="flex items-center justify-between text-[10px]">
-                <label className="flex items-center gap-1.5 cursor-pointer" style={{ color: "var(--text-3)" }}>
-                  <input
-                    type="checkbox"
-                    checked={rotationInvariant}
-                    onChange={(e) => setRotationInvariant(e.target.checked)}
-                  />
-                  Rotation (0/90/180/270)
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer" style={{ color: "var(--text-3)" }}>
-                  <input
-                    type="checkbox"
-                    checked={scaleInvariant}
-                    onChange={(e) => setScaleInvariant(e.target.checked)}
-                  />
-                  Multi-Scale
-                </label>
-              </div>
-
-              <div className="pt-1 space-y-1" style={{ borderTop: "1px solid var(--border-2)" }}>
-                <div className="flex items-center justify-between text-[9.5px]">
-                  <span style={{ color: "var(--text-4)" }}>
-                    Boxes ({exemplarBoxes.length})
-                  </span>
-                  {exemplarBoxes.length > 0 && (
-                    <button
-                      onClick={() => setExemplarBoxes([])}
-                      className="text-rose-400 hover:underline"
-                    >
-                      Clear All
-                    </button>
-                  )}
-                </div>
-                {exemplarBoxes.length > 0 && (
-                  <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
-                    {exemplarBoxes.map((bx, idx) => (
-                      <div
-                        key={bx.id}
-                        className="flex items-center justify-between text-[9.5px] px-1.5 py-1 rounded bg-black/25"
-                      >
-                        <span style={{ color: bx.negative ? "#F16B75" : "#20C997" }} className="font-semibold">
-                          {bx.negative ? `-Neg #${idx + 1}` : `+Ex #${idx + 1}`} (
-                          {Math.round(Math.abs(bx.x2 - bx.x1))}×{Math.round(Math.abs(bx.y2 - bx.y1))}px)
-                        </span>
-                        <button
-                          onClick={() =>
-                            setExemplarBoxes((prev) => prev.filter((item) => item.id !== bx.id))
-                          }
-                          className="text-rose-400/75 hover:text-rose-400"
-                          title="Remove box"
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <span
-                  style={{ color: "var(--text-4)" }}
-                  className="text-[10px] font-bold tracking-widest uppercase"
-                >
-                  ONNX Model
-                </span>
-                <button
-                  onClick={() => loadModels()}
-                  className="p-1 rounded hover:bg-white/10 transition-colors"
-                  style={{ color: "var(--text-3)" }}
-                  title="Refresh models folder"
-                >
-                  <RefreshCw size={11} />
-                </button>
-              </div>
-              <select
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                className="glass-input text-[11px] w-full"
+            {engineMode === "exemplar" ? (
+              <div
+                className="p-2.5 rounded-xl space-y-2.5"
+                style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}
               >
-                <option value="">No Model</option>
-                {models.map((m) => (
-                  <option key={m} value={m}>
-                    {m.replace(/_/g, " ").replace(/-/g, " ").replace(/\.[^/.]+$/, "")}
-                  </option>
-                ))}
-              </select>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase text-[#20C997] flex items-center gap-1">
+                    <SquareDashedMousePointer size={12} /> Exemplar Box Mode
+                  </span>
+                  <button
+                    onClick={() => setExemplarDrawMode((v) => !v)}
+                    className="text-[9.5px] font-semibold px-2 py-0.5 rounded-md"
+                    style={{
+                      background: exemplarDrawMode ? "rgba(32,201,151,0.18)" : "var(--bg-1)",
+                      color: exemplarDrawMode ? "#20C997" : "var(--text-3)",
+                    }}
+                  >
+                    {exemplarDrawMode ? "Draw: ON" : "Pan Mode"}
+                  </button>
+                </div>
 
-              {isInspectingModel && (
-                <p className="text-[9px] mt-1.5" style={{ color: "var(--text-4)" }}>
-                  Inspecting model metadata...
+                <p className="text-[9.5px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+                  Drag a box around one example cell on the image. Hold{" "}
+                  <strong style={{ color: "var(--text-1)" }}>Shift+Drag</strong> to mark negative areas or{" "}
+                  <strong style={{ color: "var(--text-1)" }}>Space+Drag</strong> to pan.
                 </p>
-              )}
-              {modelMeta && !isInspectingModel && (
-                <div
-                  className="mt-2 p-2 rounded-lg text-[9.5px] space-y-1"
-                  style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}
-                >
-                  <div className="flex items-center justify-between" style={{ color: "var(--text-3)" }}>
-                    <span>
-                      Input: <strong style={{ color: "var(--text-1)" }}>{modelMeta.input_width}×{modelMeta.input_height}</strong>
+
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    onClick={() => {
+                      setExemplarDrawMode(true);
+                      setExemplarNegativeMode(false);
+                    }}
+                    className="py-1 rounded-lg text-[9.5px] font-bold border"
+                    style={{
+                      borderColor: !exemplarNegativeMode ? "#20C997" : "var(--border-2)",
+                      background: !exemplarNegativeMode ? "rgba(32,201,151,0.14)" : "transparent",
+                      color: !exemplarNegativeMode ? "#20C997" : "var(--text-4)",
+                    }}
+                  >
+                    + Example Cell
+                  </button>
+                  <button
+                    onClick={() => {
+                      setExemplarDrawMode(true);
+                      setExemplarNegativeMode(true);
+                    }}
+                    className="py-1 rounded-lg text-[9.5px] font-bold border"
+                    style={{
+                      borderColor: exemplarNegativeMode ? "#F16B75" : "var(--border-2)",
+                      background: exemplarNegativeMode ? "rgba(241,107,117,0.14)" : "transparent",
+                      color: exemplarNegativeMode ? "#F16B75" : "var(--text-4)",
+                    }}
+                  >
+                    - Exclude Box
+                  </button>
+                </div>
+
+                <div>
+                  <span className="text-[9px] uppercase block mb-1" style={{ color: "var(--text-4)" }}>
+                    Object Label
+                  </span>
+                  <input
+                    value={exemplarLabel}
+                    onChange={(e) => setExemplarLabel(e.target.value)}
+                    placeholder="Exemplar Cell"
+                    className="glass-input w-full text-[10.5px] py-1 px-2"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between text-[10px]">
+                  <label className="flex items-center gap-1.5 cursor-pointer" style={{ color: "var(--text-3)" }}>
+                    <input
+                      type="checkbox"
+                      checked={rotationInvariant}
+                      onChange={(e) => setRotationInvariant(e.target.checked)}
+                    />
+                    Rotation (0/90/180/270)
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer" style={{ color: "var(--text-3)" }}>
+                    <input
+                      type="checkbox"
+                      checked={scaleInvariant}
+                      onChange={(e) => setScaleInvariant(e.target.checked)}
+                    />
+                    Multi-Scale
+                  </label>
+                </div>
+
+                <div className="pt-1 space-y-1" style={{ borderTop: "1px solid var(--border-2)" }}>
+                  <div className="flex items-center justify-between text-[9.5px]">
+                    <span style={{ color: "var(--text-4)" }}>
+                      Boxes ({exemplarBoxes.length})
                     </span>
-                    <span>
-                      Classes: <strong style={{ color: "#32D5E8" }}>{modelMeta.class_count}</strong>
-                    </span>
-                    <span>
-                      {(modelMeta.file_size_bytes / (1024 * 1024)).toFixed(1)} MB
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {modelMeta.class_names.slice(0, 6).map((cname, idx) => (
-                      <span
-                        key={`${cname}-${idx}`}
-                        className="px-1.5 py-0.5 rounded text-[8.5px] font-medium"
-                        style={{
-                          background: `${getClassColor(idx)}1A`,
-                          color: getClassColor(idx),
-                        }}
+                    {exemplarBoxes.length > 0 && (
+                      <button
+                        onClick={() => setExemplarBoxes([])}
+                        className="text-rose-400 hover:underline"
                       >
-                        {cname}
-                      </span>
-                    ))}
-                    {modelMeta.class_names.length > 6 && (
-                      <span className="text-[8.5px]" style={{ color: "var(--text-4)" }}>
-                        +{modelMeta.class_names.length - 6} more
-                      </span>
+                        Clear All
+                      </button>
                     )}
                   </div>
+                  {exemplarBoxes.length > 0 && (
+                    <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
+                      {exemplarBoxes.map((bx, idx) => (
+                        <div
+                          key={bx.id}
+                          className="flex items-center justify-between text-[9.5px] px-1.5 py-1 rounded bg-black/25"
+                        >
+                          <span style={{ color: bx.negative ? "#F16B75" : "#20C997" }} className="font-semibold">
+                            {bx.negative ? `-Neg #${idx + 1}` : `+Ex #${idx + 1}`} (
+                            {Math.round(Math.abs(bx.x2 - bx.x1))}×{Math.round(Math.abs(bx.y2 - bx.y1))}px)
+                          </span>
+                          <button
+                            onClick={() =>
+                              setExemplarBoxes((prev) => prev.filter((item) => item.id !== bx.id))
+                            }
+                            className="text-rose-400/75 hover:text-rose-400"
+                            title="Remove box"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-        {/* Live Threshold Sliders */}
-        <div className="space-y-3">
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span
-                style={{ color: "var(--text-4)" }}
-                className="text-[10px] font-bold tracking-widest uppercase flex items-center gap-1"
-              >
-                Confidence
-                {hasRunAnalysis && (
-                  <span className="text-[8px] font-semibold text-[#20C997] normal-case tracking-normal">
-                    (Live)
-                  </span>
-                )}
-              </span>
-              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold tabular-nums">
-                {confidenceThreshold}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min="5"
-              max="95"
-              value={confidenceThreshold}
-              onChange={(e) => {
-                settingsTouchedRef.current = true;
-                setConfidenceThreshold(Number(e.target.value));
-              }}
-            />
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span
-                style={{ color: "var(--text-4)" }}
-                className="text-[10px] font-bold tracking-widest uppercase flex items-center gap-1"
-              >
-                NMS IoU
-                {hasRunAnalysis && (
-                  <span className="text-[8px] font-semibold text-[#20C997] normal-case tracking-normal">
-                    (Live)
-                  </span>
-                )}
-              </span>
-              <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold tabular-nums">
-                {nmsThreshold}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min="5"
-              max="95"
-              value={nmsThreshold}
-              onChange={(e) => {
-                settingsTouchedRef.current = true;
-                setNmsThreshold(Number(e.target.value));
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-
-        {/* Tiled Inference Configuration */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={tiledEnabled}
-                onChange={(e) => setTiledEnabled(e.target.checked)}
-                className="accent-[#32D5E8]"
-              />
-              <span
-                style={{ color: "var(--text-2)" }}
-                className="text-[10.5px] font-semibold flex items-center gap-1"
-              >
-                <Grid size={11} style={{ color: "#32D5E8" }} />
-                Tiled Inference
-              </span>
-            </label>
-            {isLargeImage && (
-              <span
-                className="text-[8px] font-semibold px-1.5 py-0.5 rounded flex items-center gap-0.5"
-                style={{ background: "rgba(32, 201, 151, 0.14)", color: "#20C997" }}
-                title="High-resolution slide detected — tiling preserves small cell features"
-              >
-                <Sparkles size={8} /> Hi-Res
-              </span>
-            )}
-          </div>
-
-          {tiledEnabled && (
-            <div className="grid grid-cols-2 gap-2 pt-0.5">
-              <div>
-                <span className="text-[9px] block mb-1" style={{ color: "var(--text-4)" }}>
-                  Tile Size
-                </span>
-                <select
-                  value={tileSize}
-                  onChange={(e) => setTileSize(Number(e.target.value))}
-                  className="glass-input text-[10px] py-1 w-full"
-                >
-                  <option value={512}>512 px</option>
-                  <option value={640}>640 px</option>
-                  <option value={1024}>1024 px</option>
-                  <option value={1280}>1280 px</option>
-                </select>
               </div>
+            ) : (
               <div>
-                <span className="text-[9px] block mb-1" style={{ color: "var(--text-4)" }}>
-                  Overlap
-                </span>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span
+                    style={{ color: "var(--text-4)" }}
+                    className="text-[10px] font-bold tracking-widest uppercase"
+                  >
+                    ONNX Model
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={handleBrowseModelsDir}
+                      className="p-1 rounded transition-colors"
+                      style={{ color: "var(--text-3)", background: "var(--bg-2)" }}
+                      title={`Select models folder (${modelsDir || "default"})`}
+                    >
+                      <FolderOpen size={11} />
+                    </button>
+                    <button
+                      onClick={() => loadModels()}
+                      className="p-1 rounded transition-colors"
+                      style={{ color: "var(--text-3)", background: "var(--bg-2)" }}
+                      title="Refresh models folder"
+                    >
+                      <RefreshCw size={11} />
+                    </button>
+                  </div>
+                </div>
                 <select
-                  value={tileOverlap}
-                  onChange={(e) => setTileOverlap(Number(e.target.value))}
-                  className="glass-input text-[10px] py-1 w-full"
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  className="glass-input text-[11px] w-full"
                 >
-                  <option value={64}>64 px</option>
-                  <option value={96}>96 px</option>
-                  <option value={128}>128 px</option>
-                  <option value={192}>192 px</option>
+                  <option value="">{models.length === 0 ? "No ONNX models found" : "Select model..."}</option>
+                  {models.map((m) => (
+                    <option key={m} value={m}>
+                      {m.replace(/_/g, " ").replace(/-/g, " ").replace(/\.[^/.]+$/, "")}
+                    </option>
+                  ))}
                 </select>
-              </div>
-            </div>
-          )}
-        </div>
 
-        {/* Class filter */}
-        {uniqueClasses.length > 0 && (
-          <>
-            <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
-            <div>
-              <button
-                onClick={() => setClassFilterOpen(!classFilterOpen)}
-                className="w-full flex items-center justify-between py-1"
-              >
-                <span
-                  style={{ color: "var(--text-4)" }}
-                  className="text-[10px] font-bold tracking-widest uppercase"
-                >
-                  Class Filter ({uniqueClasses.length})
-                </span>
-                {classFilterOpen ? (
-                  <ChevronUp size={12} style={{ color: "var(--text-4)" }} />
-                ) : (
-                  <ChevronDown size={12} style={{ color: "var(--text-4)" }} />
-                )}
-              </button>
-              {classFilterOpen && (
-                <div className="space-y-1 mt-1.5">
-                  {uniqueClasses.map(([id, name]) => {
-                    const isHidden = hiddenClasses.has(id);
-                    const color = getClassColor(id);
-                    const count = detections.filter((d) => d.original_box.class_id === id).length;
-                    return (
+                {models.length === 0 && (
+                  <div
+                    className="mt-2 p-2.5 rounded-lg text-[10px] space-y-1.5"
+                    style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)", color: "var(--text-3)" }}
+                  >
+                    <p className="leading-snug">
+                      No <code className="font-mono">.onnx</code> detector models found in this directory. Place weights in the folder or use Exemplar mode.
+                    </p>
+                    <div className="flex items-center gap-1.5">
                       <button
-                        key={id}
-                        onClick={() => toggleClassVisibility(id)}
-                        className="w-full flex items-center gap-2 p-1.5 rounded-lg transition-all text-[11px]"
+                        onClick={() => navigate("/llm?tab=pathology")}
+                        className="flex-1 py-1 px-2 rounded-md text-[9.5px] font-semibold flex items-center justify-center gap-1 transition-colors"
                         style={{
-                          background: isHidden ? "transparent" : `${color}14`,
-                          border: `1px solid ${isHidden ? "var(--border-1)" : `${color}45`}`,
-                          color: isHidden ? "var(--text-5)" : "var(--text-1)",
+                          background: "rgba(50, 213, 232, 0.14)",
+                          color: "#32D5E8",
+                          border: "1px solid rgba(50, 213, 232, 0.25)",
                         }}
                       >
-                        <div
-                          className="w-2.5 h-2.5 rounded-sm shrink-0"
-                          style={{ background: isHidden ? "var(--text-5)" : color }}
-                        />
-                        <span className="flex-1 text-left truncate">{name}</span>
-                        <span className="text-[9px] tabular-nums" style={{ color: "var(--text-4)" }}>
-                          {count}
-                        </span>
+                        <ExternalLink size={10} /> Browse AI Models
                       </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </>
-        )}
+                      <button
+                        onClick={() => setEngineMode("exemplar")}
+                        className="py-1 px-2 rounded-md text-[9.5px] font-semibold transition-colors"
+                        style={{
+                          background: "rgba(32, 201, 151, 0.14)",
+                          color: "#20C997",
+                          border: "1px solid rgba(32, 201, 151, 0.25)",
+                        }}
+                      >
+                        Exemplar
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-        {/* Action buttons */}
-        <div className="mt-auto space-y-2 pt-2">
-          <button
-            onClick={handleStartDetection}
-            disabled={
-              !imageInfo ||
-              isProcessing ||
-              (engineMode === "onnx" && !selectedModel) ||
-              (engineMode === "exemplar" && !exemplarBoxes.some((b) => !b.negative))
-            }
-            className="btn-accent w-full flex items-center justify-center gap-2 text-[12px] font-bold py-2.5 rounded-xl"
-            style={{ letterSpacing: "0.04em" }}
-          >
-            {isProcessing ? (
-              <>
-                <div className="spinner" /> Processing...
-              </>
-            ) : (
-              <>
-                <Play size={14} fill="currentColor" /> START ANALYSIS
-              </>
+                {isInspectingModel && (
+                  <p className="text-[9px] mt-1.5" style={{ color: "var(--text-4)" }}>
+                    Inspecting model metadata...
+                  </p>
+                )}
+                {modelMeta && !isInspectingModel && (
+                  <div
+                    className="mt-2 p-2 rounded-lg text-[9.5px] space-y-1"
+                    style={{ background: "var(--bg-2)", border: "1px solid var(--border-1)" }}
+                  >
+                    <div className="flex items-center justify-between" style={{ color: "var(--text-3)" }}>
+                      <span>
+                        Input: <strong style={{ color: "var(--text-1)" }}>{modelMeta.input_width}×{modelMeta.input_height}</strong>
+                      </span>
+                      <span>
+                        Classes: <strong style={{ color: "#32D5E8" }}>{modelMeta.class_count}</strong>
+                      </span>
+                      <span>
+                        {(modelMeta.file_size_bytes / (1024 * 1024)).toFixed(1)} MB
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {modelMeta.class_names.slice(0, 6).map((cname, idx) => (
+                        <span
+                          key={`${cname}-${idx}`}
+                          className="px-1.5 py-0.5 rounded text-[8.5px] font-medium"
+                          style={{
+                            background: `${getClassColor(idx)}1A`,
+                            color: getClassColor(idx),
+                          }}
+                        >
+                          {cname}
+                        </span>
+                      ))}
+                      {modelMeta.class_names.length > 6 && (
+                        <span className="text-[8.5px]" style={{ color: "var(--text-4)" }}>
+                          +{modelMeta.class_names.length - 6} more
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
-          </button>
-          <div className="flex gap-2">
-            <button
-              onClick={handleResetView}
-              className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2"
-            >
-              <RotateCcw size={12} /> RESET
-            </button>
-            <button
-              onClick={handleFocusToggle}
-              disabled={selectedDetection === null}
-              className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2"
-            >
-              <Crosshair size={12} /> FOCUS
-            </button>
+          </div>
+
+          <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
+
+          {/* Live Threshold Sliders */}
+          <div className="space-y-3">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <span
+                  style={{ color: "var(--text-4)" }}
+                  className="text-[10px] font-bold tracking-widest uppercase flex items-center gap-1"
+                >
+                  Confidence
+                  {hasRunAnalysis && (
+                    <span className="text-[8px] font-semibold text-[#20C997] normal-case tracking-normal">
+                      (Live)
+                    </span>
+                  )}
+                </span>
+                <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold tabular-nums">
+                  {confidenceThreshold}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min="5"
+                max="95"
+                value={confidenceThreshold}
+                onChange={(e) => {
+                  settingsTouchedRef.current = true;
+                  setConfidenceThreshold(Number(e.target.value));
+                }}
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <span
+                  style={{ color: "var(--text-4)" }}
+                  className="text-[10px] font-bold tracking-widest uppercase flex items-center gap-1"
+                >
+                  NMS IoU
+                  {hasRunAnalysis && (
+                    <span className="text-[8px] font-semibold text-[#20C997] normal-case tracking-normal">
+                      (Live)
+                    </span>
+                  )}
+                </span>
+                <span style={{ color: "#32D5E8" }} className="text-[11px] font-bold tabular-nums">
+                  {nmsThreshold}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min="5"
+                max="95"
+                value={nmsThreshold}
+                onChange={(e) => {
+                  settingsTouchedRef.current = true;
+                  setNmsThreshold(Number(e.target.value));
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Tiled Inference Configuration (ONNX mode only) */}
+          {engineMode === "onnx" && (
+            <>
+              <div className="h-[1px]" style={{ background: "var(--border-2)" }} />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={tiledEnabled}
+                      onChange={(e) => setTiledEnabled(e.target.checked)}
+                      className="accent-[#32D5E8]"
+                    />
+                    <span
+                      style={{ color: "var(--text-2)" }}
+                      className="text-[10.5px] font-semibold flex items-center gap-1"
+                    >
+                      <Grid size={11} style={{ color: "#32D5E8" }} />
+                      Tiled Inference
+                    </span>
+                  </label>
+                  {isLargeImage && (
+                    <span
+                      className="text-[8px] font-semibold px-1.5 py-0.5 rounded flex items-center gap-0.5"
+                      style={{ background: "rgba(32, 201, 151, 0.14)", color: "#20C997" }}
+                      title="High-resolution slide detected — tiling preserves small cell features"
+                    >
+                      <Sparkles size={8} /> Hi-Res
+                    </span>
+                  )}
+                </div>
+
+                {tiledEnabled && (
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                    <div>
+                      <span className="text-[9px] block mb-1" style={{ color: "var(--text-4)" }}>
+                        Tile Size
+                      </span>
+                      <select
+                        value={tileSize}
+                        onChange={(e) => setTileSize(Number(e.target.value))}
+                        className="glass-input text-[10px] py-1 w-full"
+                      >
+                        <option value={512}>512 px</option>
+                        <option value={640}>640 px</option>
+                        <option value={1024}>1024 px</option>
+                        <option value={1280}>1280 px</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className="text-[9px] block mb-1" style={{ color: "var(--text-4)" }}>
+                        Overlap
+                      </span>
+                      <select
+                        value={tileOverlap}
+                        onChange={(e) => setTileOverlap(Number(e.target.value))}
+                        className="glass-input text-[10px] py-1 w-full"
+                      >
+                        <option value={64}>64 px</option>
+                        <option value={96}>96 px</option>
+                        <option value={128}>128 px</option>
+                        <option value={192}>192 px</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Action buttons */}
+          <div className="mt-auto space-y-2 pt-2">
+            {isProcessing ? (
+              <button
+                onClick={handleCancelDetection}
+                className="btn-glass w-full flex items-center justify-center gap-2 text-[12px] font-bold py-2.5 rounded-xl"
+                style={{
+                  color: "#F16B75",
+                  borderColor: "rgba(241, 107, 117, 0.45)",
+                  background: "rgba(241, 107, 117, 0.12)",
+                }}
+              >
+                <Square size={12} fill="currentColor" /> CANCEL ANALYSIS
+              </button>
+            ) : (
+              <button
+                onClick={handleStartDetection}
+                disabled={
+                  !imageInfo ||
+                  (engineMode === "onnx" && !selectedModel) ||
+                  (engineMode === "exemplar" && !exemplarBoxes.some((b) => !b.negative))
+                }
+                className="btn-accent w-full flex items-center justify-center gap-2 text-[12px] font-bold py-2.5 rounded-xl"
+                style={{ letterSpacing: "0.04em" }}
+              >
+                <Play size={14} fill="currentColor" /> START ANALYSIS
+              </button>
+            )}
+            <div className="flex gap-2">
+              <button
+                onClick={handleResetView}
+                className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2"
+                title="Reset view & filters (R)"
+              >
+                <RotateCcw size={12} /> RESET
+              </button>
+              <button
+                onClick={handleFocusToggle}
+                disabled={selectedDetection === null}
+                className="btn-glass flex-1 flex items-center justify-center gap-1.5 text-[11px] font-semibold py-2"
+                title="Toggle Spotlight Focus (F)"
+              >
+                <Crosshair size={12} /> FOCUS
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Center Viewport + Status Bar */}
       <div className="flex-1 flex flex-col gap-3 min-w-0">
+        {(leftCollapsed || (hasRunAnalysis && rightCollapsed)) && (
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            {leftCollapsed ? (
+              <button
+                onClick={() => setLeftCollapsed(false)}
+                className="glass-panel px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold flex items-center gap-1.5"
+                style={{ color: "var(--text-1)" }}
+                title="Expand Controls Panel"
+              >
+                <PanelLeftOpen size={13} style={{ color: "#32D5E8" }} /> Controls
+              </button>
+            ) : (
+              <span />
+            )}
+            {hasRunAnalysis && rightCollapsed && (
+              <button
+                onClick={() => setRightCollapsed(false)}
+                className="glass-panel px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold flex items-center gap-1.5"
+                style={{ color: "var(--text-1)" }}
+                title="Expand Results Panel"
+              >
+                <PanelRightOpen size={13} style={{ color: "#32D5E8" }} /> Results ({visibleDetections.length})
+              </button>
+            )}
+          </div>
+        )}
         <DetectionViewport
           ref={viewportRef}
           imageInfo={imageInfo}
@@ -1224,6 +1630,8 @@ export default function Detection() {
           focusMode={focusMode}
           focusTarget={focusTarget}
           isProcessing={isProcessing}
+          engineMode={engineMode}
+          progress={progress}
           isDragOver={isDragOver}
           error={error}
           animationPhase={animationPhase}
@@ -1246,6 +1654,7 @@ export default function Detection() {
           onToggleShowBoxes={() => setShowBoxes((v) => !v)}
           onToggleShowLabels={() => setShowLabels((v) => !v)}
           onToggleFocusMode={handleFocusToggle}
+          onCancelProcessing={handleCancelDetection}
           onSelectDetection={handleSelectDetection}
           onPickImage={handleSelectImage}
           onDropFiles={handleDropFilesFallback}
@@ -1307,7 +1716,7 @@ export default function Detection() {
       </div>
 
       {/* Right Panel - RESULTS & EXPORT */}
-      {hasRunAnalysis && (
+      {hasRunAnalysis && !rightCollapsed && (
         <DetectionResultsPanel
           imageInfo={imageInfo}
           detections={detections}
@@ -1320,7 +1729,10 @@ export default function Detection() {
           onChangeExportFormat={setExportFormat}
           onSelectDetection={handleSelectDetection}
           onZoomToDetection={handleZoomToDetection}
+          onRemoveDetection={handleRemoveDetection}
           onToggleClassVisibility={toggleClassVisibility}
+          onShowAllClasses={() => setHiddenClasses(new Set())}
+          onCollapse={() => setRightCollapsed(true)}
           onExportFormats={handleExportFormats}
           onExportHtmlReport={saveHtmlReport}
           onExportAnnotatedPng={handleExportAnnotatedPng}

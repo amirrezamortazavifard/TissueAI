@@ -1,6 +1,10 @@
 use image::{DynamicImage, RgbImage};
 use serde::{Deserialize, Serialize};
 
+fn default_false() -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeatureSettings {
     pub gaussian_enabled: bool,
@@ -9,6 +13,10 @@ pub struct FeatureSettings {
     pub sobel_sigmas: Vec<f32>,
     pub laplacian_enabled: bool,
     pub laplacian_sigmas: Vec<f32>,
+    #[serde(default = "default_false")]
+    pub stain_od_enabled: bool,
+    #[serde(default = "default_false")]
+    pub structure_tensor_enabled: bool,
 }
 
 impl Default for FeatureSettings {
@@ -20,13 +28,15 @@ impl Default for FeatureSettings {
             sobel_sigmas: vec![1.0, 2.0],
             laplacian_enabled: true,
             laplacian_sigmas: vec![2.0, 4.0],
+            stain_od_enabled: true,
+            structure_tensor_enabled: false,
         }
     }
 }
 
 impl FeatureSettings {
     pub fn total_feature_count(&self) -> usize {
-        let mut count = 3;
+        let mut count = 3; // HSV
         if self.gaussian_enabled {
             count += self.gaussian_sigmas.len();
         }
@@ -36,19 +46,27 @@ impl FeatureSettings {
         if self.laplacian_enabled {
             count += self.laplacian_sigmas.len();
         }
+        if self.stain_od_enabled {
+            // Hematoxylin OD, Eosin OD, Optical Density Magnitude
+            count += 3;
+        }
+        if self.structure_tensor_enabled {
+            // Local intensity std dev + Chroma saturation gradient proxy
+            count += 2;
+        }
         count
     }
 }
 
-fn to_grayscale(img: &RgbImage) -> Vec<f32> {
+fn to_grayscale_norm(img: &RgbImage) -> Vec<f32> {
     let (w, h) = img.dimensions();
     let mut gray = vec![0.0f32; (w * h) as usize];
     for y in 0..h {
         for x in 0..w {
             let p = img.get_pixel(x, y);
-            let r = p[0] as f32;
-            let g = p[1] as f32;
-            let b = p[2] as f32;
+            let r = p[0] as f32 / 255.0;
+            let g = p[1] as f32 / 255.0;
+            let b = p[2] as f32 / 255.0;
             gray[(y * w + x) as usize] = 0.299 * r + 0.587 * g + 0.114 * b;
         }
     }
@@ -74,12 +92,7 @@ fn to_hsv(img: &RgbImage) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
             let idx = (y * w + x) as usize;
 
             v_channel[idx] = max;
-
-            if max == 0.0 {
-                s_channel[idx] = 0.0;
-            } else {
-                s_channel[idx] = d / max;
-            }
+            s_channel[idx] = if max == 0.0 { 0.0 } else { d / max };
 
             if d == 0.0 {
                 h_channel[idx] = 0.0;
@@ -99,18 +112,47 @@ fn to_hsv(img: &RgbImage) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     (h_channel, s_channel, v_channel)
 }
 
+/// Ruifrok & Johnston H&E Optical Density stain projection for histology images.
+fn to_he_optical_density(img: &RgbImage) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    // Inverse color-deconvolution weights for standard H&E brightfield stains
+    let (w, h) = img.dimensions();
+    let n = (w * h) as usize;
+    let mut hema = vec![0.0f32; n];
+    let mut eosin = vec![0.0f32; n];
+    let mut total_od = vec![0.0f32; n];
+
+    for y in 0..h {
+        for x in 0..w {
+            let p = img.get_pixel(x, y);
+            let idx = (y * w + x) as usize;
+            let od_r = -((p[0].max(1) as f32) / 255.0).ln();
+            let od_g = -((p[1].max(1) as f32) / 255.0).ln();
+            let od_b = -((p[2].max(1) as f32) / 255.0).ln();
+
+            let h_val = (1.88 * od_r - 0.07 * od_g - 0.60 * od_b).clamp(0.0, 4.0);
+            let e_val = (-1.02 * od_r + 1.13 * od_g - 0.48 * od_b).clamp(0.0, 4.0);
+            hema[idx] = h_val;
+            eosin[idx] = e_val;
+            total_od[idx] = (od_r + od_g + od_b) / 3.0;
+        }
+    }
+    (hema, eosin, total_od)
+}
+
 fn make_gaussian_kernel(sigma: f32) -> Vec<f32> {
-    let radius = ((sigma * 3.0) as i32).max(1) as usize;
+    let safe_sigma = sigma.max(0.2);
+    let radius = ((safe_sigma * 3.0) as i32).max(1) as usize;
     let size = radius * 2 + 1;
     let mut kernel = vec![0.0f32; size];
     let mut sum = 0.0;
     for i in 0..size {
         let x = i as f32 - radius as f32;
-        kernel[i] = (-x * x / (2.0 * sigma * sigma)).exp();
+        kernel[i] = (-x * x / (2.0 * safe_sigma * safe_sigma)).exp();
         sum += kernel[i];
     }
+    let denom = sum.max(1e-6);
     for v in kernel.iter_mut() {
-        *v /= sum;
+        *v /= denom;
     }
     kernel
 }
@@ -157,30 +199,28 @@ fn gaussian_blur(gray: &[f32], w: u32, h: u32, sigma: f32) -> Vec<f32> {
 
 fn sobel_magnitude(gray: &[f32], w: u32, h: u32, sigma: f32) -> Vec<f32> {
     let blurred = gaussian_blur(gray, w, h, sigma);
-    let mut gx = vec![0.0f32; blurred.len()];
-    let mut gy = vec![0.0f32; blurred.len()];
+    let mut mag = vec![0.0f32; blurred.len()];
+    if w < 3 || h < 3 {
+        return mag;
+    }
 
     for y in 1..(h as usize - 1) {
         for x in 1..(w as usize - 1) {
             let idx = y * w as usize + x;
-            gx[idx] = -blurred[(y - 1) * w as usize + (x - 1)]
+            let gx = -blurred[(y - 1) * w as usize + (x - 1)]
                 - 2.0 * blurred[y * w as usize + (x - 1)]
                 - blurred[(y + 1) * w as usize + (x - 1)]
                 + blurred[(y - 1) * w as usize + (x + 1)]
                 + 2.0 * blurred[y * w as usize + (x + 1)]
                 + blurred[(y + 1) * w as usize + (x + 1)];
-            gy[idx] = -blurred[(y - 1) * w as usize + (x - 1)]
+            let gy = -blurred[(y - 1) * w as usize + (x - 1)]
                 - 2.0 * blurred[(y - 1) * w as usize + x]
                 - blurred[(y - 1) * w as usize + (x + 1)]
                 + blurred[(y + 1) * w as usize + (x - 1)]
                 + 2.0 * blurred[(y + 1) * w as usize + x]
                 + blurred[(y + 1) * w as usize + (x + 1)];
+            mag[idx] = (gx * gx + gy * gy).sqrt();
         }
-    }
-
-    let mut mag = vec![0.0f32; blurred.len()];
-    for i in 0..mag.len() {
-        mag[i] = (gx[i] * gx[i] + gy[i] * gy[i]).sqrt();
     }
     mag
 }
@@ -188,6 +228,9 @@ fn sobel_magnitude(gray: &[f32], w: u32, h: u32, sigma: f32) -> Vec<f32> {
 fn laplacian(gray: &[f32], w: u32, h: u32, sigma: f32) -> Vec<f32> {
     let blurred = gaussian_blur(gray, w, h, sigma);
     let mut out = vec![0.0f32; blurred.len()];
+    if w < 3 || h < 3 {
+        return out;
+    }
 
     for y in 1..(h as usize - 1) {
         for x in 1..(w as usize - 1) {
@@ -202,7 +245,17 @@ fn laplacian(gray: &[f32], w: u32, h: u32, sigma: f32) -> Vec<f32> {
     out
 }
 
-#[allow(dead_code)]
+fn local_std_dev(gray: &[f32], w: u32, h: u32, sigma: f32) -> Vec<f32> {
+    let mean = gaussian_blur(gray, w, h, sigma);
+    let sq: Vec<f32> = gray.iter().map(|v| v * v).collect();
+    let mean_sq = gaussian_blur(&sq, w, h, sigma);
+    mean_sq
+        .iter()
+        .zip(mean.iter())
+        .map(|(&ms, &m)| (ms - m * m).max(0.0).sqrt())
+        .collect()
+}
+
 pub struct FeatureMaps {
     pub width: u32,
     pub height: u32,
@@ -213,13 +266,12 @@ pub struct FeatureMaps {
 pub fn extract_feature_maps(img: &DynamicImage, settings: &FeatureSettings) -> FeatureMaps {
     let rgb = img.to_rgb8();
     let (w, h) = rgb.dimensions();
-    let _n = (w * h) as usize;
-    let gray = to_grayscale(&rgb);
+    let gray = to_grayscale_norm(&rgb);
     let (h_ch, s_ch, v_ch) = to_hsv(&rgb);
 
     let mut maps: Vec<Vec<f32>> = Vec::new();
     maps.push(h_ch);
-    maps.push(s_ch);
+    maps.push(s_ch.clone());
     maps.push(v_ch);
 
     if settings.gaussian_enabled {
@@ -236,6 +288,16 @@ pub fn extract_feature_maps(img: &DynamicImage, settings: &FeatureSettings) -> F
         for &sigma in &settings.laplacian_sigmas {
             maps.push(laplacian(&gray, w, h, sigma));
         }
+    }
+    if settings.stain_od_enabled {
+        let (hema, eosin, od) = to_he_optical_density(&rgb);
+        maps.push(hema);
+        maps.push(eosin);
+        maps.push(od);
+    }
+    if settings.structure_tensor_enabled {
+        maps.push(local_std_dev(&gray, w, h, 2.0));
+        maps.push(local_std_dev(&s_ch, w, h, 2.0));
     }
 
     let feature_count = maps.len();
@@ -259,9 +321,21 @@ pub fn get_feature_vector(feature_maps: &FeatureMaps, x: u32, y: u32) -> Vec<f32
         .collect()
 }
 
-#[allow(dead_code)]
-pub fn normalize_features(features: &mut [f32]) {
-    for f in features.iter_mut() {
-        *f = (*f).clamp(0.0, 1.0);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_feature_scales_bounded_and_finite() {
+        let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, image::Rgb([190, 95, 160])));
+        let settings = FeatureSettings::default();
+        let maps = extract_feature_maps(&img, &settings);
+        assert_eq!(maps.feature_count, settings.total_feature_count());
+        let fv = get_feature_vector(&maps, 16, 16);
+        assert_eq!(fv.len(), maps.feature_count);
+        for val in &fv {
+            assert!(val.is_finite());
+            assert!(val.abs() <= 5.0, "feature magnitude unexpectedly large: {}", val);
+        }
     }
 }

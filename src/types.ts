@@ -130,7 +130,8 @@ export type ServiceHubThreads = {
     threadId: string,
     title: string,
     assistant?: unknown,
-    projectMetadata?: { id: string; name: string; updated_at: number }
+    projectMetadata?: { id: string; name: string; updated_at: number },
+    model?: { id: string; provider?: string }
   ) => Promise<Thread>
   updateThread: (threadId: string, data: Partial<Thread>) => Promise<Thread>
   deleteThread: (threadId: string) => Promise<void>

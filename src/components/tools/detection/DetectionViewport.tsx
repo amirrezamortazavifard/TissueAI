@@ -17,9 +17,11 @@ import {
   Crosshair,
   Upload,
   AlertCircle,
+  Square,
 } from "lucide-react";
 import {
   BoundingBox,
+  DetectionEngineMode,
   DetectionImageInfo,
   DetectionInfo,
   ExemplarBoxInput,
@@ -40,6 +42,13 @@ interface DetectionViewportProps {
   focusMode: boolean;
   focusTarget: BoundingBox | null;
   isProcessing: boolean;
+  engineMode: DetectionEngineMode;
+  progress?: {
+    current: number;
+    total: number;
+    percentage: number;
+    message: string;
+  } | null;
   isDragOver: boolean;
   error: string | null;
   animationPhase: "idle" | "detecting" | "revealing";
@@ -53,6 +62,7 @@ interface DetectionViewportProps {
   onToggleShowBoxes: () => void;
   onToggleShowLabels: () => void;
   onToggleFocusMode: () => void;
+  onCancelProcessing?: () => void;
   onSelectDetection: (det: DetectionInfo | null) => void;
   onPickImage: () => void;
   onDropFiles: (files: FileList) => void;
@@ -112,6 +122,8 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
       focusMode,
       focusTarget,
       isProcessing,
+      engineMode,
+      progress = null,
       isDragOver,
       error,
       animationPhase,
@@ -125,6 +137,7 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
       onToggleShowBoxes,
       onToggleShowLabels,
       onToggleFocusMode,
+      onCancelProcessing,
       onSelectDetection,
       onPickImage,
       onDropFiles,
@@ -133,13 +146,15 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
   ) {
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const cursorReadoutRef = useRef<HTMLDivElement>(null);
+    const hoveredRef = useRef<number | null>(null);
     const rafRef = useRef<number>(0);
 
     const [zoom, setZoom] = useState(1);
     const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
     const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
     const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-    const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
+    const [spacePressed, setSpacePressed] = useState(false);
     const [draftExemplar, setDraftExemplar] = useState<{
       x0: number;
       y0: number;
@@ -293,7 +308,13 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
 
         const isSelected = selectedDetection === det.index;
         const isHovered = hoveredIndex === det.index;
-        const isFocused = focusMode && focusTarget === box;
+        const isFocused =
+          focusMode &&
+          (isSelected ||
+            (focusTarget !== null &&
+              Math.abs(focusTarget.x - box.x) < 0.05 &&
+              Math.abs(focusTarget.y - box.y) < 0.05 &&
+              Math.abs(focusTarget.width - box.width) < 0.05));
         const color = getClassColor(box.class_id);
 
         let animOffset = 0;
@@ -482,7 +503,7 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
     );
 
     const handleWheel = useCallback(
-      (e: React.WheelEvent<HTMLDivElement>) => {
+      (e: WheelEvent) => {
         const layout = getLayout();
         const container = containerRef.current;
         if (!layout || !container || !imageInfo) return;
@@ -512,6 +533,42 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
       [getLayout, imageInfo, zoom]
     );
 
+    // Attach non-passive wheel listener so scroll-to-zoom never scrolls parent layout
+    useEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+      container.addEventListener("wheel", handleWheel, { passive: false });
+      return () => container.removeEventListener("wheel", handleWheel);
+    }, [handleWheel]);
+
+    // Hold Spacebar for quick Pan while in Exemplar drawing mode
+    useEffect(() => {
+      const isTextInput = (el: EventTarget | null) =>
+        el instanceof HTMLElement &&
+        (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.code === "Space" && !isTextInput(e.target)) {
+          e.preventDefault();
+          setSpacePressed(true);
+        }
+      };
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (e.code === "Space") {
+          setSpacePressed(false);
+        }
+      };
+      const onBlur = () => setSpacePressed(false);
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("keyup", onKeyUp);
+      window.addEventListener("blur", onBlur);
+      return () => {
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
+      };
+    }, []);
+
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (!imageInfo) return;
       if (e.button !== 0 && e.button !== 1) return;
@@ -527,8 +584,8 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
         iy = Math.max(0, Math.min(imageInfo.height, (e.clientY - rect.top - layout.offsetY) / layout.effScale));
       }
 
-      const isDraw = exemplarDrawMode && e.button === 0;
-      const isNeg = exemplarNegativeMode || e.shiftKey;
+      const isDraw = exemplarDrawMode && e.button === 0 && !spacePressed;
+      const isNeg = isDraw && (exemplarNegativeMode || e.shiftKey);
 
       dragStateRef.current = {
         active: true,
@@ -562,15 +619,23 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
         imgY = Math.max(0, Math.min(imageInfo.height, rawIy));
         const ix = Math.round(rawIx);
         const iy = Math.round(rawIy);
-        if (ix >= 0 && iy >= 0 && ix <= imageInfo.width && iy <= imageInfo.height) {
-          setCursorCoords({ x: ix, y: iy });
-        } else {
-          setCursorCoords(null);
+
+        if (cursorReadoutRef.current) {
+          if (ix >= 0 && iy >= 0 && ix <= imageInfo.width && iy <= imageInfo.height) {
+            cursorReadoutRef.current.textContent = `X:${ix} Y:${iy}`;
+            cursorReadoutRef.current.style.opacity = "1";
+          } else {
+            cursorReadoutRef.current.style.opacity = "0";
+          }
         }
 
         if (!dragStateRef.current.active) {
           const hit = findDetectionAtScreenPos(sx, sy);
-          setHoveredIndex(hit ? hit.index : null);
+          const nextIdx = hit ? hit.index : null;
+          if (nextIdx !== hoveredRef.current) {
+            hoveredRef.current = nextIdx;
+            setHoveredIndex(nextIdx);
+          }
         }
       }
 
@@ -657,7 +722,6 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
 
         <div
           ref={containerRef}
-          onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -671,16 +735,18 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
           }}
           className="flex-1 relative rounded-xl overflow-hidden flex items-center justify-center min-h-0 select-none"
           style={{
-            background: "rgba(0,0,0,0.38)",
-            cursor: exemplarDrawMode
-              ? "crosshair"
-              : dragStateRef.current.active
-                ? "grabbing"
-                : hoveredIndex !== null
-                  ? "pointer"
-                  : imageInfo
-                    ? "grab"
-                    : "default",
+            background: "var(--bg-2)",
+            border: "1px solid var(--border-1)",
+            cursor:
+              exemplarDrawMode && !spacePressed
+                ? "crosshair"
+                : dragStateRef.current.active
+                  ? "grabbing"
+                  : hoveredIndex !== null && !spacePressed
+                    ? "pointer"
+                    : imageInfo
+                      ? "grab"
+                      : "default",
           }}
         >
           {imageInfo && layout ? (
@@ -709,7 +775,7 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
           ) : (
             <div
               onClick={onPickImage}
-              className="text-center cursor-pointer px-6 py-8 rounded-2xl transition-all hover:bg-white/[0.03]"
+              className="text-center cursor-pointer px-8 py-9 rounded-2xl transition-all glass-card"
               style={{ color: "var(--text-4)" }}
             >
               <div
@@ -747,128 +813,160 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
           {/* Processing overlay */}
           {isProcessing && (
             <div
-              className="absolute inset-0 flex flex-col items-center justify-center gap-4 animate-fade-in z-20"
-              style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(6px)" }}
+              className="absolute inset-0 flex flex-col items-center justify-center gap-3.5 animate-fade-in z-20 px-6"
+              style={{ background: "rgba(8, 13, 24, 0.72)", backdropFilter: "blur(6px)" }}
             >
               <div className="spinner-lg" />
-              <p style={{ color: "var(--text-1)" }} className="text-[13px] font-semibold">
-                Analyzing tissue...
-              </p>
-              <p style={{ color: "var(--text-4)" }} className="text-[10px]">
-                Running YOLO inference
-              </p>
+              <div className="text-center">
+                <p className="text-[13px] font-semibold text-[#E8EEF8]">
+                  {engineMode === "exemplar"
+                    ? "Matching Exemplar Patterns..."
+                    : "Running YOLO ONNX Inference..."}
+                </p>
+                <p className="text-[10.5px] text-[#8998AE] mt-0.5">
+                  {progress?.message || "Analyzing tissue region"}
+                </p>
+              </div>
+              {progress && progress.total > 1 && (
+                <div className="w-60 space-y-1">
+                  <div className="w-full h-1.5 rounded-full overflow-hidden bg-white/10">
+                    <div
+                      className="h-full rounded-full transition-all duration-200"
+                      style={{
+                        width: `${Math.min(100, Math.max(4, progress.percentage))}%`,
+                        background: "#32D5E8",
+                      }}
+                    />
+                  </div>
+                  <p className="text-[9.5px] text-center text-[#8998AE] tabular-nums">
+                    {progress.current} / {progress.total} ({Math.round(progress.percentage)}%)
+                  </p>
+                </div>
+              )}
+              {onCancelProcessing && (
+                <button
+                  onClick={onCancelProcessing}
+                  className="mt-1 px-3.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
+                  style={{
+                    background: "rgba(241, 107, 117, 0.16)",
+                    color: "#F16B75",
+                    border: "1px solid rgba(241, 107, 117, 0.35)",
+                  }}
+                >
+                  <Square size={10} fill="currentColor" /> Cancel
+                </button>
+              )}
             </div>
           )}
 
           {/* Floating Viewport Controls (Top Left) */}
           {imageInfo && !isProcessing && (
             <div
-              className="absolute top-3 left-3 flex items-center gap-1 px-2 py-1 rounded-xl z-10"
-              style={{
-                background: "rgba(11, 18, 32, 0.82)",
-                border: "1px solid var(--border-2)",
-                backdropFilter: "blur(8px)",
-              }}
+              className="absolute top-3 left-3 z-10"
               onPointerDown={(e) => e.stopPropagation()}
             >
-              <button
-                onClick={() => setZoom((z) => Math.max(MIN_ZOOM, +(z / 1.25).toFixed(2)))}
-                className="p-1 rounded-md hover:bg-white/10 transition-colors"
-                title="Zoom Out"
-                style={{ color: "var(--text-2)" }}
-              >
-                <ZoomOut size={13} />
-              </button>
-              <span
-                className="text-[10px] font-bold min-w-[38px] text-center tabular-nums"
-                style={{ color: "var(--text-1)" }}
-              >
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                onClick={() => setZoom((z) => Math.min(MAX_ZOOM, +(z * 1.25).toFixed(2)))}
-                className="p-1 rounded-md hover:bg-white/10 transition-colors"
-                title="Zoom In"
-                style={{ color: "var(--text-2)" }}
-              >
-                <ZoomIn size={13} />
-              </button>
-              <button
-                onClick={resetViewport}
-                className="p-1 rounded-md hover:bg-white/10 transition-colors"
-                title="Fit to Viewport (Double-click)"
-                style={{ color: "var(--text-2)" }}
-              >
-                <Maximize2 size={12} />
-              </button>
+              <div className="glass-panel flex items-center gap-1 px-2 py-1 rounded-xl">
+                <button
+                  onClick={() => setZoom((z) => Math.max(MIN_ZOOM, +(z / 1.25).toFixed(2)))}
+                  className="p-1 rounded-md transition-colors hover:opacity-80"
+                  title="Zoom Out"
+                  style={{ color: "var(--text-2)" }}
+                >
+                  <ZoomOut size={13} />
+                </button>
+                <span
+                  className="text-[10px] font-bold min-w-[38px] text-center tabular-nums"
+                  style={{ color: "var(--text-1)" }}
+                >
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  onClick={() => setZoom((z) => Math.min(MAX_ZOOM, +(z * 1.25).toFixed(2)))}
+                  className="p-1 rounded-md transition-colors hover:opacity-80"
+                  title="Zoom In"
+                  style={{ color: "var(--text-2)" }}
+                >
+                  <ZoomIn size={13} />
+                </button>
+                <button
+                  onClick={resetViewport}
+                  className="p-1 rounded-md transition-colors hover:opacity-80"
+                  title="Fit to Viewport (R or Double-click)"
+                  style={{ color: "var(--text-2)" }}
+                >
+                  <Maximize2 size={12} />
+                </button>
 
-              {detections.length > 0 && (
-                <>
-                  <div className="w-[1px] h-3.5 mx-0.5" style={{ background: "var(--border-2)" }} />
-                  <button
-                    onClick={onToggleShowBoxes}
-                    className="p-1 rounded-md hover:bg-white/10 transition-colors"
-                    title={showBoxes ? "Hide Boxes" : "Show Boxes"}
-                    style={{ color: showBoxes ? "#32D5E8" : "var(--text-4)" }}
-                  >
-                    {showBoxes ? <Eye size={13} /> : <EyeOff size={13} />}
-                  </button>
-                  <button
-                    onClick={onToggleShowLabels}
-                    className="p-1 rounded-md hover:bg-white/10 transition-colors"
-                    title={showLabels ? "Compact Number Badges" : "Full Class Labels"}
-                    style={{ color: showLabels ? "#32D5E8" : "var(--text-4)" }}
-                  >
-                    <Tag size={13} />
-                  </button>
-                  <button
-                    onClick={onToggleFocusMode}
-                    disabled={selectedDetection === null}
-                    className="p-1 rounded-md hover:bg-white/10 transition-colors disabled:opacity-35"
-                    title="Toggle Spotlight Focus"
-                    style={{ color: focusMode ? "#32D5E8" : "var(--text-4)" }}
-                  >
-                    <Crosshair size={13} />
-                  </button>
-                </>
-              )}
+                {detections.length > 0 && (
+                  <>
+                    <div className="w-[1px] h-3.5 mx-0.5" style={{ background: "var(--border-2)" }} />
+                    <button
+                      onClick={onToggleShowBoxes}
+                      className="p-1 rounded-md transition-colors hover:opacity-80"
+                      title={showBoxes ? "Hide Boxes (B)" : "Show Boxes (B)"}
+                      style={{ color: showBoxes ? "#32D5E8" : "var(--text-3)" }}
+                    >
+                      {showBoxes ? <Eye size={13} /> : <EyeOff size={13} />}
+                    </button>
+                    <button
+                      onClick={onToggleShowLabels}
+                      className="p-1 rounded-md transition-colors hover:opacity-80"
+                      title={showLabels ? "Compact Number Badges (L)" : "Full Class Labels (L)"}
+                      style={{ color: showLabels ? "#32D5E8" : "var(--text-3)" }}
+                    >
+                      <Tag size={13} />
+                    </button>
+                    <button
+                      onClick={onToggleFocusMode}
+                      disabled={selectedDetection === null}
+                      className="p-1 rounded-md transition-colors hover:opacity-80 disabled:opacity-35"
+                      title="Toggle Spotlight Focus (F)"
+                      style={{ color: focusMode ? "#32D5E8" : "var(--text-3)" }}
+                    >
+                      <Crosshair size={13} />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Circular count indicator (Top Right) */}
+          {/* Responsive count pill with radial ring (Top Right) */}
           {detections.length > 0 && !isProcessing && (
             <div className="absolute top-3 right-3 animate-fade-in pointer-events-none z-10">
-              <div
-                className="relative w-16 h-16 flex items-center justify-center rounded-full"
-                style={{ background: "rgba(11, 18, 32, 0.7)", backdropFilter: "blur(6px)" }}
-              >
-                <svg className="absolute inset-0 w-full h-full" viewBox="0 0 64 64">
-                  <circle
-                    cx="32"
-                    cy="32"
-                    r="28"
-                    fill="none"
-                    stroke="rgba(50, 213, 232, 0.15)"
-                    strokeWidth="3"
-                  />
-                  <circle
-                    cx="32"
-                    cy="32"
-                    r="28"
-                    fill="none"
-                    stroke="#32D5E8"
-                    strokeWidth="3"
-                    strokeDasharray={`${(visibleDetections.length / Math.max(detections.length, 1)) * 175.9} 175.9`}
-                    strokeLinecap="round"
-                    transform="rotate(-90 32 32)"
-                    style={{ transition: "stroke-dasharray 0.45s ease" }}
-                  />
-                </svg>
-                <div className="text-center leading-none">
-                  <p className="text-[12px] font-bold text-white tabular-nums">
-                    {visibleDetections.length}/{detections.length}
+              <div className="glass-panel flex items-center gap-2 px-2.5 py-1.5 rounded-2xl">
+                <div className="relative w-7 h-7 flex items-center justify-center shrink-0">
+                  <svg className="w-full h-full" viewBox="0 0 36 36">
+                    <circle
+                      cx="18"
+                      cy="18"
+                      r="14"
+                      fill="none"
+                      stroke="rgba(50, 213, 232, 0.18)"
+                      strokeWidth="3"
+                    />
+                    <circle
+                      cx="18"
+                      cy="18"
+                      r="14"
+                      fill="none"
+                      stroke="#32D5E8"
+                      strokeWidth="3"
+                      strokeDasharray={`${(visibleDetections.length / Math.max(detections.length, 1)) * 87.96} 87.96`}
+                      strokeLinecap="round"
+                      transform="rotate(-90 18 18)"
+                      style={{ transition: "stroke-dasharray 0.35s ease" }}
+                    />
+                  </svg>
+                </div>
+                <div className="leading-tight">
+                  <p className="text-[11.5px] font-bold tabular-nums" style={{ color: "var(--text-1)" }}>
+                    {visibleDetections.length.toLocaleString()}
+                    <span className="text-[9.5px] font-medium opacity-60">
+                      /{detections.length.toLocaleString()}
+                    </span>
                   </p>
-                  <p className="text-[7px] font-semibold tracking-wider uppercase text-[#8998AE] mt-0.5">
+                  <p className="text-[7.5px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-3)" }}>
                     objects
                   </p>
                 </div>
@@ -878,16 +976,10 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
 
           {/* Scale Bar + Cursor Coordinates (Bottom Left) */}
           {imageInfo && !isProcessing && (
-            <div className="absolute bottom-3 left-3 flex items-center gap-3 pointer-events-none z-10">
+            <div className="absolute bottom-3 left-3 flex items-center gap-2 pointer-events-none z-10">
               {scaleBar && (
-                <div
-                  className="px-2 py-1 rounded-lg flex flex-col items-start gap-1"
-                  style={{
-                    background: "rgba(11, 18, 32, 0.78)",
-                    border: "1px solid var(--border-1)",
-                  }}
-                >
-                  <span className="text-[9px] font-semibold text-white/90 leading-none">
+                <div className="glass-panel px-2.5 py-1.5 rounded-lg flex flex-col items-start gap-1">
+                  <span className="text-[9.5px] font-semibold leading-none" style={{ color: "var(--text-1)" }}>
                     {scaleBar.label}
                   </span>
                   <div
@@ -899,18 +991,14 @@ const DetectionViewport = forwardRef<DetectionViewportHandle, DetectionViewportP
                   />
                 </div>
               )}
-              {cursorCoords && (
-                <div
-                  className="px-2 py-1 rounded-lg text-[9px] font-mono tabular-nums"
-                  style={{
-                    background: "rgba(11, 18, 32, 0.78)",
-                    border: "1px solid var(--border-1)",
-                    color: "var(--text-2)",
-                  }}
-                >
-                  X:{cursorCoords.x} Y:{cursorCoords.y}
-                </div>
-              )}
+              <div
+                ref={cursorReadoutRef}
+                className="glass-panel px-2 py-1.5 rounded-lg text-[9.5px] font-mono tabular-nums transition-opacity duration-100"
+                style={{
+                  color: "var(--text-1)",
+                  opacity: 0,
+                }}
+              />
             </div>
           )}
         </div>

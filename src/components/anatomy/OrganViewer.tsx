@@ -1,180 +1,370 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
-  Box,
-  CircleDashed,
-  Layers3,
-  Maximize2,
+  Camera,
+  Eye,
+  Focus,
+  Layers,
+  Minus,
+  Plus,
   RotateCcw,
-  ScanLine,
-  Search,
-  Sparkles,
+  Scissors,
+  SplitSquareHorizontal,
   X,
 } from "lucide-react";
 import type { Hotspot, Organ } from "../../lib/anatomy/anatomy-data";
-import type { AnatomyViewer } from "../../lib/anatomy/viewer";
+import type {
+  AnatomicalViewPreset,
+  AnatomyViewer,
+  ClipAxis,
+} from "../../lib/anatomy/viewer";
 
-type Props = {
+export interface OrganViewerHandle {
+  captureSnapshot: () => string | null;
+}
+
+interface OrganViewerProps {
   organ: Organ;
-  autoRotate: boolean;
-  onAutoRotate: (enabled: boolean) => void;
-  compare: boolean;
-  onCompare: () => void;
+  compareMode: boolean;
+  onToggleCompare: () => void;
+  onSelectHotspot?: (hotspot: Hotspot | null) => void;
+  onSnapshotSaved?: (dataUrl: string) => void;
+}
+
+type ToolState = {
+  isolate: boolean;
+  section: boolean;
+  layers: boolean;
+  xray: boolean;
 };
 
-export function OrganViewer({ organ, autoRotate, onAutoRotate, compare, onCompare }: Props) {
-  const mountRef = useRef<HTMLDivElement>(null);
+export const OrganViewer = forwardRef<OrganViewerHandle, OrganViewerProps>(function OrganViewer(
+  { organ, compareMode, onToggleCompare, onSelectHotspot, onSnapshotSaved },
+  ref,
+) {
+  const hostRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<AnatomyViewer | null>(null);
-  const organRef = useRef(organ);
-  const autoRotateRef = useRef(autoRotate);
-  const [selected, setSelected] = useState<Hotspot | null>(null);
+  const calloutRef = useRef<HTMLDivElement>(null);
+  const latestOrganRef = useRef(organ);
+  const loadedOrganIdRef = useRef<string | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState(0);
-  const [slowLoad, setSlowLoad] = useState(false);
-  const [activeTool, setActiveTool] = useState<string | null>(null);
+  const [activeHotspot, setActiveHotspot] = useState<Hotspot | null>(null);
+  const [autoRotate, setAutoRotate] = useState(true);
+  const [clipAxis, setClipAxis] = useState<ClipAxis>("x");
+  const [clipOffset, setClipOffset] = useState(0);
+  const [tools, setTools] = useState<ToolState>({
+    isolate: false,
+    section: false,
+    layers: false,
+    xray: false,
+  });
+
+  latestOrganRef.current = organ;
+
+  useImperativeHandle(ref, () => ({
+    captureSnapshot: () => viewerRef.current?.captureSnapshot() ?? null,
+  }));
 
   useEffect(() => {
-    if (!loading) return;
-    const timer = window.setTimeout(() => setSlowLoad(true), 900);
-    return () => window.clearTimeout(timer);
-  }, [loading]);
-
-  useEffect(() => {
-    organRef.current = organ;
-  }, [organ]);
-
-  useEffect(() => {
-    autoRotateRef.current = autoRotate;
-  }, [autoRotate]);
-
-  useEffect(() => {
-    let cancelled = false;
+    const host = hostRef.current;
+    if (!host) return;
+    let alive = true;
     let viewer: AnatomyViewer | null = null;
 
-    void import("../../lib/anatomy/viewer").then(({ AnatomyViewer: Viewer }) => {
-      if (cancelled || !mountRef.current) return;
-      viewer = new Viewer(mountRef.current, {
-        onSelect: setSelected,
-        onLoading: (isLoading, value) => {
-          setLoading(isLoading);
-          setProgress(value);
-          if (isLoading) setSlowLoad(false);
-        },
-      });
-      viewerRef.current = viewer;
-      viewer.setAutoRotate(autoRotateRef.current);
-      const current = organRef.current;
-      viewer.setOrgan(current.model, current.hotspots, current.accent).catch(() => {
-        setLoading(false);
-        setProgress(0);
-      });
-    });
+    import("../../lib/anatomy/viewer")
+      .then(({ AnatomyViewer }) => {
+        if (!alive) return;
+        viewer = new AnatomyViewer(host, {
+          onLoading: (nextLoading, nextProgress) => {
+            setLoading(nextLoading);
+            setProgress(nextProgress);
+          },
+          onSelect: (hotspot) => {
+            setActiveHotspot(hotspot);
+            onSelectHotspot?.(hotspot);
+          },
+        });
+        viewerRef.current = viewer;
+        const current = latestOrganRef.current;
+        loadedOrganIdRef.current = current.id;
+        viewer.setOrgan(current.model, current.hotspots, current.accent).catch(() => {});
+      })
+      .catch(() => setLoading(false));
 
     return () => {
-      cancelled = true;
-      viewerRef.current = null;
+      alive = false;
       viewer?.dispose();
+      viewerRef.current = null;
+      loadedOrganIdRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    viewerRef.current?.setOrgan(organ.model, organ.hotspots, organ.accent).catch(() => {
-      setLoading(false);
-      setProgress(0);
-    });
-  }, [organ]);
+    viewerRef.current?.attachCallout(activeHotspot ? calloutRef.current : null);
+  }, [activeHotspot]);
 
-  useEffect(() => viewerRef.current?.setAutoRotate(autoRotate), [autoRotate]);
-
-  const calloutRef = useCallback((node: HTMLDivElement | null) => {
-    viewerRef.current?.attachCallout(node);
-  }, []);
-
-  const handleTool = (tool: string) => {
+  useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer) return;
-    if (tool === "rotate") onAutoRotate(!autoRotate);
-    if (tool === "zoom") viewer.zoom(-1);
-    if (tool === "isolate") setActiveTool(viewer.toggleIsolate() ? tool : null);
-    if (tool === "section") setActiveTool(viewer.toggleCrossSection() ? tool : null);
-    if (tool === "layers") setActiveTool(viewer.toggleLayers() ? tool : null);
-    if (tool === "compare") onCompare();
-    if (tool === "reset") {
+    if (loadedOrganIdRef.current === organ.id) return;
+    loadedOrganIdRef.current = organ.id;
+    setActiveHotspot(null);
+    onSelectHotspot?.(null);
+    viewer.setOrgan(organ.model, organ.hotspots, organ.accent).catch(() => {});
+  }, [organ]);
+
+  useEffect(() => {
+    viewerRef.current?.setAutoRotate(autoRotate);
+  }, [autoRotate]);
+
+  const handleAction = (action: "zoom-in" | "zoom-out" | "isolate" | "section" | "layers" | "xray" | "compare" | "snapshot" | "reset") => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+
+    if (action === "zoom-in") viewer.zoom(-1);
+    if (action === "zoom-out") viewer.zoom(1);
+    if (action === "isolate") {
+      setTools((s) => ({ ...s, isolate: viewer.toggleIsolate() }));
+    }
+    if (action === "section") {
+      const enabled = viewer.toggleCrossSection();
+      setTools((s) => ({ ...s, section: enabled }));
+    }
+    if (action === "layers") {
+      setTools((s) => ({ ...s, layers: viewer.toggleLayers() }));
+    }
+    if (action === "xray") {
+      setTools((s) => ({ ...s, xray: viewer.toggleXRay() }));
+    }
+    if (action === "compare") {
+      onToggleCompare();
+    }
+    if (action === "snapshot") {
+      const dataUrl = viewer.captureSnapshot();
+      onSnapshotSaved?.(dataUrl);
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = `tissueai-specimen-${organ.id}.png`;
+      a.click();
+    }
+    if (action === "reset") {
       viewer.reset();
-      setActiveTool(null);
+      if (tools.isolate) setTools((s) => ({ ...s, isolate: viewer.toggleIsolate() }));
+      if (tools.section) {
+        setTools((s) => ({ ...s, section: viewer.toggleCrossSection() }));
+        setClipOffset(0);
+      }
+      if (tools.layers) setTools((s) => ({ ...s, layers: viewer.toggleLayers() }));
+      if (tools.xray) setTools((s) => ({ ...s, xray: viewer.toggleXRay() }));
+      setActiveHotspot(null);
     }
   };
 
-  const tools = [
-    { id: "rotate", label: "Rotate", icon: RotateCcw },
-    { id: "zoom", label: "Zoom", icon: Search },
-    { id: "isolate", label: "Isolate", icon: CircleDashed },
-    { id: "section", label: "Cross-section", icon: ScanLine },
-    { id: "layers", label: "Layers", icon: Layers3 },
-    { id: "compare", label: "Compare", icon: Box },
-    { id: "reset", label: "Reset", icon: RotateCcw },
-  ];
+  const handlePreset = (preset: AnatomicalViewPreset) => {
+    viewerRef.current?.setViewPreset(preset);
+  };
+
+  const handleAxisChange = (axis: ClipAxis) => {
+    setClipAxis(axis);
+    viewerRef.current?.setClipAxis(axis);
+  };
+
+  const handleOffsetChange = (val: number) => {
+    setClipOffset(val);
+    viewerRef.current?.setClipOffset(val);
+  };
 
   return (
-    <section className="anat-viewer-shell" aria-label={`${organ.name} interactive viewer`}>
-      <div className="anat-viewer-glow" style={{ "--organ-accent": organ.accent } as React.CSSProperties} />
-      <div ref={mountRef} className="anat-three-mount" />
+    <section
+      className="anat-viewer-shell"
+      aria-label={`${organ.name} 3D specimen viewport`}
+      style={{ "--organ-accent": organ.accent } as React.CSSProperties}
+    >
+      <div className="anat-viewer-glow" aria-hidden="true" />
+      <div className="anat-three-mount" ref={hostRef} />
 
-      <div className="anat-viewer-tools" aria-label="3D viewer tools">
-        {tools.map(({ id, label, icon: Icon }) => (
+      {/* Top-right anatomical plane presets */}
+      <div className="anat-view-presets" role="group" aria-label="Camera orientation presets">
+        {(["iso", "anterior", "lateral", "superior"] as AnatomicalViewPreset[]).map((preset) => (
           <button
-            key={id}
+            key={preset}
             type="button"
-            className={`anat-tool-button ${(activeTool === id || (id === "compare" && compare)) ? "active" : ""}`}
-            onClick={() => handleTool(id)}
-            aria-pressed={activeTool === id || (id === "compare" && compare)}
-            title={label}
+            className="anat-preset-btn"
+            onClick={() => handlePreset(preset)}
+            title={`Snap to ${preset} view`}
           >
-            <Icon size={19} strokeWidth={1.65} />
-            <span>{label}</span>
+            {preset}
           </button>
         ))}
       </div>
 
-      <aside className="anat-tip-note" aria-label="Viewer instructions">
-        <span><Sparkles size={15} /> Tip</span>
-        <p>Drag to rotate<br />Scroll to zoom<br />Click a dot to learn more</p>
-      </aside>
+      {/* Left vertical clinical toolbar */}
+      <div className="anat-viewer-tools" role="toolbar" aria-label="3D Specimen Controls">
+        <button type="button" className="anat-tool-button" onClick={() => handleAction("zoom-in")} title="Zoom In">
+          <Plus size={15} />
+          <span>Zoom +</span>
+        </button>
+        <button type="button" className="anat-tool-button" onClick={() => handleAction("zoom-out")} title="Zoom Out">
+          <Minus size={15} />
+          <span>Zoom -</span>
+        </button>
+        <button
+          type="button"
+          className={`anat-tool-button ${tools.section ? "active" : ""}`}
+          aria-pressed={tools.section}
+          onClick={() => handleAction("section")}
+          title="Cross-Section Clip Plane"
+        >
+          <Scissors size={15} />
+          <span>Section</span>
+        </button>
+        <button
+          type="button"
+          className={`anat-tool-button ${tools.xray ? "active" : ""}`}
+          aria-pressed={tools.xray}
+          onClick={() => handleAction("xray")}
+          title="Translucent X-Ray Tissue View"
+        >
+          <Eye size={15} />
+          <span>X-Ray</span>
+        </button>
+        <button
+          type="button"
+          className={`anat-tool-button ${tools.layers ? "active" : ""}`}
+          aria-pressed={tools.layers}
+          onClick={() => handleAction("layers")}
+          title="Mesh Topology Wireframe"
+        >
+          <Layers size={15} />
+          <span>Mesh</span>
+        </button>
+        <button
+          type="button"
+          className={`anat-tool-button ${tools.isolate ? "active" : ""}`}
+          aria-pressed={tools.isolate}
+          onClick={() => handleAction("isolate")}
+          title="Hide Stage & Plinth"
+        >
+          <Focus size={15} />
+          <span>Isolate</span>
+        </button>
+        <button
+          type="button"
+          className={`anat-tool-button ${compareMode ? "active" : ""}`}
+          aria-pressed={compareMode}
+          onClick={() => handleAction("compare")}
+          title="Compare Specimens Side-by-Side"
+        >
+          <SplitSquareHorizontal size={15} />
+          <span>Compare</span>
+        </button>
+        <button type="button" className="anat-tool-button" onClick={() => handleAction("snapshot")} title="Save PNG Snapshot">
+          <Camera size={15} />
+          <span>Snap</span>
+        </button>
+        <button type="button" className="anat-tool-button" onClick={() => handleAction("reset")} title="Reset Camera & Modes">
+          <RotateCcw size={15} />
+          <span>Reset</span>
+        </button>
+      </div>
 
-      {selected && (
-        <div className="anat-hotspot-callout" ref={calloutRef} data-side="right">
-          <div className="anat-callout-body" style={{ "--hotspot-color": selected.color } as React.CSSProperties}>
-            <button className="anat-callout-close" type="button" onClick={() => viewerRef.current?.clearSelection()} aria-label="Close">
-              <X size={13} />
+      {/* Section plane interactive slider when Section mode is active */}
+      {tools.section && (
+        <div className="anat-section-bar" role="region" aria-label="Cross-section plane control">
+          <div className="anat-axis-pills">
+            {(["x", "y", "z"] as ClipAxis[]).map((ax) => (
+              <button
+                key={ax}
+                type="button"
+                className={clipAxis === ax ? "active" : ""}
+                onClick={() => handleAxisChange(ax)}
+              >
+                {ax.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          <input
+            type="range"
+            min={-1.6}
+            max={1.6}
+            step={0.05}
+            value={clipOffset}
+            onChange={(e) => handleOffsetChange(Number(e.target.value))}
+            aria-label="Cross-section plane depth"
+          />
+          <span className="anat-clip-readout">{clipOffset.toFixed(2)}</span>
+        </div>
+      )}
+
+      {/* Selected hotspot 3D projected callout */}
+      {activeHotspot && (
+        <div
+          className="anat-hotspot-callout"
+          ref={calloutRef}
+          style={{ "--hotspot-color": activeHotspot.color } as React.CSSProperties}
+        >
+          <div className="anat-callout-body">
+            <b>{activeHotspot.label}</b>
+            <small>{activeHotspot.detail}</small>
+            <button
+              type="button"
+              className="anat-callout-close"
+              onClick={() => {
+                viewerRef.current?.clearSelection();
+                setActiveHotspot(null);
+              }}
+              aria-label="Close landmark detail"
+            >
+              <X size={12} />
             </button>
-            <b>{selected.label}</b>
-            <small>{selected.detail}</small>
           </div>
         </div>
       )}
 
-      <ul className="anat-hotspot-index">
-        {organ.hotspots.map((hotspot) => (
-          <li key={hotspot.id}>{hotspot.label}: {hotspot.detail}</li>
-        ))}
-      </ul>
-
-      {loading && slowLoad && (
-        <div className="anat-model-loader" role="status" aria-live="polite">
-          <div className="anat-loader-orbit"><Maximize2 size={20} /></div>
-          <strong>Preparing the {organ.name.toLowerCase()}</strong>
-          <span>{Math.max(8, Math.round(progress * 100))}%</span>
+      {/* Landmark quick-navigator chips at bottom-left */}
+      {organ.hotspots.length > 0 && (
+        <div className="anat-landmark-strip" role="group" aria-label="Annotated anatomical landmarks">
+          {organ.hotspots.map((hotspot) => {
+            const active = activeHotspot?.id === hotspot.id;
+            return (
+              <button
+                key={hotspot.id}
+                type="button"
+                className={`anat-landmark-chip ${active ? "active" : ""}`}
+                style={{ "--chip-color": hotspot.color } as React.CSSProperties}
+                onClick={() => viewerRef.current?.selectHotspotById(active ? null : hotspot.id)}
+                title={hotspot.detail}
+              >
+                <i aria-hidden="true" />
+                <span>{hotspot.label}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 
-      <button className="anat-auto-rotate" type="button" onClick={() => onAutoRotate(!autoRotate)} aria-pressed={autoRotate}>
-        <RotateCcw size={14} /> Auto rotate
-        <span className={`anat-switch ${autoRotate ? "on" : ""}`}><i /></span>
+      {/* Bottom-right Auto-spin toggle */}
+      <button
+        type="button"
+        className="anat-auto-rotate"
+        role="switch"
+        aria-checked={autoRotate}
+        onClick={() => setAutoRotate((prev) => !prev)}
+      >
+        <span>Turntable</span>
+        <span className={`anat-switch ${autoRotate ? "on" : ""}`}>
+          <i />
+        </span>
       </button>
 
-      <div className="anat-view-caption">
-        <span>3D specimen · click a dot to explore</span>
-        <strong>{organ.scientificName}</strong>
-      </div>
+      {loading && (
+        <div className="anat-model-loader" role="status" aria-live="polite">
+          <div className="anat-loader-orbit" />
+          <strong>Loading {organ.name} Specimen</strong>
+          <span>Preparing 3D mesh · {Math.round(progress * 100)}%</span>
+        </div>
+      )}
     </section>
   );
-}
+});

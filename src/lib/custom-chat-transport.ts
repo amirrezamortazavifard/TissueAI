@@ -56,6 +56,7 @@ import { encodeAudioSentinel, parseAudioDataUrl } from '@/lib/audio-sentinel'
 import { encodeVideoSentinel, parseVideoDataUrl } from '@/lib/video-sentinel'
 import { isPredefinedRemoteProvider } from '@/lib/providerCaps'
 import { paramsSettings } from '@/lib/predefinedParams'
+import { classifyChatError } from '@/lib/networkError'
 import type { Model, ProviderObject } from '@/types'
 
 export type TokenUsageCallback = (
@@ -1139,13 +1140,15 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
       useAppState.getState().updateThreadLoadingModel(threadId, false)
       useAppState.getState().updateModelLoadProgress(undefined)
       useAppState.getState().updateThreadModelLoadProgress(threadId, undefined)
+      if (useAppState.getState().currentStreamThreadId === threadId) {
+        useAppState.getState().setCurrentStreamThreadId(undefined)
+      }
       console.error('Failed to create model:', error)
       // Preserve AbortError identity so callers/UI can tell a user-initiated
       // Stop from an actual model-load failure.
       if (error instanceof Error && error.name === 'AbortError') throw error
-      throw new Error(
-        `Failed to create model: ${error instanceof Error ? error.message : JSON.stringify(error)}`
-      )
+      const classified = classifyChatError(error, providerId)
+      throw new Error(classified.message)
     }
 
     await this.refreshTools(options.abortSignal)
@@ -1429,12 +1432,19 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
         const baseMessage = friendlyServerErrorMessage(
           stripRetryErrorWrapper(rawMessage)
         )
+        const classified = classifyChatError(baseMessage, effectiveProviderName)
+        const finalMessage =
+          classified.category === 'offline' ||
+          classified.category === 'dns_or_blocked' ||
+          classified.category === 'timeout'
+            ? classified.message
+            : baseMessage
 
         const contextInfo = extractContextInfoFromError(unwrapped)
         if (contextInfo) {
-          return `${baseMessage}\n\n(Used ${contextInfo.nPromptTokens.toLocaleString()} of ${contextInfo.nCtx.toLocaleString()} context tokens.)`
+          return `${finalMessage}\n\n(Used ${contextInfo.nPromptTokens.toLocaleString()} of ${contextInfo.nCtx.toLocaleString()} context tokens.)`
         }
-        return baseMessage
+        return finalMessage
       },
       onFinish: ({ responseMessage }) => {
         if (this.streamGeneration === myGeneration) {

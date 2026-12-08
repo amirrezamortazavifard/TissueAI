@@ -12,6 +12,7 @@ use tauri::{Emitter, State};
 
 use crate::commands::roi::RoiState;
 use crate::roi::{RoiItem, RoiShape};
+use crate::scientific_models::scientific_image::{CalibrationSource, SpatialCalibration};
 use crate::tools::detection::bounding_box::BoundingBox;
 use crate::tools::detection::yolo_model::YoloModel;
 
@@ -84,6 +85,54 @@ pub struct BatchSlidePreviewInfo {
     pub format: String,
     pub file_size_bytes: u64,
     pub preview_data_url: String,
+    pub mpp_x: f64,
+    pub mpp_y: f64,
+    pub is_calibrated: bool,
+}
+
+fn is_wsi_or_tiff_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "svs" | "tif" | "tiff" | "ndpi" | "mrxs" | "scn" | "vms" | "vmu"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn decode_batch_image(path_str: &str) -> Result<image::DynamicImage, String> {
+    let path = Path::new(path_str);
+    if !path.exists() {
+        return Err(format!("Image file not found: {}", path_str));
+    }
+
+    if !is_wsi_or_tiff_path(path) {
+        if let Ok(reader) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
+            if let Ok(img) = reader.decode() {
+                return Ok(img);
+            }
+        }
+    }
+
+    match crate::wsi::open_slide_auto(path_str, 256) {
+        Ok(wsi) => {
+            let meta = wsi.metadata().clone();
+            let region = wsi.read_region(0, 0, 0, meta.level_0_width, meta.level_0_height)?;
+            image::load_from_memory(&region)
+                .map_err(|e| format!("Failed to decode slide level 0 image: {}", e))
+        }
+        Err(wsi_err) => {
+            let reader = image::ImageReader::open(path)
+                .map_err(|e| format!("Failed to open '{}': {} ({})", path_str, e, wsi_err))?
+                .with_guessed_format()
+                .map_err(|e| format!("Failed to probe '{}': {} ({})", path_str, e, wsi_err))?;
+            reader
+                .decode()
+                .map_err(|e| format!("Failed to decode '{}': {} / WSI: {}", path_str, e, wsi_err))
+        }
+    }
 }
 
 #[tauri::command]
@@ -109,7 +158,7 @@ pub fn scan_batch_folder(directory: String) -> Result<Vec<String>, String> {
             .to_lowercase();
         if matches!(
             ext.as_str(),
-            "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" | "webp" | "gif"
+            "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" | "webp" | "gif" | "svs" | "ndpi" | "scn" | "mrxs"
         ) {
             paths.push(p.to_string_lossy().to_string());
         }
@@ -124,7 +173,9 @@ pub async fn run_batch_detection(
     state: State<'_, MultiSlideState>,
     job_state: State<'_, crate::commands::jobs::JobManagerState>,
     image_paths: Vec<String>,
-    model_path: String,
+    model_path: Option<String>,
+    models_dir: Option<String>,
+    model_name: Option<String>,
     confidence_threshold: f32,
     nms_threshold: f32,
     tiled: Option<bool>,
@@ -135,6 +186,44 @@ pub async fn run_batch_detection(
     if image_paths.is_empty() {
         return Err("No images provided".to_string());
     }
+
+    let resolved_model_path = if let Some(mp) = model_path.filter(|s| !s.trim().is_empty()) {
+        let p = PathBuf::from(&mp);
+        if p.exists() {
+            mp
+        } else if let (Some(dir), Some(name)) = (
+            models_dir.as_deref().filter(|s| !s.trim().is_empty()),
+            model_name.as_deref().filter(|s| !s.trim().is_empty()),
+        ) {
+            PathBuf::from(dir).join(name).to_string_lossy().to_string()
+        } else {
+            mp
+        }
+    } else if let (Some(dir), Some(name)) = (
+        models_dir.filter(|s| !s.trim().is_empty()),
+        model_name.as_deref().filter(|s| !s.trim().is_empty()),
+    ) {
+        let candidate = PathBuf::from(&dir).join(name);
+        if candidate.exists() {
+            candidate.to_string_lossy().to_string()
+        } else if let Ok(default_dir) = crate::commands::detection::get_models_directory() {
+            let fallback = PathBuf::from(default_dir).join(name);
+            if fallback.exists() {
+                fallback.to_string_lossy().to_string()
+            } else {
+                candidate.to_string_lossy().to_string()
+            }
+        } else {
+            candidate.to_string_lossy().to_string()
+        }
+    } else if let (Ok(default_dir), Some(name)) = (
+        crate::commands::detection::get_models_directory(),
+        model_name.filter(|s| !s.trim().is_empty()),
+    ) {
+        PathBuf::from(default_dir).join(name).to_string_lossy().to_string()
+    } else {
+        return Err("No ONNX model path provided".to_string());
+    };
 
     state.cancel_flag.store(false, Ordering::Relaxed);
     let cancel_flag = state.cancel_flag.clone();
@@ -160,16 +249,16 @@ pub async fn run_batch_detection(
                 .map_err(|_| "Model cache lock poisoned".to_string())?;
             let needs_reload = match guard.as_ref() {
                 Some(entry) => {
-                    entry.model_path != model_path
+                    entry.model_path != resolved_model_path
                         || !entry.preferred_provider.eq_ignore_ascii_case(&provider)
                 }
                 None => true,
             };
             if needs_reload {
-                let loaded = YoloModel::from_file_with_provider(&model_path, &provider)
-                    .map_err(|e| format!("Failed to load model '{}': {}", model_path, e))?;
+                let loaded = YoloModel::from_file_with_provider(&resolved_model_path, &provider)
+                    .map_err(|e| format!("Failed to load model '{}': {}", resolved_model_path, e))?;
                 *guard = Some(CachedBatchModel {
-                    model_path: model_path.clone(),
+                    model_path: resolved_model_path.clone(),
                     preferred_provider: provider.clone(),
                     model: loaded,
                 });
@@ -211,14 +300,21 @@ pub async fn run_batch_detection(
                 },
             );
 
-            let slide_res = match image::open(path) {
+            let slide_res = match decode_batch_image(path) {
                 Ok(img) => {
                     let (w, h) = img.dimensions();
                     let mut guard = model_cache
                         .lock()
                         .map_err(|_| "Model cache lock poisoned".to_string())?;
                     let model = &mut guard.as_mut().unwrap().model;
-                    match model.detect_objects_advanced(
+                    let slide_cancel = Arc::new(AtomicBool::new(false));
+                    let slide_cancel_ref = Arc::clone(&slide_cancel);
+                    let app_clone = app_handle.clone();
+                    let path_clone = path.clone();
+                    let fname_clone = file_name.clone();
+                    let start_ref = start_batch;
+
+                    match model.detect_objects_advanced_with_progress(
                         &img,
                         path,
                         confidence_threshold,
@@ -227,6 +323,33 @@ pub async fn run_batch_detection(
                         use_tiled,
                         eff_tile_size,
                         eff_tile_overlap,
+                        Some(&slide_cancel),
+                        |tile_done, tile_total, _msg| {
+                            if cancel_flag.load(Ordering::Relaxed)
+                                || job_cancel_token.load(Ordering::Relaxed)
+                            {
+                                slide_cancel_ref.store(true, Ordering::Relaxed);
+                            }
+                            if use_tiled && tile_total > 1 {
+                                let _ = app_clone.emit(
+                                    "batch-slide-progress",
+                                    BatchSlideProgressPayload {
+                                        current: idx,
+                                        total,
+                                        slide_index: idx,
+                                        file_path: path_clone.clone(),
+                                        file_name: fname_clone.clone(),
+                                        elapsed_ms: start_ref.elapsed().as_millis() as u64,
+                                        eta_ms: 0,
+                                        result: None,
+                                        message: format!(
+                                            "Scanning {} (tile {}/{})",
+                                            fname_clone, tile_done, tile_total
+                                        ),
+                                    },
+                                );
+                            }
+                        },
                     ) {
                         Ok((adv, raw_candidates)) => {
                             let count = adv.detections.len();
@@ -246,19 +369,26 @@ pub async fn run_batch_detection(
                                 status: "completed".to_string(),
                             }
                         }
-                        Err(e) => BatchImageResult {
-                            file_path: path.clone(),
-                            file_name: file_name.clone(),
-                            image_width: w,
-                            image_height: h,
-                            detections: Vec::new(),
-                            raw_candidates: Vec::new(),
-                            detection_count: 0,
-                            processing_time_ms: 0.0,
-                            tiles_processed: 0,
-                            execution_provider: provider.clone(),
-                            status: format!("error: {}", e),
-                        },
+                        Err(e) => {
+                            let msg_str = e.to_string();
+                            if msg_str.to_lowercase().contains("cancelled") {
+                                cancelled = true;
+                                break;
+                            }
+                            BatchImageResult {
+                                file_path: path.clone(),
+                                file_name: file_name.clone(),
+                                image_width: w,
+                                image_height: h,
+                                detections: Vec::new(),
+                                raw_candidates: Vec::new(),
+                                detection_count: 0,
+                                processing_time_ms: 0.0,
+                                tiles_processed: 0,
+                                execution_provider: provider.clone(),
+                                status: format!("error: {}", msg_str),
+                            }
+                        }
                     }
                 }
                 Err(e) => BatchImageResult {
@@ -460,21 +590,53 @@ pub async fn get_batch_slide_info(
     tokio::task::spawn_blocking(move || {
         let meta = std::fs::metadata(&image_path).ok();
         let file_size_bytes = meta.map(|m| m.len()).unwrap_or(0);
-        let format = Path::new(&image_path)
+        let path_ref = Path::new(&image_path);
+        let ext = path_ref
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("unknown")
             .to_uppercase();
-
-        let img = image::open(&image_path)
-            .map_err(|e| format!("Failed to open '{}': {}", image_path, e))?;
-        let (orig_w, orig_h) = img.dimensions();
         let target_max = max_size.unwrap_or(200).clamp(64, 1800);
-        let resized = if orig_w > target_max || orig_h > target_max {
-            img.resize(target_max, target_max, image::imageops::FilterType::Triangle)
-        } else {
-            img
-        };
+
+        let (orig_w, orig_h, resized, mpp_x, mpp_y, is_calibrated, format) =
+            if is_wsi_or_tiff_path(path_ref) {
+                match crate::wsi::open_slide_auto(&image_path, 256) {
+                    Ok(wsi) => {
+                        let m = wsi.metadata().clone();
+                        let thumb_bytes = wsi.get_thumbnail(target_max)?;
+                        let thumb = image::load_from_memory(&thumb_bytes)
+                            .map_err(|e| format!("Failed to decode slide thumbnail: {}", e))?;
+                        (
+                            m.level_0_width,
+                            m.level_0_height,
+                            thumb,
+                            m.mpp_x,
+                            m.mpp_y,
+                            m.is_calibrated,
+                            m.vendor_format,
+                        )
+                    }
+                    Err(_) => {
+                        let img = decode_batch_image(&image_path)?;
+                        let (w, h) = img.dimensions();
+                        let r = if w > target_max || h > target_max {
+                            img.resize(target_max, target_max, image::imageops::FilterType::Triangle)
+                        } else {
+                            img
+                        };
+                        (w, h, r, 0.0, 0.0, false, ext)
+                    }
+                }
+            } else {
+                let img = decode_batch_image(&image_path)?;
+                let (w, h) = img.dimensions();
+                let r = if w > target_max || h > target_max {
+                    img.resize(target_max, target_max, image::imageops::FilterType::Triangle)
+                } else {
+                    img
+                };
+                (w, h, r, 0.0, 0.0, false, ext)
+            };
 
         let mut buffer = Vec::new();
         resized
@@ -490,6 +652,9 @@ pub async fn get_batch_slide_info(
             format,
             file_size_bytes,
             preview_data_url: format!("data:image/jpeg;base64,{}", b64),
+            mpp_x,
+            mpp_y,
+            is_calibrated,
         })
     })
     .await
@@ -507,12 +672,29 @@ pub async fn get_batch_image_preview(image_path: String) -> Result<String, Strin
 pub fn batch_send_slide_to_rois(
     image_path: String,
     detections: Vec<BoundingBox>,
+    mpp_x: Option<f64>,
+    mpp_y: Option<f64>,
     roi_state: State<'_, RoiState>,
 ) -> Result<usize, String> {
     let slide_name = Path::new(&image_path)
         .file_name()
         .and_then(|n| n.to_str())
         .map(|s| s.to_string());
+
+    let calibration = match (mpp_x, mpp_y) {
+        (Some(mx), Some(my)) if mx > 0.0 && my > 0.0 => Some(SpatialCalibration {
+            pixel_size_x: mx,
+            pixel_size_y: my,
+            pixel_size_z: 1.0,
+            time_interval: None,
+            unit_name: "µm".to_string(),
+            source: CalibrationSource::Metadata,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            is_calibrated: true,
+        }),
+        _ => None,
+    };
 
     let palette = [
         "#32D5E8", "#20C997", "#F5B942", "#F16B75", "#A78BFA", "#579DFF", "#F472B6", "#A3E635",
@@ -543,7 +725,7 @@ pub fn batch_send_slide_to_rois(
             notes: Some(format!("conf={:.3}", b.confidence)),
             measurements: None,
         };
-        roi_state.manager.add(item, None);
+        roi_state.manager.add(item, calibration.as_ref());
         added += 1;
     }
     Ok(added)

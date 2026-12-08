@@ -121,6 +121,11 @@ export class AnatomyAssetManager {
             map.needsUpdate = true;
           }
         }
+        if (material.userData.__origTransparent === undefined) {
+          material.userData.__origTransparent = material.transparent;
+          material.userData.__origOpacity = material.opacity;
+          material.userData.__origDepthWrite = material.depthWrite;
+        }
         material.needsUpdate = true;
       });
     });
@@ -139,12 +144,14 @@ export class AnatomyAssetManager {
     organ.pivot.position.set(0, 0, 0);
     organ.meshes.forEach((mesh) => {
       this.forEachMaterial(mesh, (material) => {
-        material.transparent = false;
-        material.opacity = 1;
-        material.depthWrite = true;
+        material.transparent = Boolean(material.userData.__origTransparent ?? false);
+        material.opacity = typeof material.userData.__origOpacity === "number" ? material.userData.__origOpacity : 1;
+        material.depthWrite = Boolean(material.userData.__origDepthWrite ?? true);
         material.clippingPlanes = null;
         material.clipShadows = false;
-        if (material instanceof THREE.MeshStandardMaterial) material.wireframe = false;
+        if ("wireframe" in material) {
+          (material as THREE.MeshStandardMaterial).wireframe = false;
+        }
         material.needsUpdate = true;
       });
     });

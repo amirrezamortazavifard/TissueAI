@@ -29,8 +29,8 @@ impl<B: Backend> SSD<B> {
         let mut vgg_mod = VGG16::new(device);
 
         vgg_mod.maxpool4 = nn::pool::MaxPool2dConfig::new([3, 3])
+            .with_strides([2, 2])
             .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
-            .with_dilation([2, 2])
             .init();
 
         let conv_6 = nn::conv::Conv2dConfig::new([512, 1024], [3, 3])

@@ -29,7 +29,7 @@ pub struct LoadedSegImage {
     pub height: usize,
     pub rgba: Vec<u8>,
     pub gray: Vec<u8>,
-    pub sobel_gradient: Option<Vec<Vec<f64>>>,
+    pub sobel_gradient: Mutex<Option<Vec<Vec<f64>>>>,
 }
 
 pub struct SegmentationState {
@@ -41,7 +41,68 @@ pub struct SegmentationState {
     pub last_results: Arc<Mutex<Vec<ThresholdResultItem>>>,
     pub undo_masks: Arc<Mutex<Vec<Vec<Vec<bool>>>>>,
     pub redo_masks: Arc<Mutex<Vec<Vec<Vec<bool>>>>>,
-    pub loaded_image: Arc<Mutex<Option<LoadedSegImage>>>,
+    pub loaded_image: Arc<Mutex<Option<Arc<LoadedSegImage>>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaskRleSnapshot {
+    pub width: usize,
+    pub height: usize,
+    pub start_val: bool,
+    pub runs: Vec<u32>,
+}
+
+fn encode_mask_rle(mask: &[Vec<bool>]) -> Option<MaskRleSnapshot> {
+    let height = mask.len();
+    let width = mask.first().map(|r| r.len()).unwrap_or(0);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let start_val = mask[0][0];
+    let mut curr_val = start_val;
+    let mut count: u32 = 0;
+    let mut runs = Vec::new();
+    for row in mask {
+        for &cell in row {
+            if cell == curr_val {
+                count = count.saturating_add(1);
+            } else {
+                runs.push(count);
+                curr_val = cell;
+                count = 1;
+            }
+        }
+    }
+    if count > 0 {
+        runs.push(count);
+    }
+    Some(MaskRleSnapshot {
+        width,
+        height,
+        start_val,
+        runs,
+    })
+}
+
+fn decode_mask_rle(snap: &MaskRleSnapshot) -> Result<Vec<Vec<bool>>, String> {
+    if snap.width == 0 || snap.height == 0 {
+        return Err("Empty mask snapshot dimensions".to_string());
+    }
+    let total = snap.width.saturating_mul(snap.height);
+    let mut flat = Vec::with_capacity(total);
+    let mut val = snap.start_val;
+    for &run in &snap.runs {
+        let take = (run as usize).min(total.saturating_sub(flat.len()));
+        flat.resize(flat.len() + take, val);
+        val = !val;
+        if flat.len() >= total {
+            break;
+        }
+    }
+    if flat.len() < total {
+        flat.resize(total, false);
+    }
+    Ok(flat.chunks(snap.width).map(|c| c.to_vec()).collect())
 }
 
 impl Default for SegmentationState {
@@ -65,6 +126,8 @@ pub struct SegImageInfo {
     pub file_path: String,
     pub width: u32,
     pub height: u32,
+    pub original_width: u32,
+    pub original_height: u32,
     pub preview_data_url: String,
     pub format: String,
     pub histogram: Vec<u32>,
@@ -202,6 +265,7 @@ fn build_analysis_response(
 pub async fn seg_load_image(
     image_path: String,
     max_preview_dim: Option<u32>,
+    preserve_masks: Option<bool>,
     state: State<'_, SegmentationState>,
 ) -> Result<SegImageInfo, String> {
     let loaded_arc = Arc::clone(&state.loaded_image);
@@ -211,6 +275,7 @@ pub async fn seg_load_image(
     let res_arc = Arc::clone(&state.last_results);
     let undo_arc = Arc::clone(&state.undo_masks);
     let redo_arc = Arc::clone(&state.redo_masks);
+    let keep_masks = preserve_masks.unwrap_or(false);
 
     tokio::task::spawn_blocking(move || {
         let path = Path::new(&image_path);
@@ -223,7 +288,7 @@ pub async fn seg_load_image(
             .unwrap_or("")
             .to_lowercase();
 
-        let (dyn_img, mpp_x, mpp_y, is_calibrated, format_label) =
+        let (dyn_img, orig_w, orig_h, mpp_x, mpp_y, is_calibrated, format_label) =
             match image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
                 Ok(reader) => {
                     let fmt = reader
@@ -231,7 +296,10 @@ pub async fn seg_load_image(
                         .map(|f| format!("{:?}", f))
                         .unwrap_or_else(|| ext.to_uppercase());
                     match reader.decode() {
-                        Ok(img) => (img, 0.0, 0.0, false, fmt),
+                        Ok(img) => {
+                            let (ow, oh) = (img.width(), img.height());
+                            (img, ow, oh, 0.0, 0.0, false, fmt)
+                        }
                         Err(decode_err) => {
                             let wsi =
                                 crate::wsi::open_slide_auto(&image_path, 256).map_err(|e| {
@@ -244,6 +312,8 @@ pub async fn seg_load_image(
                                 .map_err(|e| format!("Failed to decode thumbnail: {}", e))?;
                             (
                                 img,
+                                meta.level_0_width,
+                                meta.level_0_height,
                                 meta.mpp_x,
                                 meta.mpp_y,
                                 meta.is_calibrated,
@@ -297,35 +367,46 @@ pub async fn seg_load_image(
         }
 
         if let Ok(mut g) = loaded_arc.lock() {
-            *g = Some(LoadedSegImage {
+            *g = Some(Arc::new(LoadedSegImage {
                 file_path: image_path.clone(),
                 width,
                 height,
                 rgba,
                 gray,
-                sobel_gradient: None,
-            });
+                sobel_gradient: Mutex::new(None),
+            }));
         }
-        if let Ok(mut g) = bin_arc.lock() {
-            *g = None;
-        }
-        if let Ok(mut g) = lbl_arc.lock() {
-            *g = None;
-        }
-        if let Ok(mut g) = res_arc.lock() {
-            g.clear();
-        }
-        if let Ok(mut g) = undo_arc.lock() {
-            g.clear();
-        }
-        if let Ok(mut g) = redo_arc.lock() {
-            g.clear();
+
+        let dims_match = bin_arc
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|m| m.len() == height && m.first().map(|r| r.len()).unwrap_or(0) == width))
+            .unwrap_or(false);
+
+        if !(keep_masks && dims_match) {
+            if let Ok(mut g) = bin_arc.lock() {
+                *g = None;
+            }
+            if let Ok(mut g) = lbl_arc.lock() {
+                *g = None;
+            }
+            if let Ok(mut g) = res_arc.lock() {
+                g.clear();
+            }
+            if let Ok(mut g) = undo_arc.lock() {
+                g.clear();
+            }
+            if let Ok(mut g) = redo_arc.lock() {
+                g.clear();
+            }
         }
 
         Ok(SegImageInfo {
             file_path: image_path,
             width: width as u32,
             height: height as u32,
+            original_width: orig_w,
+            original_height: orig_h,
             preview_data_url: format!("data:{};base64,{}", mime, b64),
             format: format_label,
             histogram: hist,
@@ -437,19 +518,21 @@ pub async fn seg_apply_auto_threshold(
 
     tokio::task::spawn_blocking(move || {
         let start = Instant::now();
-        let (rgba, width, height) = {
+        let img_arc = {
             let guard = loaded_arc.lock().map_err(|e| e.to_string())?;
-            let img = guard.as_ref().ok_or("No image loaded in Segmentation")?;
-            (img.rgba.clone(), img.width, img.height)
+            guard
+                .as_ref()
+                .cloned()
+                .ok_or("No image loaded in Segmentation")?
         };
         let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
 
         push_undo_snapshot(&bin_arc, &undo_arc, &redo_arc);
 
         let (analysis, thresh) = threshold::apply_auto_threshold_with_invert(
-            &rgba,
-            width,
-            height,
+            &img_arc.rgba,
+            img_arc.width,
+            img_arc.height,
             &method,
             invert,
             min_object_size.max(1),
@@ -498,10 +581,12 @@ pub async fn seg_apply_manual_threshold(
 
     tokio::task::spawn_blocking(move || {
         let start = Instant::now();
-        let (rgba, width, height) = {
+        let img_arc = {
             let guard = loaded_arc.lock().map_err(|e| e.to_string())?;
-            let img = guard.as_ref().ok_or("No image loaded in Segmentation")?;
-            (img.rgba.clone(), img.width, img.height)
+            guard
+                .as_ref()
+                .cloned()
+                .ok_or("No image loaded in Segmentation")?
         };
         let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
 
@@ -510,9 +595,9 @@ pub async fn seg_apply_manual_threshold(
         }
 
         let analysis = threshold::perform_threshold_analysis_with_invert(
-            &rgba,
-            width,
-            height,
+            &img_arc.rgba,
+            img_arc.width,
+            img_arc.height,
             &hsv_ranges,
             is_grayscale_mode,
             Some((grayscale_min, grayscale_max)),
@@ -646,122 +731,145 @@ pub async fn seg_apply_morphology(
 }
 
 #[tauri::command]
-pub fn seg_undo_mask(
+pub async fn seg_undo_mask(
     min_object_size: usize,
     overlay_mode: Option<String>,
     state: State<'_, SegmentationState>,
 ) -> Result<SegAnalysisResponse, String> {
-    let start = Instant::now();
-    let prev_mask = {
-        let mut u = state.undo_masks.lock().map_err(|e| e.to_string())?;
-        u.pop().ok_or_else(|| "Nothing to undo".to_string())?
-    };
+    let cal_arc = Arc::clone(&state.current_calibration);
+    let bin_arc = Arc::clone(&state.last_binary_mask);
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let res_arc = Arc::clone(&state.last_results);
+    let undo_arc = Arc::clone(&state.undo_masks);
+    let redo_arc = Arc::clone(&state.redo_masks);
+    let mode_str = overlay_mode.unwrap_or_else(|| "fill_outline".to_string());
 
-    if let Ok(curr) = state.last_binary_mask.lock() {
-        if let Some(m) = curr.as_ref() {
-            if let Ok(mut r) = state.redo_masks.lock() {
-                r.push(m.clone());
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let prev_mask = {
+            let mut u = undo_arc.lock().map_err(|e| e.to_string())?;
+            u.pop().ok_or_else(|| "Nothing to undo".to_string())?
+        };
+
+        if let Ok(curr) = bin_arc.lock() {
+            if let Some(m) = curr.as_ref() {
+                if let Ok(mut r) = redo_arc.lock() {
+                    r.push(m.clone());
+                }
             }
         }
-    }
 
-    let height = prev_mask.len();
-    let width = prev_mask.first().map(|r| r.len()).unwrap_or(0);
-    let calibration = state
-        .current_calibration
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
-    let analysis = threshold::analyze_binary_mask(
-        &prev_mask,
-        width,
-        height,
-        min_object_size.max(1),
-        &calibration,
-    );
+        let height = prev_mask.len();
+        let width = prev_mask.first().map(|r| r.len()).unwrap_or(0);
+        let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
+        let analysis = threshold::analyze_binary_mask(
+            &prev_mask,
+            width,
+            height,
+            min_object_size.max(1),
+            &calibration,
+        );
 
-    build_analysis_response(
-        analysis,
-        &calibration,
-        &overlay_mode.unwrap_or_else(|| "fill_outline".to_string()),
-        None,
-        None,
-        start,
-        &state.last_binary_mask,
-        &state.last_labeled_mask,
-        &state.last_results,
-        &state.undo_masks,
-        &state.redo_masks,
-    )
+        build_analysis_response(
+            analysis,
+            &calibration,
+            &mode_str,
+            None,
+            None,
+            start,
+            &bin_arc,
+            &lbl_arc,
+            &res_arc,
+            &undo_arc,
+            &redo_arc,
+        )
+    })
+    .await
+    .map_err(|e| format!("Undo mask task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn seg_redo_mask(
+pub async fn seg_redo_mask(
     min_object_size: usize,
     overlay_mode: Option<String>,
     state: State<'_, SegmentationState>,
 ) -> Result<SegAnalysisResponse, String> {
-    let start = Instant::now();
-    let next_mask = {
-        let mut r = state.redo_masks.lock().map_err(|e| e.to_string())?;
-        r.pop().ok_or_else(|| "Nothing to redo".to_string())?
-    };
+    let cal_arc = Arc::clone(&state.current_calibration);
+    let bin_arc = Arc::clone(&state.last_binary_mask);
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let res_arc = Arc::clone(&state.last_results);
+    let undo_arc = Arc::clone(&state.undo_masks);
+    let redo_arc = Arc::clone(&state.redo_masks);
+    let mode_str = overlay_mode.unwrap_or_else(|| "fill_outline".to_string());
 
-    if let Ok(curr) = state.last_binary_mask.lock() {
-        if let Some(m) = curr.as_ref() {
-            if let Ok(mut u) = state.undo_masks.lock() {
-                u.push(m.clone());
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let next_mask = {
+            let mut r = redo_arc.lock().map_err(|e| e.to_string())?;
+            r.pop().ok_or_else(|| "Nothing to redo".to_string())?
+        };
+
+        if let Ok(curr) = bin_arc.lock() {
+            if let Some(m) = curr.as_ref() {
+                if let Ok(mut u) = undo_arc.lock() {
+                    u.push(m.clone());
+                }
             }
         }
-    }
 
-    let height = next_mask.len();
-    let width = next_mask.first().map(|r| r.len()).unwrap_or(0);
-    let calibration = state
-        .current_calibration
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
-    let analysis = threshold::analyze_binary_mask(
-        &next_mask,
-        width,
-        height,
-        min_object_size.max(1),
-        &calibration,
-    );
+        let height = next_mask.len();
+        let width = next_mask.first().map(|r| r.len()).unwrap_or(0);
+        let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
+        let analysis = threshold::analyze_binary_mask(
+            &next_mask,
+            width,
+            height,
+            min_object_size.max(1),
+            &calibration,
+        );
 
-    build_analysis_response(
-        analysis,
-        &calibration,
-        &overlay_mode.unwrap_or_else(|| "fill_outline".to_string()),
-        None,
-        None,
-        start,
-        &state.last_binary_mask,
-        &state.last_labeled_mask,
-        &state.last_results,
-        &state.undo_masks,
-        &state.redo_masks,
-    )
+        build_analysis_response(
+            analysis,
+            &calibration,
+            &mode_str,
+            None,
+            None,
+            start,
+            &bin_arc,
+            &lbl_arc,
+            &res_arc,
+            &undo_arc,
+            &redo_arc,
+        )
+    })
+    .await
+    .map_err(|e| format!("Redo mask task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn seg_render_overlay(
+pub async fn seg_render_overlay(
     highlight_label: Option<i32>,
     overlay_mode: Option<String>,
     state: State<'_, SegmentationState>,
 ) -> Result<String, String> {
-    let guard = state.last_labeled_mask.lock().map_err(|e| e.to_string())?;
-    let labeled = guard.as_ref().ok_or("No labeled mask available")?;
-    let height = labeled.len();
-    let width = labeled.first().map(|r| r.len()).unwrap_or(0);
-    threshold::encode_overlay_png_data_url(
-        labeled,
-        width,
-        height,
-        highlight_label,
-        &overlay_mode.unwrap_or_else(|| "fill_outline".to_string()),
-    )
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let mode_str = overlay_mode.unwrap_or_else(|| "fill_outline".to_string());
+
+    tokio::task::spawn_blocking(move || {
+        let guard = lbl_arc.lock().map_err(|e| e.to_string())?;
+        let labeled = guard.as_ref().ok_or("No labeled mask available")?;
+        let height = labeled.len();
+        let width = labeled.first().map(|r| r.len()).unwrap_or(0);
+        threshold::encode_overlay_png_data_url(
+            labeled,
+            width,
+            height,
+            highlight_label,
+            &mode_str,
+        )
+    })
+    .await
+    .map_err(|e| format!("Render overlay task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -784,70 +892,72 @@ pub fn seg_pick_object_at(
 }
 
 #[tauri::command]
-pub fn seg_remove_object(
+pub async fn seg_remove_object(
     label: i32,
     min_object_size: usize,
     overlay_mode: Option<String>,
     state: State<'_, SegmentationState>,
 ) -> Result<SegAnalysisResponse, String> {
-    let start = Instant::now();
-    let mut binary = state
-        .last_binary_mask
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .cloned()
-        .ok_or("No active binary mask")?;
-    let labeled = state
-        .last_labeled_mask
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .cloned()
-        .ok_or("No active labeled mask")?;
+    let cal_arc = Arc::clone(&state.current_calibration);
+    let bin_arc = Arc::clone(&state.last_binary_mask);
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let res_arc = Arc::clone(&state.last_results);
+    let undo_arc = Arc::clone(&state.undo_masks);
+    let redo_arc = Arc::clone(&state.redo_masks);
+    let mode_str = overlay_mode.unwrap_or_else(|| "fill_outline".to_string());
 
-    push_undo_snapshot(
-        &state.last_binary_mask,
-        &state.undo_masks,
-        &state.redo_masks,
-    );
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let mut binary = bin_arc
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .cloned()
+            .ok_or("No active binary mask")?;
+        let labeled = lbl_arc
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .cloned()
+            .ok_or("No active labeled mask")?;
 
-    let height = binary.len();
-    let width = binary.first().map(|r| r.len()).unwrap_or(0);
-    for y in 0..height {
-        for x in 0..width {
-            if labeled[y][x] == label {
-                binary[y][x] = false;
+        push_undo_snapshot(&bin_arc, &undo_arc, &redo_arc);
+
+        let height = binary.len();
+        let width = binary.first().map(|r| r.len()).unwrap_or(0);
+        for y in 0..height {
+            for x in 0..width {
+                if labeled[y][x] == label {
+                    binary[y][x] = false;
+                }
             }
         }
-    }
 
-    let calibration = state
-        .current_calibration
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
-    let analysis = threshold::analyze_binary_mask(
-        &binary,
-        width,
-        height,
-        min_object_size.max(1),
-        &calibration,
-    );
+        let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
+        let analysis = threshold::analyze_binary_mask(
+            &binary,
+            width,
+            height,
+            min_object_size.max(1),
+            &calibration,
+        );
 
-    build_analysis_response(
-        analysis,
-        &calibration,
-        &overlay_mode.unwrap_or_else(|| "fill_outline".to_string()),
-        None,
-        None,
-        start,
-        &state.last_binary_mask,
-        &state.last_labeled_mask,
-        &state.last_results,
-        &state.undo_masks,
-        &state.redo_masks,
-    )
+        build_analysis_response(
+            analysis,
+            &calibration,
+            &mode_str,
+            None,
+            None,
+            start,
+            &bin_arc,
+            &lbl_arc,
+            &res_arc,
+            &undo_arc,
+            &redo_arc,
+        )
+    })
+    .await
+    .map_err(|e| format!("Remove object task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -872,10 +982,12 @@ pub async fn seg_smart_segment(
 
     tokio::task::spawn_blocking(move || {
         let start = Instant::now();
-        let (rgba, width, height) = {
+        let img_arc = {
             let guard = loaded_arc.lock().map_err(|e| e.to_string())?;
-            let img = guard.as_ref().ok_or("No image loaded in Segmentation")?;
-            (img.rgba.clone(), img.width, img.height)
+            guard
+                .as_ref()
+                .cloned()
+                .ok_or("No image loaded in Segmentation")?
         };
         let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
 
@@ -884,9 +996,9 @@ pub async fn seg_smart_segment(
         let mask = if mode == "box" {
             let rect = box_rect.ok_or("Box coordinates required for Box Smart mode")?;
             smart::segment_box_region(
-                &rgba,
-                width,
-                height,
+                &img_arc.rgba,
+                img_arc.width,
+                img_arc.height,
                 rect.x,
                 rect.y,
                 rect.width,
@@ -895,13 +1007,20 @@ pub async fn seg_smart_segment(
                 smooth,
             )
         } else {
-            smart::region_grow_seeded(&rgba, width, height, &seeds, tolerance, smooth)
+            smart::region_grow_seeded(
+                &img_arc.rgba,
+                img_arc.width,
+                img_arc.height,
+                &seeds,
+                tolerance,
+                smooth,
+            )
         };
 
         let analysis = threshold::analyze_binary_mask(
             &mask,
-            width,
-            height,
+            img_arc.width,
+            img_arc.height,
             min_object_size.max(1),
             &calibration,
         );
@@ -950,175 +1069,213 @@ pub fn seg_find_edge_near_cached(
     radius: f64,
     state: State<'_, SegmentationState>,
 ) -> Result<Point, String> {
-    let mut guard = state.loaded_image.lock().map_err(|e| e.to_string())?;
-    let img = guard.as_mut().ok_or("No image loaded in Segmentation")?;
-    if img.sobel_gradient.is_none() {
-        img.sobel_gradient = Some(manual::compute_sobel_gradient(
-            &img.gray, img.width, img.height,
+    let img_arc = {
+        let guard = state.loaded_image.lock().map_err(|e| e.to_string())?;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or("No image loaded in Segmentation")?
+    };
+    let mut grad_guard = img_arc.sobel_gradient.lock().map_err(|e| e.to_string())?;
+    if grad_guard.is_none() {
+        *grad_guard = Some(manual::compute_sobel_gradient(
+            &img_arc.gray,
+            img_arc.width,
+            img_arc.height,
         ));
     }
-    let grad = img.sobel_gradient.as_ref().unwrap();
+    let grad = grad_guard.as_ref().unwrap();
     Ok(manual::find_strongest_edge(
-        grad, center_x, center_y, radius, img.width, img.height,
+        grad,
+        center_x,
+        center_y,
+        radius,
+        img_arc.width,
+        img_arc.height,
     ))
 }
 
 #[tauri::command]
-pub fn seg_export_results(
+pub async fn seg_export_results(
     format: String,
     save_path: String,
     image_name: String,
     overlay_mode: Option<String>,
     state: State<'_, SegmentationState>,
 ) -> Result<String, String> {
-    let results = state
-        .last_results
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
-    let cal = state
-        .current_calibration
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
+    let loaded_arc = Arc::clone(&state.loaded_image);
+    let cal_arc = Arc::clone(&state.current_calibration);
+    let bin_arc = Arc::clone(&state.last_binary_mask);
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let res_arc = Arc::clone(&state.last_results);
 
-    match format.to_lowercase().as_str() {
-        "csv" => {
-            SegmentationProjectService::export_threshold_csv(
-                &results,
-                &save_path,
-                &image_name,
-                &cal.unit_name,
-            )?;
-            Ok(save_path)
-        }
-        "json" => {
-            let payload = serde_json::json!({
-                "image_name": image_name,
-                "calibration": cal,
-                "object_count": results.len(),
-                "objects": results,
-            });
-            let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-            std::fs::write(&save_path, text).map_err(|e| e.to_string())?;
-            Ok(save_path)
-        }
-        "geojson" => {
-            let features: Vec<_> = results
-                .iter()
-                .map(|r| {
-                    let x1 = r.bounding_x as f64;
-                    let y1 = r.bounding_y as f64;
-                    let x2 = x1 + r.bounding_width as f64;
-                    let y2 = y1 + r.bounding_height as f64;
-                    serde_json::json!({
-                        "type": "Feature",
-                        "id": r.display_index,
-                        "geometry": {
-                            "type": "Polygon",
-                            "coordinates": [[[x1, y1], [x2, y1], [x2, y2], [x1, y2], [x1, y1]]]
-                        },
-                        "properties": {
-                            "objectType": "segmentation",
-                            "label": r.label,
-                            "area_px": r.area,
-                            "calculated_area": r.calculated_area_with_unit,
-                            "perimeter_px": r.perimeter,
-                            "circularity": r.circularity,
-                            "centroid": [r.centroid_x, r.centroid_y]
-                        }
+    tokio::task::spawn_blocking(move || {
+        let results = res_arc.lock().map_err(|e| e.to_string())?.clone();
+        let cal = cal_arc.lock().map_err(|e| e.to_string())?.clone();
+
+        match format.to_lowercase().as_str() {
+            "csv" => {
+                SegmentationProjectService::export_threshold_csv(
+                    &results,
+                    &save_path,
+                    &image_name,
+                    &cal.unit_name,
+                )?;
+                Ok(save_path)
+            }
+            "json" => {
+                let payload = serde_json::json!({
+                    "image_name": image_name,
+                    "calibration": cal,
+                    "object_count": results.len(),
+                    "objects": results,
+                });
+                let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+                std::fs::write(&save_path, text).map_err(|e| e.to_string())?;
+                Ok(save_path)
+            }
+            "geojson" => {
+                let labeled_opt = lbl_arc.lock().ok().and_then(|g| g.clone());
+                let features: Vec<_> = results
+                    .iter()
+                    .map(|r| {
+                        let contour = labeled_opt.as_ref().map(|labeled| {
+                            threshold::extract_object_contour_polygon(
+                                labeled,
+                                r.label as i32,
+                                r.bounding_x,
+                                r.bounding_y,
+                                r.bounding_width,
+                                r.bounding_height,
+                                96,
+                            )
+                        });
+                        let coords = if let Some(pts) = contour.filter(|c| c.len() >= 3) {
+                            let mut ring: Vec<[f64; 2]> = pts.into_iter().map(|(x, y)| [x, y]).collect();
+                            if let Some(&first) = ring.first() {
+                                ring.push(first);
+                            }
+                            ring
+                        } else {
+                            let x1 = r.bounding_x as f64;
+                            let y1 = r.bounding_y as f64;
+                            let x2 = x1 + r.bounding_width as f64;
+                            let y2 = y1 + r.bounding_height as f64;
+                            vec![[x1, y1], [x2, y1], [x2, y2], [x1, y2], [x1, y1]]
+                        };
+                        serde_json::json!({
+                            "type": "Feature",
+                            "id": r.display_index,
+                            "geometry": {
+                                "type": "Polygon",
+                                "coordinates": [coords]
+                            },
+                            "properties": {
+                                "objectType": "segmentation",
+                                "label": r.label,
+                                "area_px": r.area,
+                                "calculated_area": r.calculated_area_with_unit,
+                                "perimeter_px": r.perimeter,
+                                "circularity": r.circularity,
+                                "centroid": [r.centroid_x, r.centroid_y]
+                            }
+                        })
                     })
-                })
-                .collect();
-            let fc = serde_json::json!({ "type": "FeatureCollection", "features": features });
-            std::fs::write(
-                &save_path,
-                serde_json::to_string_pretty(&fc).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(save_path)
-        }
-        "binary_mask_png" => {
-            let guard = state.last_binary_mask.lock().map_err(|e| e.to_string())?;
-            let binary = guard.as_ref().ok_or("No active binary mask")?;
-            let h = binary.len();
-            let w = binary.first().map(|r| r.len()).unwrap_or(0);
-            let mut raw = vec![0u8; w * h];
-            for y in 0..h {
-                for x in 0..w {
-                    raw[y * w + x] = if binary[y][x] { 255 } else { 0 };
-                }
-            }
-            let mut buf = Vec::new();
-            let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-            encoder
-                .write_image(&raw, w as u32, h as u32, image::ExtendedColorType::L8)
-                .map_err(|e| e.to_string())?;
-            std::fs::write(&save_path, buf).map_err(|e| e.to_string())?;
-            Ok(save_path)
-        }
-        "labeled_mask_png" => {
-            let guard = state.last_labeled_mask.lock().map_err(|e| e.to_string())?;
-            let labeled = guard.as_ref().ok_or("No active labeled mask")?;
-            let h = labeled.len();
-            let w = labeled.first().map(|r| r.len()).unwrap_or(0);
-            let mut raw = Vec::with_capacity(w * h * 2);
-            for y in 0..h {
-                for x in 0..w {
-                    let val = labeled[y][x].max(0).min(65535) as u16;
-                    raw.extend_from_slice(&val.to_be_bytes());
-                }
-            }
-            let mut buf = Vec::new();
-            let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-            encoder
-                .write_image(&raw, w as u32, h as u32, image::ExtendedColorType::L16)
-                .map_err(|e| e.to_string())?;
-            std::fs::write(&save_path, buf).map_err(|e| e.to_string())?;
-            Ok(save_path)
-        }
-        "overlay_png" => {
-            let img_guard = state.loaded_image.lock().map_err(|e| e.to_string())?;
-            let img = img_guard.as_ref().ok_or("No image loaded")?;
-            let lbl_guard = state.last_labeled_mask.lock().map_err(|e| e.to_string())?;
-            let labeled = lbl_guard.as_ref().ok_or("No active labeled mask")?;
-            let overlay = threshold::build_overlay_rgba(
-                labeled,
-                img.width,
-                img.height,
-                None,
-                &overlay_mode.unwrap_or_else(|| "fill_outline".to_string()),
-            );
-            let mut composited = img.rgba.clone();
-            for i in 0..(img.width * img.height) {
-                let p = i * 4;
-                let a = overlay[p + 3] as f32 / 255.0;
-                if a > 0.0 {
-                    composited[p] = ((overlay[p] as f32 * a) + (composited[p] as f32 * (1.0 - a)))
-                        .round() as u8;
-                    composited[p + 1] = ((overlay[p + 1] as f32 * a)
-                        + (composited[p + 1] as f32 * (1.0 - a)))
-                        .round() as u8;
-                    composited[p + 2] = ((overlay[p + 2] as f32 * a)
-                        + (composited[p + 2] as f32 * (1.0 - a)))
-                        .round() as u8;
-                }
-            }
-            let mut buf = Vec::new();
-            let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-            encoder
-                .write_image(
-                    &composited,
-                    img.width as u32,
-                    img.height as u32,
-                    image::ExtendedColorType::Rgba8,
+                    .collect();
+                let fc = serde_json::json!({ "type": "FeatureCollection", "features": features });
+                std::fs::write(
+                    &save_path,
+                    serde_json::to_string_pretty(&fc).map_err(|e| e.to_string())?,
                 )
                 .map_err(|e| e.to_string())?;
-            std::fs::write(&save_path, buf).map_err(|e| e.to_string())?;
-            Ok(save_path)
+                Ok(save_path)
+            }
+            "binary_mask_png" => {
+                let guard = bin_arc.lock().map_err(|e| e.to_string())?;
+                let binary = guard.as_ref().ok_or("No active binary mask")?;
+                let h = binary.len();
+                let w = binary.first().map(|r| r.len()).unwrap_or(0);
+                let mut raw = vec![0u8; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        raw[y * w + x] = if binary[y][x] { 255 } else { 0 };
+                    }
+                }
+                let mut buf = Vec::new();
+                let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+                encoder
+                    .write_image(&raw, w as u32, h as u32, image::ExtendedColorType::L8)
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(&save_path, buf).map_err(|e| e.to_string())?;
+                Ok(save_path)
+            }
+            "labeled_mask_png" => {
+                let guard = lbl_arc.lock().map_err(|e| e.to_string())?;
+                let labeled = guard.as_ref().ok_or("No active labeled mask")?;
+                let h = labeled.len();
+                let w = labeled.first().map(|r| r.len()).unwrap_or(0);
+                let mut raw = Vec::with_capacity(w * h * 2);
+                for y in 0..h {
+                    for x in 0..w {
+                        let val = labeled[y][x].max(0).min(65535) as u16;
+                        raw.extend_from_slice(&val.to_be_bytes());
+                    }
+                }
+                let mut buf = Vec::new();
+                let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+                encoder
+                    .write_image(&raw, w as u32, h as u32, image::ExtendedColorType::L16)
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(&save_path, buf).map_err(|e| e.to_string())?;
+                Ok(save_path)
+            }
+            "overlay_png" => {
+                let img_arc = {
+                    let img_guard = loaded_arc.lock().map_err(|e| e.to_string())?;
+                    img_guard.as_ref().cloned().ok_or("No image loaded")?
+                };
+                let lbl_guard = lbl_arc.lock().map_err(|e| e.to_string())?;
+                let labeled = lbl_guard.as_ref().ok_or("No active labeled mask")?;
+                let overlay = threshold::build_overlay_rgba(
+                    labeled,
+                    img_arc.width,
+                    img_arc.height,
+                    None,
+                    &overlay_mode.unwrap_or_else(|| "fill_outline".to_string()),
+                );
+                let mut composited = img_arc.rgba.clone();
+                for i in 0..(img_arc.width * img_arc.height) {
+                    let p = i * 4;
+                    let a = overlay[p + 3] as f32 / 255.0;
+                    if a > 0.0 {
+                        composited[p] = ((overlay[p] as f32 * a) + (composited[p] as f32 * (1.0 - a)))
+                            .round() as u8;
+                        composited[p + 1] = ((overlay[p + 1] as f32 * a)
+                            + (composited[p + 1] as f32 * (1.0 - a)))
+                            .round() as u8;
+                        composited[p + 2] = ((overlay[p + 2] as f32 * a)
+                            + (composited[p + 2] as f32 * (1.0 - a)))
+                            .round() as u8;
+                    }
+                }
+                let mut buf = Vec::new();
+                let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+                encoder
+                    .write_image(
+                        &composited,
+                        img_arc.width as u32,
+                        img_arc.height as u32,
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(&save_path, buf).map_err(|e| e.to_string())?;
+                Ok(save_path)
+            }
+            other => Err(format!("Unsupported segmentation export format: {}", other)),
         }
-        other => Err(format!("Unsupported segmentation export format: {}", other)),
-    }
+    })
+    .await
+    .map_err(|e| format!("Export segmentation task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -1226,19 +1383,42 @@ pub fn seg_send_to_rois(
         .lock()
         .map_err(|e| e.to_string())?
         .clone();
+    let labeled_opt = state
+        .last_labeled_mask
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     let palette = [
         "#32D5E8", "#20C997", "#F5B942", "#F16B75", "#A78BFA", "#579DFF",
     ];
     for (idx, obj) in results.iter().enumerate() {
-        let item = RoiItem {
-            id: String::new(),
-            name: format!("Seg #{}", obj.display_index),
-            shape: RoiShape::Rectangle {
+        let shape = labeled_opt
+            .as_ref()
+            .map(|labeled| {
+                threshold::extract_object_contour_polygon(
+                    labeled,
+                    obj.label as i32,
+                    obj.bounding_x,
+                    obj.bounding_y,
+                    obj.bounding_width,
+                    obj.bounding_height,
+                    64,
+                )
+            })
+            .filter(|pts| pts.len() >= 3)
+            .map(|pts| RoiShape::Polygon {
+                points: pts.into_iter().map(|(x, y)| Point2D { x, y }).collect(),
+            })
+            .unwrap_or_else(|| RoiShape::Rectangle {
                 x: obj.bounding_x.max(0) as f64,
                 y: obj.bounding_y.max(0) as f64,
                 width: obj.bounding_width.max(1) as f64,
                 height: obj.bounding_height.max(1) as f64,
-            },
+            });
+        let item = RoiItem {
+            id: String::new(),
+            name: format!("Seg #{}", obj.display_index),
+            shape,
             color: palette[idx % palette.len()].to_string(),
             group_name: format!("Segmentation ({})", mode),
             slide_id: resolved_slide.clone(),
@@ -1511,7 +1691,7 @@ pub fn calculate_measurement_distance(
     };
     let p2 = Point { x: end_x, y: end_y };
     let dist = manual::measurement_distance(&p1, &p2, &calibration);
-    Ok(manual::format_area(dist, &calibration.unit_name))
+    Ok(manual::format_distance(dist, &calibration.unit_name))
 }
 
 #[tauri::command]
@@ -1562,9 +1742,41 @@ pub fn create_segmentation_project(
 
 #[tauri::command]
 pub fn save_segmentation_project(
-    project: SegmentationProject,
+    mut project: SegmentationProject,
     state: State<'_, SegmentationState>,
 ) -> Result<(), String> {
+    let bin_opt = state.last_binary_mask.lock().map_err(|e| e.to_string())?.clone();
+    let lbl_opt = state.last_labeled_mask.lock().map_err(|e| e.to_string())?.clone();
+    let res_vec = state.last_results.lock().map_err(|e| e.to_string())?.clone();
+
+    if let Some(ref mut tr) = project.threshold_results {
+        if tr.binary_mask.is_empty() {
+            if let Some(b) = bin_opt {
+                tr.height = b.len() as u32;
+                tr.width = b.first().map(|r| r.len() as u32).unwrap_or(tr.width);
+                tr.binary_mask = b;
+            }
+        }
+        if tr.labeled_mask.is_empty() {
+            if let Some(l) = lbl_opt {
+                tr.labeled_mask = l;
+            }
+        }
+        if tr.results.is_empty() && !res_vec.is_empty() {
+            tr.results = res_vec;
+        }
+    } else if let Some(b) = bin_opt {
+        let h = b.len() as u32;
+        let w = b.first().map(|r| r.len() as u32).unwrap_or(0);
+        project.threshold_results = Some(ThresholdAnalysisResult {
+            results: res_vec,
+            binary_mask: b,
+            labeled_mask: lbl_opt.unwrap_or_default(),
+            width: w,
+            height: h,
+        });
+    }
+
     let guard = state.project_service.lock().map_err(|e| e.to_string())?;
     let service = guard.as_ref().ok_or("Project service not initialized")?;
     service.save_project(&project)
@@ -1615,4 +1827,180 @@ pub fn get_current_calibration(
         .lock()
         .map_err(|e| e.to_string())?
         .clone())
+}
+
+#[tauri::command]
+pub fn seg_get_mask_rle(
+    state: State<'_, SegmentationState>,
+) -> Result<Option<MaskRleSnapshot>, String> {
+    let guard = state.last_binary_mask.lock().map_err(|e| e.to_string())?;
+    Ok(guard.as_ref().and_then(|m| encode_mask_rle(m)))
+}
+
+#[tauri::command]
+pub async fn seg_restore_mask_rle(
+    snapshot: MaskRleSnapshot,
+    min_object_size: usize,
+    overlay_mode: Option<String>,
+    state: State<'_, SegmentationState>,
+) -> Result<SegAnalysisResponse, String> {
+    let cal_arc = Arc::clone(&state.current_calibration);
+    let bin_arc = Arc::clone(&state.last_binary_mask);
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let res_arc = Arc::clone(&state.last_results);
+    let undo_arc = Arc::clone(&state.undo_masks);
+    let redo_arc = Arc::clone(&state.redo_masks);
+    let mode_str = overlay_mode.unwrap_or_else(|| "fill_outline".to_string());
+
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let mask = decode_mask_rle(&snapshot)?;
+        let height = mask.len();
+        let width = mask.first().map(|r| r.len()).unwrap_or(0);
+        let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
+        let analysis = threshold::analyze_binary_mask(
+            &mask,
+            width,
+            height,
+            min_object_size.max(1),
+            &calibration,
+        );
+        build_analysis_response(
+            analysis,
+            &calibration,
+            &mode_str,
+            None,
+            None,
+            start,
+            &bin_arc,
+            &lbl_arc,
+            &res_arc,
+            &undo_arc,
+            &redo_arc,
+        )
+    })
+    .await
+    .map_err(|e| format!("Restore mask RLE task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn seg_reanalyze_current(
+    min_object_size: usize,
+    overlay_mode: Option<String>,
+    state: State<'_, SegmentationState>,
+) -> Result<Option<SegAnalysisResponse>, String> {
+    let cal_arc = Arc::clone(&state.current_calibration);
+    let bin_arc = Arc::clone(&state.last_binary_mask);
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let res_arc = Arc::clone(&state.last_results);
+    let undo_arc = Arc::clone(&state.undo_masks);
+    let redo_arc = Arc::clone(&state.redo_masks);
+    let mode_str = overlay_mode.unwrap_or_else(|| "fill_outline".to_string());
+
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let Some(mask) = bin_arc.lock().map_err(|e| e.to_string())?.clone() else {
+            return Ok(None);
+        };
+        let height = mask.len();
+        let width = mask.first().map(|r| r.len()).unwrap_or(0);
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
+        let analysis = threshold::analyze_binary_mask(
+            &mask,
+            width,
+            height,
+            min_object_size.max(1),
+            &calibration,
+        );
+        let resp = build_analysis_response(
+            analysis,
+            &calibration,
+            &mode_str,
+            None,
+            None,
+            start,
+            &bin_arc,
+            &lbl_arc,
+            &res_arc,
+            &undo_arc,
+            &redo_arc,
+        )?;
+        Ok(Some(resp))
+    })
+    .await
+    .map_err(|e| format!("Reanalyze current mask task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn seg_restore_project_masks(
+    project_id: String,
+    min_object_size: usize,
+    overlay_mode: Option<String>,
+    state: State<'_, SegmentationState>,
+) -> Result<Option<SegAnalysisResponse>, String> {
+    let binary_mask_opt = {
+        let guard = state.project_service.lock().map_err(|e| e.to_string())?;
+        let service = guard.as_ref().ok_or("Project service not initialized")?;
+        let proj = service.load_project(&project_id)?;
+        proj.threshold_results
+            .map(|tr| tr.binary_mask)
+            .filter(|m| !m.is_empty())
+    };
+    let Some(mask) = binary_mask_opt else {
+        return Ok(None);
+    };
+
+    let cal_arc = Arc::clone(&state.current_calibration);
+    let bin_arc = Arc::clone(&state.last_binary_mask);
+    let lbl_arc = Arc::clone(&state.last_labeled_mask);
+    let res_arc = Arc::clone(&state.last_results);
+    let undo_arc = Arc::clone(&state.undo_masks);
+    let redo_arc = Arc::clone(&state.redo_masks);
+    let mode_str = overlay_mode.unwrap_or_else(|| "fill_outline".to_string());
+
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let height = mask.len();
+        let width = mask.first().map(|r| r.len()).unwrap_or(0);
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let calibration = cal_arc.lock().map_err(|e| e.to_string())?.clone();
+        let analysis = threshold::analyze_binary_mask(
+            &mask,
+            width,
+            height,
+            min_object_size.max(1),
+            &calibration,
+        );
+        let resp = build_analysis_response(
+            analysis,
+            &calibration,
+            &mode_str,
+            None,
+            None,
+            start,
+            &bin_arc,
+            &lbl_arc,
+            &res_arc,
+            &undo_arc,
+            &redo_arc,
+        )?;
+        Ok(Some(resp))
+    })
+    .await
+    .map_err(|e| format!("Restore project masks task failed: {}", e))?
+}
+
+#[tauri::command]
+pub fn delete_segmentation_project(
+    project_id: String,
+    state: State<'_, SegmentationState>,
+) -> Result<(), String> {
+    let guard = state.project_service.lock().map_err(|e| e.to_string())?;
+    let service = guard.as_ref().ok_or("Project service not initialized")?;
+    service.delete_project(&project_id)
 }

@@ -76,6 +76,10 @@ import {
 import { useAppState } from '@/hooks/useAppState'
 import { useGeneralSetting } from '@/hooks/useGeneralSetting'
 import { ensureAnthropicHeaders } from '@/lib/remoteModelCatalog'
+import {
+  isLocalhostUrl,
+  sanitizeHtmlErrorBody,
+} from '@/lib/networkError'
 import type { ProviderObject } from '@/types'
 import {
   findLlamacppSession,
@@ -321,6 +325,9 @@ export function cleanUpstreamErrorMessage(raw: string): string {
  * useful to users. Returns null when `err` is not a recognised transport error.
  */
 export function describeTransportError(err: unknown): string | null {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'No internet connection — your device appears to be offline.'
+  }
   const raw = err instanceof Error ? err.message : String(err)
   if (typeof raw !== 'string' || !raw) return null
   const m = raw.toLowerCase()
@@ -332,21 +339,111 @@ export function describeTransportError(err: unknown): string | null {
     /connection (refused|reset|closed|aborted)/.test(m) ||
     /connection error|broken pipe/.test(m) ||
     /dns error|failed to lookup|name resolution/.test(m) ||
-    /(operation|request|connection) timed out|timeout/.test(m) ||
+    /(operation|request|connection) timed out|timeout|stalled/.test(m) ||
     /tls|certificate|ssl|handshake/.test(m) ||
     /unreachable/.test(m)
   if (!isTransport) return null
 
   if (/dns error|failed to lookup|name resolution|unreachable/.test(m)) {
-    return "Couldn't reach the provider — the address could not be resolved. Check the provider's Base URL and your internet connection."
+    return "Couldn't reach the provider — the address could not be resolved. Check the provider's Base URL, DNS, VPN/proxy, and your internet connection."
   }
-  if (/timed out|timeout/.test(m)) {
-    return 'The provider took too long to respond and the request timed out. It may be overloaded or slow to start — try again.'
+  if (/timed out|timeout|stalled/.test(m)) {
+    return 'The provider took too long to respond and the request timed out. Check your internet connection or try again.'
   }
   if (/tls|certificate|ssl|handshake/.test(m)) {
-    return "Couldn't establish a secure connection to the provider (TLS/certificate error). Verify the endpoint URL."
+    return "Couldn't establish a secure connection to the provider (TLS/certificate error). Verify the endpoint URL or proxy/VPN."
   }
-  return "Couldn't reach the provider — the connection failed. Check the provider's Base URL and your internet connection, then try again."
+  return "Couldn't reach the provider — the connection failed. Check the provider's Base URL, internet connection, or VPN/proxy, then try again."
+}
+
+const REMOTE_CONNECT_TIMEOUT_MS = 30_000
+const LOCAL_CONNECT_TIMEOUT_MS = 120_000
+const REMOTE_STREAM_STALL_MS = 45_000
+const MAX_TRANSIENT_RETRIES = 2
+
+function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const err = new Error('Aborted')
+      err.name = 'AbortError'
+      reject(err)
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      const err = new Error('Aborted')
+      err.name = 'AbortError'
+      reject(err)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function parseRetryAfterMs(res: Response): number | null {
+  const raw = res.headers.get('retry-after')
+  if (!raw) return null
+  const secs = Number(raw)
+  if (Number.isFinite(secs) && secs >= 0) {
+    return Math.min(5000, Math.max(300, secs * 1000))
+  }
+  const dateMs = Date.parse(raw)
+  if (Number.isFinite(dateMs)) {
+    return Math.min(5000, Math.max(300, dateMs - Date.now()))
+  }
+  return null
+}
+
+function withStreamStallWatchdog(
+  body: ReadableStream<Uint8Array>,
+  stallMs: number,
+  userSignal?: AbortSignal | null
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let timedOut = false
+      try {
+        const readPromise = reader.read()
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true
+            reject(
+              new Error(
+                'Stream stalled — the connection stopped sending data. Check your internet connection and try again.'
+              )
+            )
+          }, stallMs)
+        })
+        const { done, value } = await Promise.race([readPromise, timeoutPromise])
+        if (timer) clearTimeout(timer)
+        if (done) {
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      } catch (err) {
+        if (timer) clearTimeout(timer)
+        if (timedOut) {
+          reader.cancel().catch(() => {})
+        }
+        if (userSignal?.aborted) {
+          const abortErr = new Error('Aborted')
+          abortErr.name = 'AbortError'
+          controller.error(abortErr)
+          return
+        }
+        controller.error(err)
+      }
+    },
+    cancel(reason) {
+      reader.cancel(reason).catch(() => {})
+    },
+  })
 }
 
 function requestUrlOf(input: RequestInfo | URL): string {
@@ -458,14 +555,108 @@ export function createCustomFetch(
       init = { ...init, body: JSON.stringify(buildBody(rawBody!, true)) }
     }
 
-    let res: Response
-    try {
-      res = await baseFetch(input, init)
-    } catch (err) {
-      const friendly = describeTransportError(err)
-      if (!friendly) throw err
-      throw new Error(`${friendly} (${requestUrlOf(input)})`)
+    const urlStr = requestUrlOf(input)
+    const isLocalTarget = keepLlamacppOnly || isLocalhostUrl(urlStr)
+
+    if (
+      !isLocalTarget &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    ) {
+      throw new Error(
+        `No internet connection — your device is offline (${urlStr})`
+      )
     }
+
+    const fetchWithTimeout = async (
+      reqInit: RequestInit | undefined
+    ): Promise<Response> => {
+      const userSignal = reqInit?.signal
+      if (userSignal?.aborted) {
+        const abortErr = new Error('Aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      }
+
+      const timeoutController = new AbortController()
+      let timedOut = false
+      const timeoutMs = isLocalTarget
+        ? LOCAL_CONNECT_TIMEOUT_MS
+        : REMOTE_CONNECT_TIMEOUT_MS
+      const timeoutId = setTimeout(() => {
+        timedOut = true
+        timeoutController.abort()
+      }, timeoutMs)
+
+      const onUserAbort = () => timeoutController.abort()
+      userSignal?.addEventListener('abort', onUserAbort, { once: true })
+
+      try {
+        return await baseFetch(input, {
+          ...reqInit,
+          signal: timeoutController.signal,
+        })
+      } catch (err) {
+        if (timedOut && !userSignal?.aborted) {
+          throw new Error(
+            `Request timed out after ${Math.round(timeoutMs / 1000)}s while connecting to ${urlStr}`
+          )
+        }
+        throw err
+      } finally {
+        clearTimeout(timeoutId)
+        userSignal?.removeEventListener('abort', onUserAbort)
+      }
+    }
+
+    let res: Response
+    const maxAttempts = isLocalTarget ? 1 : MAX_TRANSIENT_RETRIES + 1
+    let lastTransportErr: unknown
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        res = await fetchWithTimeout(init)
+        lastTransportErr = undefined
+        if (
+          !isLocalTarget &&
+          attempt < maxAttempts - 1 &&
+          !init?.signal?.aborted &&
+          [429, 502, 503, 504].includes(res.status)
+        ) {
+          const retryDelay =
+            parseRetryAfterMs(res) ??
+            Math.round(800 * Math.pow(2, attempt) + Math.random() * 300)
+          res.body?.cancel().catch(() => {})
+          await sleepWithAbort(retryDelay, init?.signal)
+          continue
+        }
+        break
+      } catch (err) {
+        lastTransportErr = err
+        if (
+          init?.signal?.aborted ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          throw err
+        }
+        const friendly = describeTransportError(err)
+        if (!isLocalTarget && attempt < maxAttempts - 1 && friendly) {
+          const backoffMs = Math.round(
+            700 * Math.pow(2, attempt) + Math.random() * 250
+          )
+          await sleepWithAbort(backoffMs, init?.signal)
+          continue
+        }
+        if (!friendly) throw err
+        throw new Error(`${friendly} (${urlStr})`)
+      }
+    }
+
+    if (lastTransportErr !== undefined || !res!) {
+      const friendly = describeTransportError(lastTransportErr)
+      if (!friendly) throw lastTransportErr
+      throw new Error(`${friendly} (${urlStr})`)
+    }
+
     if (res.ok) {
       // OpenAI-compatible servers may interleave custom named SSE events (e.g.
       // tool-progress) with chat.completion.chunk data; the AI SDK validates
@@ -473,12 +664,18 @@ export function createCustomFetch(
       // Opt-in only: Anthropic and the OpenAI Responses API use named SSE
       // events as their protocol, so filtering there blanks the whole stream.
       const contentType = res.headers.get('content-type') || ''
-      if (
-        filterNamedSseEvents &&
-        res.body &&
-        contentType.includes('text/event-stream')
-      ) {
-        return new Response(filterDefaultSseEvents(res.body), {
+      if (res.body && contentType.includes('text/event-stream')) {
+        let streamBody = filterNamedSseEvents
+          ? filterDefaultSseEvents(res.body)
+          : res.body
+        if (!isLocalTarget) {
+          streamBody = withStreamStallWatchdog(
+            streamBody,
+            REMOTE_STREAM_STALL_MS,
+            init?.signal
+          )
+        }
+        return new Response(streamBody, {
           status: res.status,
           statusText: res.statusText,
           headers: res.headers,
@@ -524,7 +721,31 @@ export function createCustomFetch(
       })
     }
 
-    if (!innerMessage) return res
+    if (!innerMessage) {
+      if (!contentType.includes('json')) {
+        try {
+          const rawText = await res.clone().text()
+          if (rawText && rawText.trim().length > 0) {
+            const cleanText = contentType.includes('html') || /<html|<body|<!doctype/i.test(rawText)
+              ? sanitizeHtmlErrorBody(rawText, res.status)
+              : rawText.trim().slice(0, 320)
+            return new Response(
+              JSON.stringify({
+                error: { message: cleanText, code: res.status },
+              }),
+              {
+                status: res.status,
+                statusText: res.statusText,
+                headers: { 'content-type': 'application/json' },
+              }
+            )
+          }
+        } catch {
+          // Fall through to original response
+        }
+      }
+      return res
+    }
 
     // Sampling-rejection auto-retry: when the upstream complains about an
     // injected parameter (top_k on OpenAI, temp+top_p on Anthropic, etc.),
@@ -902,7 +1123,7 @@ export class ModelFactory {
       case 'perplexity':
       case 'moonshot':
       case 'minimax':
-        return this.createOpenAICompatibleModel(modelId, provider)
+        return this.createOpenAICompatibleModel(modelId, provider, parameters)
 
       case 'mistral':
         return this.createMistralModel(modelId, provider, parameters)

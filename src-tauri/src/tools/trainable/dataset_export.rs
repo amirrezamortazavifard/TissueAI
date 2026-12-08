@@ -39,6 +39,8 @@ pub struct BBoxAnnotation {
     pub y_center: f32,
     pub width: f32,
     pub height: f32,
+    #[serde(default)]
+    pub segmentation: Option<Vec<Vec<f32>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,17 +86,41 @@ fn shuffle_and_split<T: Clone>(
     (train, val, test)
 }
 
-fn copy_source_image(img: &ImageAnnotations, dest_dir: &Path) {
-    if let Some(src) = &img.source_path {
-        let src_path = Path::new(src);
-        if src_path.exists() {
-            let file_name = src_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&img.file_name);
-            let _ = std::fs::copy(src_path, dest_dir.join(file_name));
+fn resolve_unique_image_filename(
+    img: &ImageAnnotations,
+    idx: usize,
+    used_names: &mut std::collections::HashSet<String>,
+) -> String {
+    let raw_name = img
+        .source_path
+        .as_deref()
+        .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
+        .unwrap_or(&img.file_name);
+    let mut candidate = raw_name.to_string();
+    if !used_names.insert(candidate.clone()) {
+        let p = Path::new(raw_name);
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("png");
+        candidate = format!("{}_{}.{}", stem, idx + 1, ext);
+        let mut suffix = idx + 2;
+        while !used_names.insert(candidate.clone()) {
+            candidate = format!("{}_{}.{}", stem, suffix, ext);
+            suffix += 1;
         }
     }
+    candidate
+}
+
+fn copy_source_image(img: &ImageAnnotations, dest_dir: &Path, dest_file_name: &str) -> Result<(), String> {
+    if let Some(src) = &img.source_path {
+        let src_path = Path::new(src);
+        if !src_path.exists() {
+            return Err(format!("Source image not found: {}", src));
+        }
+        std::fs::copy(src_path, dest_dir.join(dest_file_name))
+            .map_err(|e| format!("Failed to copy '{}' to export directory: {}", src, e))?;
+    }
+    Ok(())
 }
 
 fn write_pascal_voc_xml(
@@ -159,10 +185,18 @@ pub fn export_yolo_dataset(
     let (train, val, test) =
         shuffle_and_split(&mut annotated, settings.train_ratio, settings.val_ratio);
 
-    for (split_name, split_data) in [("train", &train), ("val", &val), ("test", &test)] {
+    let mut global_idx = 0usize;
+    let mut used_names_per_split = [
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    ];
+    for (split_idx, (split_name, split_data)) in [("train", &train), ("val", &val), ("test", &test)].into_iter().enumerate() {
         for img in split_data {
-            copy_source_image(img, &images_dir.join(split_name));
-            let stem = Path::new(&img.file_name)
+            let dest_name = resolve_unique_image_filename(img, global_idx, &mut used_names_per_split[split_idx]);
+            global_idx += 1;
+            copy_source_image(img, &images_dir.join(split_name), &dest_name)?;
+            let stem = Path::new(&dest_name)
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("image");
@@ -245,14 +279,16 @@ pub fn export_coco_dataset(
     let mut coco_anns = Vec::new();
     let mut ann_id = 1usize;
 
+    let mut used_names = std::collections::HashSet::new();
     for (img_idx, img) in annotated.iter().enumerate() {
-        copy_source_image(img, &images_dir);
+        let dest_name = resolve_unique_image_filename(img, img_idx, &mut used_names);
+        copy_source_image(img, &images_dir, &dest_name)?;
         let image_id = img_idx + 1;
         let w = img.image_width.max(1) as f32;
         let h = img.image_height.max(1) as f32;
         coco_images.push(serde_json::json!({
             "id": image_id,
-            "file_name": img.file_name,
+            "file_name": format!("images/{}", dest_name),
             "width": img.image_width,
             "height": img.image_height,
         }));
@@ -267,6 +303,7 @@ pub fn export_coco_dataset(
                 "image_id": image_id,
                 "category_id": a.class_id + 1,
                 "bbox": [x, y, bw, bh],
+                "segmentation": a.segmentation.clone().unwrap_or_default(),
                 "area": bw * bh,
                 "iscrowd": 0
             }));
@@ -313,16 +350,20 @@ pub fn export_pytorch_dataset(
     let val_ratio = settings.val_ratio;
     let (train, val, _) = shuffle_and_split(&mut annotated, 1.0 - val_ratio, val_ratio);
 
-    for (split_name, split_data) in [("train", &train), ("val", &val)] {
+    let mut pt_idx = 0usize;
+    let mut pt_used = [std::collections::HashSet::new(), std::collections::HashSet::new()];
+    for (split_idx, (split_name, split_data)) in [("train", &train), ("val", &val)].into_iter().enumerate() {
         for img in split_data {
-            copy_source_image(img, &images_dir.join(split_name));
-            let stem = Path::new(&img.file_name)
+            let dest_name = resolve_unique_image_filename(img, pt_idx, &mut pt_used[split_idx]);
+            pt_idx += 1;
+            copy_source_image(img, &images_dir.join(split_name), &dest_name)?;
+            let stem = Path::new(&dest_name)
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("image");
             write_pascal_voc_xml(
                 &labels_dir.join(split_name).join(format!("{}.xml", stem)),
-                &img.file_name,
+                &dest_name,
                 img.image_width,
                 img.image_height,
                 &img.annotations,
@@ -368,7 +409,7 @@ class TissueDataset(Dataset):
         self.images_dir = images_dir
         self.labels_dir = labels_dir
         self.transforms = transforms
-        self.images = [f for f in os.listdir(images_dir) if f.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff'))]
+        self.images = [f for f in os.listdir(images_dir) if f.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp'))]
         self.class_to_id = {name: i + 1 for i, name in enumerate(CLASSES)}
 
     def __len__(self):
@@ -534,4 +575,76 @@ if __name__ == "__main__":
         lr = settings.learning_rate,
         epochs = settings.epochs,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_export_coco_sets_images_prefix_and_handles_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_a = dir.path().join("sub_a");
+        let src_b = dir.path().join("sub_b");
+        std::fs::create_dir_all(&src_a).unwrap();
+        std::fs::create_dir_all(&src_b).unwrap();
+
+        let img_a = src_a.join("tile.png");
+        let img_b = src_b.join("tile.png");
+        image::DynamicImage::new_rgb8(16, 16).save(&img_a).unwrap();
+        image::DynamicImage::new_rgb8(16, 16).save(&img_b).unwrap();
+
+        let anns = vec![
+            ImageAnnotations {
+                file_name: "tile.png".to_string(),
+                source_path: Some(img_a.to_string_lossy().to_string()),
+                image_width: 16,
+                image_height: 16,
+                annotations: vec![BBoxAnnotation {
+                    class_id: 0,
+                    x_center: 0.5,
+                    y_center: 0.5,
+                    width: 0.25,
+                    height: 0.25,
+                    segmentation: None,
+                }],
+            },
+            ImageAnnotations {
+                file_name: "tile.png".to_string(),
+                source_path: Some(img_b.to_string_lossy().to_string()),
+                image_width: 16,
+                image_height: 16,
+                annotations: vec![BBoxAnnotation {
+                    class_id: 0,
+                    x_center: 0.25,
+                    y_center: 0.25,
+                    width: 0.2,
+                    height: 0.2,
+                    segmentation: None,
+                }],
+            },
+        ];
+        let classes = vec![DatasetClass {
+            id: 0,
+            name: "Nucleus".to_string(),
+        }];
+        let mut settings = ExportSettings::default();
+        settings.output_dir = dir.path().join("out").to_string_lossy().to_string();
+        settings.project_name = "coco_test".to_string();
+
+        let out_base = export_coco_dataset(&anns, &classes, &settings).unwrap();
+        let coco_json: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(&out_base).join("annotations_coco.json")).unwrap(),
+        )
+        .unwrap();
+        let imgs = coco_json["images"].as_array().unwrap();
+        assert_eq!(imgs.len(), 2);
+        let f0 = imgs[0]["file_name"].as_str().unwrap();
+        let f1 = imgs[1]["file_name"].as_str().unwrap();
+        assert!(f0.starts_with("images/"), "Expected images/ prefix, got {}", f0);
+        assert!(f1.starts_with("images/"), "Expected images/ prefix, got {}", f1);
+        assert_ne!(f0, f1, "Colliding filenames must be deduplicated");
+        assert!(Path::new(&out_base).join(f0).exists());
+        assert!(Path::new(&out_base).join(f1).exists());
+    }
 }

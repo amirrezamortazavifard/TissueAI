@@ -354,7 +354,13 @@ export const useThreads = create<ThreadState>()((set, get) => ({
     }
     return await getServiceHub()
       .threads()
-      .createThread(newThread.id, newThread.title, newThread.assistants?.[0], projectMetadata)
+      .createThread(
+        newThread.id,
+        newThread.title,
+        newThread.assistants?.[0],
+        projectMetadata,
+        newThread.model
+      )
       .then((createdThread: Thread) => {
         const existingThreads = Object.values(get().threads)
         const reorderedThreads = [createdThread, ...existingThreads]

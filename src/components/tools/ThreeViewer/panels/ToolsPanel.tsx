@@ -1,5 +1,10 @@
-import { useSceneStore, ClipAxis, MaterialStyle } from "@/stores/sceneStore";
-import { Sun, Palette, Grid3x3, Box, Trash2, Scissors, Copy } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import * as THREE from "three";
+import { useSceneStore, ClipAxis, MaterialStyle, BiologicalModelType } from "@/stores/sceneStore";
+import { Sun, Palette, Grid3x3, Box, Trash2, Scissors, Copy, Ruler } from "lucide-react";
+import { createBiologicalModel } from "../BiologicalModels";
+import { loadCustomThreeAsset } from "../CustomModelLoader";
+import { computeAssetMorphometry, MeshMorphometry } from "../meshMetrics";
 
 const COLOR_PRESETS = [
   { name: "Cyan", color: "#32D5E8" },
@@ -42,14 +47,61 @@ export default function ToolsPanel() {
   const setShowLabels = useSceneStore((s) => s.setShowLabels);
   const wireframeMode = useSceneStore((s) => s.wireframeMode);
   const setWireframeMode = useSceneStore((s) => s.setWireframeMode);
+  const showBoundingBoxes = useSceneStore((s) => s.showBoundingBoxes);
+  const setShowBoundingBoxes = useSceneStore((s) => s.setShowBoundingBoxes);
+  const snapToGrid = useSceneStore((s) => s.snapToGrid);
+  const setSnapToGrid = useSceneStore((s) => s.setSnapToGrid);
   const clippingEnabled = useSceneStore((s) => s.clippingEnabled);
   const setClippingEnabled = useSceneStore((s) => s.setClippingEnabled);
   const clipAxis = useSceneStore((s) => s.clipAxis);
   const setClipAxis = useSceneStore((s) => s.setClipAxis);
   const clipOffset = useSceneStore((s) => s.clipOffset);
   const setClipOffset = useSceneStore((s) => s.setClipOffset);
+  const measurements = useSceneStore((s) => s.measurements);
+  const removeMeasurement = useSceneStore((s) => s.removeMeasurement);
+  const clearMeasurePoints = useSceneStore((s) => s.clearMeasurePoints);
 
   const selectedObj = objects.find((o) => o.id === selectedId);
+  const [nonUniformScale, setNonUniformScale] = useState(false);
+  const [customMetrics, setCustomMetrics] = useState<MeshMorphometry | null>(null);
+
+  // Sync non-uniform scale toggle cleanly if selected object already has non-uniform scale
+  useEffect(() => {
+    if (!selectedObj) return;
+    const [sx, sy, sz] = selectedObj.scale;
+    if (Math.abs(sx - sy) > 0.02 || Math.abs(sx - sz) > 0.02) {
+      setNonUniformScale(true);
+    }
+  }, [selectedObj?.id]);
+
+  // Compute live 3D Morphometry (Volume, Surface Area, Bounds)
+  const proceduralMetrics = useMemo<MeshMorphometry | null>(() => {
+    if (!selectedObj || selectedObj.modelType === "custom") return null;
+    const asset = createBiologicalModel(selectedObj.modelType as BiologicalModelType, selectedObj.id);
+    const m = computeAssetMorphometry(asset, selectedObj.scale);
+    if (asset instanceof THREE.BufferGeometry) asset.dispose();
+    return m;
+  }, [selectedObj?.id, selectedObj?.modelType, selectedObj?.scale]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!selectedObj || selectedObj.modelType !== "custom" || !selectedObj.modelPath) {
+      setCustomMetrics(null);
+      return;
+    }
+    loadCustomThreeAsset(selectedObj.modelPath)
+      .then((grp) => {
+        if (alive) setCustomMetrics(computeAssetMorphometry(grp, selectedObj.scale));
+      })
+      .catch(() => {
+        if (alive) setCustomMetrics(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedObj?.id, selectedObj?.modelType, selectedObj?.modelPath, selectedObj?.scale]);
+
+  const metrics = selectedObj?.modelType === "custom" ? customMetrics : proceduralMetrics;
 
   return (
     <div className="space-y-4">
@@ -65,31 +117,84 @@ export default function ToolsPanel() {
         {selectedObj ? (
           <div className="space-y-3 glass-card-static p-3 rounded-xl">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-[#E8EEF8] truncate">
-                {selectedObj.name}
-              </div>
+              <input
+                type="text"
+                value={selectedObj.name}
+                onChange={(e) => updateObject(selectedObj.id, { name: e.target.value })}
+                className="input-field flex-1 text-xs font-semibold py-1 px-2"
+              />
               <span className="text-[10px] font-mono text-[#32D5E8] shrink-0">
                 {selectedObj.modelType}
               </span>
             </div>
 
-            {/* Uniform Scale */}
+            {/* Real-time 3D Quantitative Morphometry */}
+            {metrics && (
+              <div className="grid grid-cols-2 gap-1.5 p-2 rounded-lg bg-black/25 border border-white/[0.06] text-[10px] font-mono">
+                <div>
+                  <span className="text-[#8998AE] block">Volume</span>
+                  <strong className="text-emerald-400">{metrics.volumeUm3.toFixed(2)} µm³</strong>
+                </div>
+                <div>
+                  <span className="text-[#8998AE] block">Surface Area</span>
+                  <strong className="text-[#32D5E8]">{metrics.surfaceAreaUm2.toFixed(2)} µm²</strong>
+                </div>
+                <div className="col-span-2 text-[#8998AE]">
+                  Bounds: <span className="text-[#E8EEF8]">{metrics.boundsUm.map((v) => v.toFixed(1)).join(" × ")} µm</span>
+                </div>
+              </div>
+            )}
+
+            {/* Scale (Uniform or Independent XYZ) */}
             <div>
-              <label className="text-[11px] text-[#8998AE] mb-1 block">
-                Scale: {selectedObj.scale[0].toFixed(2)}×
-              </label>
-              <input
-                type="range"
-                min={0.1}
-                max={5}
-                step={0.05}
-                value={selectedObj.scale[0]}
-                onChange={(e) => {
-                  const v = parseFloat(e.target.value);
-                  updateObject(selectedObj.id, { scale: [v, v, v] });
-                }}
-                className="w-full"
-              />
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] text-[#8998AE]">
+                  Scale: {selectedObj.scale[0].toFixed(2)}×
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setNonUniformScale((v) => !v)}
+                  className="text-[10px] text-[#32D5E8] hover:underline"
+                >
+                  {nonUniformScale ? "Lock XYZ" : "Split XYZ"}
+                </button>
+              </div>
+              {!nonUniformScale ? (
+                <input
+                  type="range"
+                  min={0.1}
+                  max={5}
+                  step={0.05}
+                  value={selectedObj.scale[0]}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    updateObject(selectedObj.id, { scale: [v, v, v] });
+                  }}
+                  className="w-full"
+                />
+              ) : (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(["X", "Y", "Z"] as const).map((ax, i) => (
+                    <div key={ax}>
+                      <span className="text-[10px] text-white/40">{ax}</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0.1}
+                        value={Number(selectedObj.scale[i].toFixed(2))}
+                        onChange={(e) => {
+                          const v = Math.max(0.05, parseFloat(e.target.value));
+                          if (Number.isNaN(v)) return;
+                          const sc = [...selectedObj.scale] as [number, number, number];
+                          sc[i] = v;
+                          updateObject(selectedObj.id, { scale: sc });
+                        }}
+                        className="input-field w-full text-center text-xs py-1"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Opacity & Material Style */}
@@ -131,6 +236,26 @@ export default function ToolsPanel() {
                   );
                 })}
               </div>
+
+              {selectedObj.modelType === "custom" && (
+                <label className="flex items-center justify-between cursor-pointer pt-1">
+                  <span className="text-[11px] text-[#E8EEF8]">Preserve Original PBR/Textures</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateObject(
+                        selectedObj.id,
+                        { preserveOriginalMaterial: !selectedObj.preserveOriginalMaterial },
+                        true
+                      )
+                    }
+                    className="toggle-track"
+                    data-state={selectedObj.preserveOriginalMaterial ? "on" : "off"}
+                  >
+                    <div className="toggle-thumb" />
+                  </button>
+                </label>
+              )}
             </div>
 
             {/* Color */}
@@ -175,8 +300,12 @@ export default function ToolsPanel() {
                       step="0.5"
                       value={Number(selectedObj.position[i].toFixed(1))}
                       onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === "" || raw === "-") return;
+                        const val = parseFloat(raw);
+                        if (Number.isNaN(val)) return;
                         const pos = [...selectedObj.position] as [number, number, number];
-                        pos[i] = parseFloat(e.target.value) || 0;
+                        pos[i] = val;
                         updateObject(selectedObj.id, { position: pos });
                       }}
                       className="input-field w-full text-center text-xs py-1"
@@ -198,8 +327,12 @@ export default function ToolsPanel() {
                       step="5"
                       value={Math.round(selectedObj.rotation[i] * RAD_TO_DEG)}
                       onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === "" || raw === "-") return;
+                        const deg = parseFloat(raw);
+                        if (Number.isNaN(deg)) return;
                         const rot = [...selectedObj.rotation] as [number, number, number];
-                        rot[i] = (parseFloat(e.target.value) || 0) * DEG_TO_RAD;
+                        rot[i] = deg * DEG_TO_RAD;
                         updateObject(selectedObj.id, { rotation: rot });
                       }}
                       className="input-field w-full text-center text-xs py-1"
@@ -233,6 +366,43 @@ export default function ToolsPanel() {
           </div>
         )}
       </div>
+
+      {/* Saved 3D Ruler Measurements */}
+      {measurements.length > 0 && (
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center gap-2">
+              <Ruler size={14} className="text-[#32D5E8]" />
+              <span className="text-xs font-medium text-white/60 uppercase tracking-wider">
+                3D Rulers ({measurements.length})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={clearMeasurePoints}
+              className="text-[10px] text-[#F16B75] hover:underline"
+            >
+              Clear All
+            </button>
+          </div>
+          <div className="space-y-1 glass-card-static p-2.5 rounded-xl max-h-32 overflow-y-auto">
+            {measurements.map((m, i) => (
+              <div key={m.id} className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-[#8998AE]">R{i + 1}</span>
+                <span className="text-emerald-400 font-semibold">{m.distanceUm.toFixed(2)} µm</span>
+                <button
+                  type="button"
+                  onClick={() => removeMeasurement(m.id)}
+                  className="p-0.5 text-[#F16B75] hover:bg-red-500/15 rounded"
+                  title="Delete ruler"
+                >
+                  <Trash2 size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Cross-Section Clipping Plane */}
       <div>
@@ -359,12 +529,12 @@ export default function ToolsPanel() {
         </div>
       </div>
 
-      {/* Display Options */}
+      {/* Display & Precision Options */}
       <div>
         <div className="flex items-center gap-2 mb-2">
           <Grid3x3 size={14} className="text-white/50" />
           <span className="text-xs font-medium text-white/60 uppercase tracking-wider">
-            Display
+            Display & Precision
           </span>
         </div>
         <div className="space-y-2 glass-card-static p-3 rounded-xl">
@@ -386,6 +556,28 @@ export default function ToolsPanel() {
               onClick={() => setShowLabels(!showLabels)}
               className="toggle-track"
               data-state={showLabels ? "on" : "off"}
+            >
+              <div className="toggle-thumb" />
+            </button>
+          </label>
+          <label className="flex items-center justify-between cursor-pointer">
+            <span className="text-xs text-[#E8EEF8]">All Bounding Boxes</span>
+            <button
+              type="button"
+              onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
+              className="toggle-track"
+              data-state={showBoundingBoxes ? "on" : "off"}
+            >
+              <div className="toggle-thumb" />
+            </button>
+          </label>
+          <label className="flex items-center justify-between cursor-pointer">
+            <span className="text-xs text-[#E8EEF8]">Snap Gizmo (1 µm / 15°)</span>
+            <button
+              type="button"
+              onClick={() => setSnapToGrid(!snapToGrid)}
+              className="toggle-track"
+              data-state={snapToGrid ? "on" : "off"}
             >
               <div className="toggle-thumb" />
             </button>

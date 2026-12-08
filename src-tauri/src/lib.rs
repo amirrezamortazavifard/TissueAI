@@ -1,161 +1,157 @@
-mod tools;
-mod commands;
-pub mod hardware_id;
-pub mod llm;
-pub mod scientific_models;
-pub mod wsi;
-pub mod roi;
-pub mod project;
-pub mod histology;
-pub mod jobs;
-pub mod export;
-pub mod image_processing;
 pub mod ai_segmentation;
-pub mod registration;
-pub mod spatial_analysis;
-pub mod skeleton;
-pub mod workflow;
+mod commands;
+pub mod export;
+pub mod hardware_id;
+pub mod histology;
+pub mod image_processing;
+pub mod jobs;
+pub mod llm;
 pub mod pathology;
+pub mod project;
+pub mod registration;
+pub mod roi;
+pub mod scientific_models;
+pub mod skeleton;
+pub mod spatial_analysis;
+mod tools;
+pub mod workflow;
+pub mod wsi;
 pub use llm::open_webui;
 
-use commands::detection::{
-    DetectionState, load_detection_model, inspect_detection_model, run_detection,
-    run_detection_advanced, run_exemplar_detection, refilter_detection_results, load_detection_image_info,
-    draw_bounding_boxes, export_annotated_image, get_detection_results,
-    export_detection_csv, export_detection_formats, send_detections_to_rois,
-    list_models_in_directory, get_models_directory, read_file_bytes,
-};
 use commands::color_analysis::{
-    ColorAnalysisState,
-    color_load_image, color_analyze_dominant, color_analyze_seed, color_deconvolve_stains,
-    color_replace_clusters, color_apply_isolation, color_inpaint_clusters, color_inpaint_at_point,
-    color_undo, color_redo, color_reset_to_original, color_inspect_pixel,
-    color_count_objects, color_generate_heatmap, color_send_to_rois,
-    color_export_report, color_export_image,
-    color_compute_histogram, color_merge_clusters, color_cluster_mask, color_compare_rois,
-    load_color_image, analyze_dominant_colors, analyze_region,
-    analyze_with_seed_color, replace_color, remove_color, apply_isolation,
-    undo_action, get_color_at_pixel, find_cluster_for_pixel,
-    deconvolve_stains, find_objects_for_color, generate_heatmap,
-    inpaint_artifact, inpaint_single_contour, get_image_as_base64,
-    get_quantitative_results, export_color_csv,
+    analyze_dominant_colors, analyze_region, analyze_with_seed_color, apply_isolation,
+    color_analyze_dominant, color_analyze_seed, color_apply_isolation, color_cluster_mask,
+    color_compare_rois, color_compute_histogram, color_count_objects, color_deconvolve_stains,
+    color_export_image, color_export_report, color_generate_heatmap, color_inpaint_at_point,
+    color_inpaint_clusters, color_inspect_pixel, color_load_image, color_merge_clusters,
+    color_redo, color_replace_clusters, color_reset_to_original, color_send_to_rois, color_undo,
+    deconvolve_stains, export_color_csv, find_cluster_for_pixel, find_objects_for_color,
+    generate_heatmap, get_color_at_pixel, get_image_as_base64, get_quantitative_results,
+    inpaint_artifact, inpaint_single_contour, load_color_image, remove_color, replace_color,
+    undo_action, ColorAnalysisState,
+};
+use commands::detection::{
+    cancel_detection, draw_bounding_boxes, export_annotated_image, export_detection_csv,
+    export_detection_formats, get_detection_results, get_models_directory, inspect_detection_model,
+    list_models_in_directory, load_detection_image_info, load_detection_model, read_file_bytes,
+    refilter_detection_results, run_detection, run_detection_advanced, run_exemplar_detection,
+    send_detections_to_rois, DetectionState,
 };
 use commands::editor::{
-    EditorState, load_editor_image, get_editor_image_base64, get_pixel_color,
-    flood_fill, crop_image, rotate_image, apply_scale_bar, editor_apply_scale_bar_base64,
-    undo_editor, redo_editor, save_editor_image, update_image_from_canvas,
-    get_image_dimensions, flip_image, rotate_90, resize_image, resize_canvas,
-    resize_canvas_base64, editor_apply_filter, editor_analyze_stain_region,
-    editor_send_roi_to_manager, create_new_canvas, get_system_fonts,
+    apply_scale_bar, create_new_canvas, crop_image, editor_analyze_stain_region,
+    editor_apply_filter, editor_apply_scale_bar_base64, editor_send_roi_to_manager, flip_image,
+    flood_fill, get_editor_image_base64, get_image_dimensions, get_pixel_color, get_system_fonts,
+    load_editor_image, redo_editor, resize_canvas, resize_canvas_base64, resize_image, rotate_90,
+    rotate_image, save_editor_image, undo_editor, update_image_from_canvas, EditorState,
 };
-use commands::three_d::{save_scene, load_scene};
 use commands::multi_slide::{
-    MultiSlideState, run_batch_detection, cancel_batch_detection, scan_batch_folder,
-    refilter_batch_slide, export_batch_csv, save_batch_export_file,
-    get_batch_image_preview, get_batch_slide_info, batch_send_slide_to_rois,
-};
-use commands::trainable::{
-    TrainableState, cancel_trainable_training,
-    get_feature_count, extract_features_from_image, train_segmentation_model,
-    save_trained_model, load_trained_model, predict_with_model, predict_pixel_segmentation,
-    export_yolo, export_pytorch, export_coco, train_yolox_model, predict_yolox,
-    load_trainable_image, load_trainable_image_info, inspect_trainable_directory, inspect_trainable_model,
-    save_labelme_json, load_labelme_json, open_directory, get_label_file_path, check_label_exists,
-    train_ssd_model, predict_ssd, trainable_send_to_rois, trainable_import_from_rois,
+    batch_send_slide_to_rois, cancel_batch_detection, export_batch_csv, get_batch_image_preview,
+    get_batch_slide_info, refilter_batch_slide, run_batch_detection, save_batch_export_file,
+    scan_batch_folder, MultiSlideState,
 };
 use commands::segmentation::{
+    apply_auto_threshold, apply_morphology, apply_threshold, calculate_measurement_distance,
+    calculate_polygon_area, calculate_scale_calibration, calculate_smart_area, colorize_smart_mask,
+    compute_sobel, create_segmentation_project, create_threshold_overlay,
+    delete_segmentation_project, export_threshold_csv, find_edge_near, generate_contour,
+    get_calibration_grid_data, get_current_calibration, get_segmentation_data_path,
+    init_segmentation_projects, list_segmentation_projects, load_segmentation_project,
+    re_analyze_mask, save_segmentation_project, seg_apply_auto_threshold,
+    seg_apply_manual_threshold, seg_apply_morphology, seg_clear_mask, seg_export_manual_csv,
+    seg_export_results, seg_find_edge_near_cached, seg_get_mask_rle, seg_load_image,
+    seg_pick_object_at, seg_reanalyze_current, seg_redo_mask, seg_remove_object,
+    seg_render_overlay, seg_restore_mask_rle, seg_restore_project_masks, seg_sample_hsv_at,
+    seg_send_to_rois, seg_smart_segment, seg_undo_mask, smooth_smart_mask, update_grid_settings,
     SegmentationState,
-    seg_load_image, seg_sample_hsv_at, seg_apply_auto_threshold, seg_apply_manual_threshold,
-    seg_apply_morphology, seg_undo_mask, seg_redo_mask, seg_render_overlay,
-    seg_pick_object_at, seg_remove_object, seg_smart_segment, seg_clear_mask,
-    seg_find_edge_near_cached, seg_export_results, seg_export_manual_csv, seg_send_to_rois,
-    calculate_scale_calibration, get_calibration_grid_data, update_grid_settings,
-    apply_threshold, apply_auto_threshold, apply_morphology, re_analyze_mask,
-    create_threshold_overlay,
-    generate_contour, smooth_smart_mask, calculate_smart_area, colorize_smart_mask,
-    calculate_polygon_area, calculate_measurement_distance, compute_sobel, find_edge_near,
-    init_segmentation_projects, create_segmentation_project, save_segmentation_project,
-    load_segmentation_project, list_segmentation_projects, export_threshold_csv,
-    get_segmentation_data_path, get_current_calibration,
+};
+use commands::three_d::{load_scene, save_binary_file, save_scene};
+use commands::trainable::{
+    batch_update_labelme_class, cancel_trainable_training, check_label_exists,
+    delete_trainable_model, export_coco, export_pytorch, export_yolo,
+    extract_features_from_image, get_feature_count, get_label_file_path,
+    get_trainable_training_status, inspect_trainable_directory, inspect_trainable_model,
+    list_trainable_models, load_labelme_json, load_trainable_image, load_trainable_image_info,
+    load_trained_model, magic_wand_polygon, open_directory, predict_pixel_segmentation,
+    predict_ssd, predict_with_model, predict_yolox, save_labelme_json, save_trained_model,
+    train_segmentation_model, train_ssd_model, train_yolox_model, trainable_import_from_rois,
+    trainable_send_to_rois, TrainableState,
 };
 
-use commands::workspace::{list_directory, read_image_base64};
-use commands::scientific_image::{
-    ScientificWorkspaceState, sci_image_open, sci_image_get_asset, sci_image_list_assets,
-    sci_image_get_pixel, sci_image_set_calibration, sci_image_get_histogram, sci_image_close_asset,
-};
-use commands::wsi::{
-    WsiState, wsi_open_slide, wsi_get_slide_info, wsi_get_tile,
-    wsi_get_thumbnail, wsi_compute_visible_tiles, wsi_read_region, wsi_close_slide,
-    wsi_get_cache_stats, wsi_clear_cache,
-};
-use commands::roi::{
-    RoiState, roi_add, roi_list, roi_update, roi_delete, roi_clear,
-    roi_measure, roi_measure_with_image, roi_boolean_operation, roi_export_geojson,
-    roi_undo, roi_redo, roi_save_to_file, roi_load_from_file,
-};
-use commands::project::{
-    ProjectState, project_create, project_open, project_save,
-    project_get_current, project_add_image,
-};
-use commands::histology::{
-    histo_detect_tissue, histo_deconvolve, histo_extract_morphometry,
-};
-use commands::jobs::{
-    JobManagerState, job_list, job_get, job_cancel,
-};
-use commands::export::{
-    export_rois_ome_xml, export_rois_csv,
-};
+use commands::ai_segmentation::{ai_stardist_decode, ai_stardist_to_rois, ai_wsi_plan_tiles};
+use commands::export::{export_rois_csv, export_rois_ome_xml};
+use commands::histology::{histo_deconvolve, histo_detect_tissue, histo_extract_morphometry};
 use commands::image_processing::{
-    proc_apply_filter, proc_apply_adjustments, proc_distance_transform,
-    proc_watershed_segmentation, proc_apply_threshold,
+    proc_apply_adjustments, proc_apply_filter, proc_apply_threshold, proc_distance_transform,
+    proc_watershed_segmentation,
 };
-use commands::ai_segmentation::{
-    ai_stardist_decode, ai_wsi_plan_tiles, ai_stardist_to_rois,
-};
-use commands::registration::{
-    reg_estimate_affine, reg_apply_transform, reg_evaluate_metrics, reg_compute_difference,
-    reg_run_alignment_files, reg_save_aligned_image,
-};
-use commands::spatial_analysis::{
-    spatial_colocalization_analyze, spatial_colocalization_pdm, spatial_directionality_analyze,
-    spatial_load_image_preview, spatial_coloc_analyze_files, spatial_directionality_analyze_file,
-};
-use commands::skeleton::{
-    skel_thin_mask, skel_analyze_graph, skel_analyze_file, morph_watershed_analyze_file,
-};
-use commands::workflow::{
-    WorkflowState, workflow_record_step, workflow_get_pipeline, workflow_clear_pipeline,
-    workflow_generate_report, workflow_generate_html_report, workflow_save_text_file,
-};
-use commands::settings::{
-    settings_get, settings_set, settings_remove, app_settings_get, app_settings_set,
-    app_get_diagnostics,
+use commands::jobs::{job_cancel, job_get, job_list, JobManagerState};
+use commands::onnx_manager::{
+    onnx_cancel_download, onnx_download_and_install, onnx_fetch_release_catalog,
+    onnx_install_from_file, OnnxDownloadState,
 };
 use commands::pathology::{
-    PathologyState, case_list, case_create, case_get, case_update_meta, case_archive,
-    case_add_specimen, case_add_block, case_add_slide, case_attach_image_ref,
-    case_add_observation, case_add_ancillary_test, case_update_ancillary_status,
-    case_link_roi_ref, case_record_ai_run, case_save_report_draft,
-    case_transition_report_status, pathology_get_knowledge_sources, pathology_get_ai_registry,
-    case_add_qc_review, case_evaluate_and_save_ihc, case_add_molecular_result,
-    case_add_clinical_lab_result, case_add_cytology_assessment, case_add_consultation,
-    case_export_fhir_bundle, case_export_report_markdown, case_export_consultation_package,
-    pathology_get_synoptic_templates, pathology_list_local_knowledge_docs,
-    pathology_add_local_knowledge_doc, pathology_search_knowledge,
+    case_add_ancillary_test, case_add_block, case_add_clinical_lab_result, case_add_consultation,
+    case_add_cytology_assessment, case_add_molecular_result, case_add_observation,
+    case_add_qc_review, case_add_slide, case_add_specimen, case_archive, case_attach_image_ref,
+    case_create, case_evaluate_and_save_ihc, case_export_consultation_package,
+    case_export_fhir_bundle, case_export_report_markdown, case_get, case_link_roi_ref, case_list,
+    case_record_ai_run, case_save_report_draft, case_transition_report_status,
+    case_update_ancillary_status, case_update_meta, pathology_add_local_knowledge_doc,
+    pathology_get_ai_registry, pathology_get_knowledge_sources, pathology_get_synoptic_templates,
+    pathology_list_local_knowledge_docs, pathology_search_knowledge, PathologyState,
 };
-use commands::onnx_manager::{
-    OnnxDownloadState, onnx_install_from_file, onnx_fetch_release_catalog,
-    onnx_download_and_install, onnx_cancel_download,
+use commands::project::{
+    project_add_image, project_close, project_create, project_get_current, project_open,
+    project_save, ProjectState,
+};
+use commands::registration::{
+    reg_apply_transform, reg_compute_difference, reg_estimate_affine, reg_evaluate_metrics,
+    reg_run_alignment_files, reg_save_aligned_image,
+};
+use commands::roi::{
+    roi_add, roi_boolean_operation, roi_clear, roi_delete, roi_export_geojson, roi_list,
+    roi_load_from_file, roi_measure, roi_measure_with_image, roi_redo, roi_save_to_file, roi_undo,
+    roi_update, RoiState,
+};
+use commands::scientific_image::{
+    sci_image_close_asset, sci_image_get_asset, sci_image_get_histogram, sci_image_get_pixel,
+    sci_image_list_assets, sci_image_open, sci_image_set_calibration, ScientificWorkspaceState,
+};
+use commands::session::{
+    session_get, session_get_all, session_remove, session_set, session_set_batch,
+};
+use commands::settings::{
+    app_get_diagnostics, app_settings_get, app_settings_set, settings_get, settings_remove,
+    settings_set,
+};
+use commands::updater::{
+    updater_cancel, updater_check, updater_download, updater_get_state,
+    updater_install_and_relaunch, updater_open_installer_folder, updater_pause, AppUpdaterState,
+};
+use commands::skeleton::{
+    morph_watershed_analyze_file, skel_analyze_file, skel_analyze_graph, skel_thin_mask,
+};
+use commands::spatial_analysis::{
+    spatial_coloc_analyze_files, spatial_colocalization_analyze, spatial_colocalization_pdm,
+    spatial_directionality_analyze, spatial_directionality_analyze_file,
+    spatial_load_image_preview,
+};
+use commands::workflow::{
+    workflow_clear_pipeline, workflow_generate_html_report, workflow_generate_report,
+    workflow_get_pipeline, workflow_record_step, workflow_save_text_file, WorkflowState,
+};
+use commands::workspace::{list_directory, read_image_base64};
+use commands::wsi::{
+    wsi_clear_cache, wsi_close_slide, wsi_compute_visible_tiles, wsi_get_cache_stats,
+    wsi_get_slide_info, wsi_get_thumbnail, wsi_get_tile, wsi_open_slide, wsi_read_region, WsiState,
 };
 
 use llm::config::AppConfig as LlmAppConfig;
 use llm::hardware;
+use llm::huggingface;
+use llm::models;
 use llm::runtime;
 use llm::server;
-use llm::models;
-use llm::huggingface;
 use llm::web_server;
 
 use std::collections::HashMap;
@@ -214,7 +210,11 @@ async fn llm_get_lan_ip() -> Result<String, String> {
         .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let ips: Vec<&str> = stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let ips: Vec<&str> = stdout
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
 
     if let Some(ip) = ips.iter().find(|ip| ip.starts_with("192.168.")) {
         return Ok(ip.to_string());
@@ -231,27 +231,43 @@ async fn llm_get_lan_ip() -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn llm_get_system_info(_state: tauri::State<'_, LlmAppState>) -> Result<hardware::SystemInfo, String> {
+async fn llm_get_system_info(
+    _state: tauri::State<'_, LlmAppState>,
+) -> Result<hardware::SystemInfo, String> {
     hardware::get_system_info().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_suggest_model_config(model_size_mb: u64, _state: tauri::State<'_, LlmAppState>) -> Result<hardware::SuggestedConfig, String> {
+async fn llm_suggest_model_config(
+    model_size_mb: u64,
+    _state: tauri::State<'_, LlmAppState>,
+) -> Result<hardware::SuggestedConfig, String> {
     let system = hardware::get_system_info().map_err(|e| e.to_string())?;
     Ok(hardware::suggest_config(model_size_mb, &system))
 }
 
 #[tauri::command]
-async fn llm_get_runtime_info(state: tauri::State<'_, LlmAppState>) -> Result<runtime::RuntimeInfo, String> {
+async fn llm_get_runtime_info(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<runtime::RuntimeInfo, String> {
     let config = state.config.lock().unwrap().clone();
     runtime::get_runtime_info(&config).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_check_latest_release(state: tauri::State<'_, LlmAppState>) -> Result<runtime::ReleaseInfo, String> {
+async fn llm_check_latest_release(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<runtime::ReleaseInfo, String> {
     let system = hardware::get_system_info().map_err(|e| e.to_string())?;
-    let available_ids: Vec<String> = system.available_backends.iter().filter(|b| b.available).map(|b| b.id.clone()).collect();
-    runtime::fetch_latest_release(&state.http_client, &available_ids).await.map_err(|e| e.to_string())
+    let available_ids: Vec<String> = system
+        .available_backends
+        .iter()
+        .filter(|b| b.available)
+        .map(|b| b.id.clone())
+        .collect();
+    runtime::fetch_latest_release(&state.http_client, &available_ids)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -261,17 +277,38 @@ async fn llm_download_runtime(
     state: tauri::State<'_, LlmAppState>,
 ) -> Result<(), String> {
     let system = hardware::get_system_info().map_err(|e| e.to_string())?;
-    let available_ids: Vec<String> = system.available_backends.iter().filter(|b| b.available).map(|b| b.id.clone()).collect();
-    let release = runtime::fetch_latest_release(&state.http_client, &available_ids).await.map_err(|e| e.to_string())?;
-    let asset = release.available_assets.iter().find(|a| a.name == asset_name).cloned().ok_or_else(|| format!("Asset '{}' not found", asset_name))?;
+    let available_ids: Vec<String> = system
+        .available_backends
+        .iter()
+        .filter(|b| b.available)
+        .map(|b| b.id.clone())
+        .collect();
+    let release = runtime::fetch_latest_release(&state.http_client, &available_ids)
+        .await
+        .map_err(|e| e.to_string())?;
+    let asset = release
+        .available_assets
+        .iter()
+        .find(|a| a.name == asset_name)
+        .cloned()
+        .ok_or_else(|| format!("Asset '{}' not found", asset_name))?;
     let tag_name = release.tag_name.clone();
-    state.downloads.lock().unwrap().insert("runtime".to_string(), false);
-    let result = runtime::download_runtime(&state.http_client, &asset, &tag_name, move |progress| { let _ = app.emit("download_progress", &progress); }).await;
+    state
+        .downloads
+        .lock()
+        .unwrap()
+        .insert("runtime".to_string(), false);
+    let result =
+        runtime::download_runtime(&state.http_client, &asset, &tag_name, move |progress| {
+            let _ = app.emit("download_progress", &progress);
+        })
+        .await;
     state.downloads.lock().unwrap().remove("runtime");
     match result {
         Ok(downloaded) => {
             let mut config = state.config.lock().unwrap();
-            runtime::register_downloaded_runtime(&mut config, downloaded).map_err(|e| e.to_string())?;
+            runtime::register_downloaded_runtime(&mut config, downloaded)
+                .map_err(|e| e.to_string())?;
             config.save().map_err(|e| e.to_string())
         }
         Err(e) => Err(e.to_string()),
@@ -279,7 +316,10 @@ async fn llm_download_runtime(
 }
 
 #[tauri::command]
-async fn llm_set_custom_runtime(path: String, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_set_custom_runtime(
+    path: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let path = std::path::PathBuf::from(path);
     let mut config = state.config.lock().unwrap();
     runtime::set_custom_runtime(&path, &mut config).map_err(|e| e.to_string())?;
@@ -293,15 +333,29 @@ async fn llm_scan_custom_runtime(path: String) -> Result<runtime::ScanResult, St
 }
 
 #[tauri::command]
-async fn llm_add_all_custom_runtime_binaries(builds: Vec<runtime::CustomBuild>, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_add_all_custom_runtime_binaries(
+    builds: Vec<runtime::CustomBuild>,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
     let mut first_new_index = None;
     for build in builds {
         let binary_path = build.binary_path;
-        if config.custom_runtimes.iter().any(|c| c.binary_path == binary_path) { continue; }
+        if config
+            .custom_runtimes
+            .iter()
+            .any(|c| c.binary_path == binary_path)
+        {
+            continue;
+        }
         let index = config.custom_runtimes.len();
-        if first_new_index.is_none() { first_new_index = Some(index); }
-        config.custom_runtimes.push(llm::config::CustomRuntime { label: build.label, binary_path });
+        if first_new_index.is_none() {
+            first_new_index = Some(index);
+        }
+        config.custom_runtimes.push(llm::config::CustomRuntime {
+            label: build.label,
+            binary_path,
+        });
     }
     if let Some(idx) = first_new_index {
         config.active_runtime = llm::config::ActiveRuntime::Custom { index: idx };
@@ -310,31 +364,54 @@ async fn llm_add_all_custom_runtime_binaries(builds: Vec<runtime::CustomBuild>, 
 }
 
 #[tauri::command]
-async fn llm_set_custom_runtime_binary(binary_path: String, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_set_custom_runtime_binary(
+    binary_path: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let binary_path = std::path::PathBuf::from(binary_path);
     let mut config = state.config.lock().unwrap();
-    let label = binary_path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Custom".to_string());
+    let label = binary_path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Custom".to_string());
     let index = config.custom_runtimes.len();
-    if let Some(existing) = config.custom_runtimes.iter().position(|c| c.binary_path == binary_path) {
+    if let Some(existing) = config
+        .custom_runtimes
+        .iter()
+        .position(|c| c.binary_path == binary_path)
+    {
         config.active_runtime = llm::config::ActiveRuntime::Custom { index: existing };
     } else {
-        config.custom_runtimes.push(llm::config::CustomRuntime { label, binary_path });
+        config
+            .custom_runtimes
+            .push(llm::config::CustomRuntime { label, binary_path });
         config.active_runtime = llm::config::ActiveRuntime::Custom { index };
     }
     config.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_set_active_runtime(runtime_type: String, id: usize, backend_id: Option<String>, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_set_active_runtime(
+    runtime_type: String,
+    id: usize,
+    backend_id: Option<String>,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
     config.active_runtime = match runtime_type.as_str() {
         "managed" => {
             let build = id as u32;
             let bid = backend_id.unwrap_or_default();
-            llm::config::ActiveRuntime::Managed { build, backend_id: bid }
+            llm::config::ActiveRuntime::Managed {
+                build,
+                backend_id: bid,
+            }
         }
         "custom" => {
-            if id >= config.custom_runtimes.len() { return Err("Invalid index".to_string()); }
+            if id >= config.custom_runtimes.len() {
+                return Err("Invalid index".to_string());
+            }
             llm::config::ActiveRuntime::Custom { index: id }
         }
         _ => return Err("Invalid runtime type".to_string()),
@@ -343,80 +420,129 @@ async fn llm_set_active_runtime(runtime_type: String, id: usize, backend_id: Opt
 }
 
 #[tauri::command]
-async fn llm_delete_managed_runtime(build: u32, backend_id: Option<String>, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_delete_managed_runtime(
+    build: u32,
+    backend_id: Option<String>,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
-    runtime::delete_managed_runtime(build, &backend_id.unwrap_or_default(), &mut config).map_err(|e| e.to_string())?;
+    runtime::delete_managed_runtime(build, &backend_id.unwrap_or_default(), &mut config)
+        .map_err(|e| e.to_string())?;
     config.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_remove_custom_runtime(index: usize, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_remove_custom_runtime(
+    index: usize,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
-    if index >= config.custom_runtimes.len() { return Err("Invalid index".to_string()); }
+    if index >= config.custom_runtimes.len() {
+        return Err("Invalid index".to_string());
+    }
     config.custom_runtimes.remove(index);
     config.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_set_auto_delete_runtimes(enabled: bool, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_set_auto_delete_runtimes(
+    enabled: bool,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
     config.auto_delete_old_runtimes = enabled;
     config.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_get_available_backends(_state: tauri::State<'_, LlmAppState>) -> Result<Vec<hardware::BackendInfo>, String> {
+async fn llm_get_available_backends(
+    _state: tauri::State<'_, LlmAppState>,
+) -> Result<Vec<hardware::BackendInfo>, String> {
     let system = hardware::get_system_info().map_err(|e| e.to_string())?;
     Ok(system.available_backends)
 }
 
 #[tauri::command]
-async fn llm_list_installed_models(state: tauri::State<'_, LlmAppState>) -> Result<Vec<models::ModelInfo>, String> {
+async fn llm_list_installed_models(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<Vec<models::ModelInfo>, String> {
     let config = state.config.lock().unwrap().clone();
     models::list_installed_models(&config).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_get_recommended_models(state: tauri::State<'_, LlmAppState>) -> Result<Vec<models::RecommendedModel>, String> {
+async fn llm_get_recommended_models(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<Vec<models::RecommendedModel>, String> {
     let config = state.config.lock().unwrap().clone();
     models::get_recommended_models(&config).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_get_known_owners(state: tauri::State<'_, LlmAppState>) -> Result<Vec<serde_json::Value>, String> {
+async fn llm_get_known_owners(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<Vec<serde_json::Value>, String> {
     let config = state.config.lock().unwrap().clone();
     let effective = config.effective_owners();
-    Ok(effective.iter().map(|id| {
-        let desc = huggingface::KNOWN_GGUF_OWNERS.iter().find(|(k, _)| *k == id.as_str()).map(|(_, d)| *d).unwrap_or("User-added source");
-        serde_json::json!({ "id": id, "description": desc })
-    }).collect())
+    Ok(effective
+        .iter()
+        .map(|id| {
+            let desc = huggingface::KNOWN_GGUF_OWNERS
+                .iter()
+                .find(|(k, _)| *k == id.as_str())
+                .map(|(_, d)| *d)
+                .unwrap_or("User-added source");
+            serde_json::json!({ "id": id, "description": desc })
+        })
+        .collect())
 }
 
 #[tauri::command]
-async fn llm_get_preferred_owners(state: tauri::State<'_, LlmAppState>) -> Result<Vec<String>, String> {
+async fn llm_get_preferred_owners(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<Vec<String>, String> {
     Ok(state.config.lock().unwrap().effective_owners())
 }
 
 #[tauri::command]
-async fn llm_set_preferred_owners(owners: Vec<String>, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_set_preferred_owners(
+    owners: Vec<String>,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
     config.preferred_owners = owners;
     config.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_validate_hf_owner(owner: String, state: tauri::State<'_, LlmAppState>) -> Result<bool, String> {
-    huggingface::validate_hf_gguf_author(&state.http_client, &owner).await.map_err(|e| e.to_string())
+async fn llm_validate_hf_owner(
+    owner: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<bool, String> {
+    huggingface::validate_hf_gguf_author(&state.http_client, &owner)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_search_hf_models(query: String, owner: Option<String>, state: tauri::State<'_, LlmAppState>) -> Result<Vec<huggingface::HfModel>, String> {
-    huggingface::search_models(&state.http_client, &query, owner.as_deref()).await.map_err(|e| e.to_string())
+async fn llm_search_hf_models(
+    query: String,
+    owner: Option<String>,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<Vec<huggingface::HfModel>, String> {
+    huggingface::search_models(&state.http_client, &query, owner.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_get_hf_repo_files(repo_id: String, state: tauri::State<'_, LlmAppState>) -> Result<Vec<huggingface::HfFile>, String> {
-    huggingface::get_repo_files(&state.http_client, &repo_id).await.map_err(|e| e.to_string())
+async fn llm_get_hf_repo_files(
+    repo_id: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<Vec<huggingface::HfFile>, String> {
+    huggingface::get_repo_files(&state.http_client, &repo_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -436,18 +562,30 @@ async fn llm_download_model(
     let resolved_repo_id = repo_id
         .filter(|s| !s.is_empty())
         .or_else(|| cached_meta.as_ref().map(|m| m.repo_id.clone()))
-        .ok_or_else(|| format!("Cannot resume '{}': original repository metadata unavailable", filename))?;
+        .ok_or_else(|| {
+            format!(
+                "Cannot resume '{}': original repository metadata unavailable",
+                filename
+            )
+        })?;
     let resolved_url = download_url
         .filter(|s| !s.is_empty())
         .or_else(|| cached_meta.as_ref().map(|m| m.download_url.clone()))
-        .ok_or_else(|| format!("Cannot resume '{}': original download URL unavailable", filename))?;
+        .ok_or_else(|| {
+            format!(
+                "Cannot resume '{}': original download URL unavailable",
+                filename
+            )
+        })?;
     let resolved_size = if size_bytes > 0 {
         size_bytes
     } else {
         cached_meta.as_ref().map(|m| m.size_bytes).unwrap_or(0)
     };
-    let resolved_parts = split_parts.or_else(|| cached_meta.as_ref().and_then(|m| m.split_parts.clone()));
-    let resolved_companion = companion_model.or_else(|| cached_meta.as_ref().and_then(|m| m.companion_model.clone()));
+    let resolved_parts =
+        split_parts.or_else(|| cached_meta.as_ref().and_then(|m| m.split_parts.clone()));
+    let resolved_companion =
+        companion_model.or_else(|| cached_meta.as_ref().and_then(|m| m.companion_model.clone()));
 
     state.download_meta.lock().unwrap().insert(
         filename.clone(),
@@ -460,49 +598,108 @@ async fn llm_download_model(
         },
     );
 
-    let (is_split, parts) = match resolved_parts { Some(parts) if !parts.is_empty() => (true, parts), _ => (false, vec![]) };
+    let (is_split, parts) = match resolved_parts {
+        Some(parts) if !parts.is_empty() => (true, parts),
+        _ => (false, vec![]),
+    };
     let is_mmproj = huggingface::is_mmproj_file(&filename);
-    let save_filename = if is_mmproj { if let Some(ref model_name) = resolved_companion { models::prefixed_mmproj_filename(model_name, &filename) } else { filename.clone() } } else { filename.clone() };
-    let file = huggingface::HfFile { filename: save_filename.clone(), size_bytes: resolved_size, quant: huggingface::extract_quant(&filename), download_url: resolved_url, is_split, split_parts: parts, is_mmproj };
-    state.downloads.lock().unwrap().insert(filename.clone(), false);
-    let result = models::download_model(&state.http_client, &resolved_repo_id, &file, &config, move |progress| { let _ = app.emit("download_progress", &progress); }).await;
+    let save_filename = if is_mmproj {
+        if let Some(ref model_name) = resolved_companion {
+            models::prefixed_mmproj_filename(model_name, &filename)
+        } else {
+            filename.clone()
+        }
+    } else {
+        filename.clone()
+    };
+    let file = huggingface::HfFile {
+        filename: save_filename.clone(),
+        size_bytes: resolved_size,
+        quant: huggingface::extract_quant(&filename),
+        download_url: resolved_url,
+        is_split,
+        split_parts: parts,
+        is_mmproj,
+    };
+    state
+        .downloads
+        .lock()
+        .unwrap()
+        .insert(filename.clone(), false);
+    let result = models::download_model(
+        &state.http_client,
+        &resolved_repo_id,
+        &file,
+        &config,
+        move |progress| {
+            let _ = app.emit("download_progress", &progress);
+        },
+    )
+    .await;
     state.downloads.lock().unwrap().remove(&filename);
     if result.is_ok() {
         state.download_meta.lock().unwrap().remove(&filename);
     }
-    result.map(|p| p.to_string_lossy().to_string()).map_err(|e| e.to_string())
+    result
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_delete_model(path: String, _state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_delete_model(
+    path: String,
+    _state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     models::delete_model(&std::path::PathBuf::from(path)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_abort_download(filename: String, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_abort_download(
+    filename: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let config = state.config.lock().unwrap().clone();
     models::abort_download(&filename, &config).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_get_model_dirs(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_model_dirs(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let config = state.config.lock().unwrap().clone();
-    let dirs: Vec<String> = config.all_model_dirs().iter().map(|p| p.to_string_lossy().to_string()).collect();
-    let download_dir = config.models_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let dirs: Vec<String> = config
+        .all_model_dirs()
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    let download_dir = config
+        .models_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
     Ok(serde_json::json!({ "dirs": dirs, "download_dir": download_dir }))
 }
 
 #[tauri::command]
-async fn llm_add_model_dir(path: String, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_add_model_dir(
+    path: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let path = std::path::PathBuf::from(&path);
-    if !path.exists() { return Err(format!("Directory does not exist: {}", path.display())); }
+    if !path.exists() {
+        return Err(format!("Directory does not exist: {}", path.display()));
+    }
     let mut config = state.config.lock().unwrap();
-    if !config.model_dirs.contains(&path) { config.model_dirs.push(path); }
+    if !config.model_dirs.contains(&path) {
+        config.model_dirs.push(path);
+    }
     config.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_remove_model_dir(path: String, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_remove_model_dir(
+    path: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let path = std::path::PathBuf::from(&path);
     let mut config = state.config.lock().unwrap();
     config.model_dirs.retain(|p| p != &path);
@@ -510,11 +707,18 @@ async fn llm_remove_model_dir(path: String, state: tauri::State<'_, LlmAppState>
 }
 
 #[tauri::command]
-async fn llm_set_download_dir(path: String, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_set_download_dir(
+    path: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let path = std::path::PathBuf::from(&path);
-    if !path.exists() { std::fs::create_dir_all(&path).map_err(|e| e.to_string())?; }
+    if !path.exists() {
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    }
     let mut config = state.config.lock().unwrap();
-    if !config.model_dirs.contains(&path) { config.model_dirs.push(path.clone()); }
+    if !config.model_dirs.contains(&path) {
+        config.model_dirs.push(path.clone());
+    }
     config.download_dir = Some(path);
     config.save().map_err(|e| e.to_string())
 }
@@ -527,19 +731,29 @@ async fn llm_start_server(
 ) -> Result<(), String> {
     let app_config = state.config.lock().unwrap().clone();
     let runtime_info = runtime::get_runtime_info(&app_config).map_err(|e| e.to_string())?;
-    let server_binary = runtime_info.server_binary.ok_or_else(|| "Runtime not installed".to_string())?;
+    let server_binary = runtime_info
+        .server_binary
+        .ok_or_else(|| "Runtime not installed".to_string())?;
     let server_state = state.server.clone();
     server::migrate_extra_params(&mut config.extra_params);
-    server::start_server(&server_binary, &config, server_state, move |line| { let _ = app.emit("server_log", &line); }).await.map_err(|e| e.to_string())
+    server::start_server(&server_binary, &config, server_state, move |line| {
+        let _ = app.emit("server_log", &line);
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn llm_stop_server(state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
-    server::stop_server(&state.server).await.map_err(|e| e.to_string())
+    server::stop_server(&state.server)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_get_server_status(state: tauri::State<'_, LlmAppState>) -> Result<server::ServerStatus, String> {
+async fn llm_get_server_status(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<server::ServerStatus, String> {
     Ok(state.server.lock().unwrap().status.clone())
 }
 
@@ -549,22 +763,37 @@ async fn llm_get_server_logs(state: tauri::State<'_, LlmAppState>) -> Result<Vec
 }
 
 #[tauri::command]
-async fn llm_suggest_server_config(model_path: String, model_size_mb: u64, _state: tauri::State<'_, LlmAppState>) -> Result<server::ServerConfig, String> {
+async fn llm_suggest_server_config(
+    model_path: String,
+    model_size_mb: u64,
+    _state: tauri::State<'_, LlmAppState>,
+) -> Result<server::ServerConfig, String> {
     let system = hardware::get_system_info().map_err(|e| e.to_string())?;
-    Ok(server::suggest_server_config(&model_path, model_size_mb, &system))
+    Ok(server::suggest_server_config(
+        &model_path,
+        model_size_mb,
+        &system,
+    ))
 }
 
 #[tauri::command]
 async fn llm_open_chat_window(app: tauri::AppHandle, port: u16) -> Result<(), String> {
     use tauri::WebviewWindowBuilder;
     let url = format!("http://127.0.0.1:{}", port);
-    let webview_url = tauri::WebviewUrl::External(url.parse().map_err(|e: url::ParseError| e.to_string())?);
+    let webview_url =
+        tauri::WebviewUrl::External(url.parse().map_err(|e: url::ParseError| e.to_string())?);
     if let Some(win) = app.get_webview_window("chat") {
         win.show().map_err(|e| e.to_string())?;
         win.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
     }
-    WebviewWindowBuilder::new(&app, "chat", webview_url).title("Chat").inner_size(960.0, 760.0).min_inner_size(640.0, 480.0).resizable(true).build().map_err(|e| e.to_string())?;
+    WebviewWindowBuilder::new(&app, "chat", webview_url)
+        .title("Chat")
+        .inner_size(960.0, 760.0)
+        .min_inner_size(640.0, 480.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -574,14 +803,24 @@ async fn llm_get_config(state: tauri::State<'_, LlmAppState>) -> Result<LlmAppCo
 }
 
 #[tauri::command]
-async fn llm_toggle_favorite_model(model_id: String, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_toggle_favorite_model(
+    model_id: String,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
-    if let Some(pos) = config.favorite_models.iter().position(|id| id == &model_id) { config.favorite_models.remove(pos); } else { config.favorite_models.push(model_id); }
+    if let Some(pos) = config.favorite_models.iter().position(|id| id == &model_id) {
+        config.favorite_models.remove(pos);
+    } else {
+        config.favorite_models.push(model_id);
+    }
     config.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn llm_set_selected_model(model_path: Option<String>, state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
+async fn llm_set_selected_model(
+    model_path: Option<String>,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<(), String> {
     let mut config = state.config.lock().unwrap();
     config.selected_model = model_path;
     config.save().map_err(|e| e.to_string())
@@ -590,13 +829,17 @@ async fn llm_set_selected_model(model_path: Option<String>, state: tauri::State<
 #[tauri::command]
 async fn llm_list_server_presets() -> Result<Vec<String>, String> {
     let dir = LlmAppConfig::presets_dir().map_err(|e| e.to_string())?;
-    if !dir.exists() { return Ok(vec![]); }
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
     let mut names = Vec::new();
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) { names.push(stem.to_string()); }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                names.push(stem.to_string());
+            }
         }
     }
     names.sort();
@@ -617,7 +860,8 @@ async fn llm_load_server_preset(name: String) -> Result<server::ServerConfig, St
     let dir = LlmAppConfig::presets_dir().map_err(|e| e.to_string())?;
     let path = dir.join(format!("{}.json", name));
     let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let mut config: server::ServerConfig = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    let mut config: server::ServerConfig =
+        serde_json::from_str(&content).map_err(|e| e.to_string())?;
     server::migrate_extra_params(&mut config.extra_params);
     Ok(config)
 }
@@ -626,7 +870,9 @@ async fn llm_load_server_preset(name: String) -> Result<server::ServerConfig, St
 async fn llm_delete_server_preset(name: String) -> Result<(), String> {
     let dir = LlmAppConfig::presets_dir().map_err(|e| e.to_string())?;
     let path = dir.join(format!("{}.json", name));
-    if path.exists() { std::fs::remove_file(&path).map_err(|e| e.to_string())?; }
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -679,25 +925,63 @@ async fn read_text_file(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn llm_start_web_server(port: u16, state: tauri::State<'_, LlmAppState>) -> Result<u16, String> {
-    { let ws = state.web_server.lock().unwrap(); if ws.is_some() { return Err("Already running".to_string()); } }
-    let data_dir = dirs::data_dir().ok_or("Cannot find data directory")?.join("tissueai").join("llm");
-    let llama_port = { let ss = state.server.lock().unwrap(); match &ss.status { server::ServerStatus::Running { port, .. } => *port, _ => 8081 } };
-    let config = web_server::WebServerConfig { port, llama_server_port: llama_port, data_dir, bind_to_lan: false };
-    let (handle, actual_port, server_state) = web_server::start_web_server(config).await.map_err(|e| e.to_string())?;
-    { let mut ws = state.web_server.lock().unwrap(); *ws = Some(LlmWebServerHandle { handle: Some(handle), port: actual_port, state: Some(server_state) }); }
+async fn llm_start_web_server(
+    port: u16,
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<u16, String> {
+    {
+        let ws = state.web_server.lock().unwrap();
+        if ws.is_some() {
+            return Err("Already running".to_string());
+        }
+    }
+    let data_dir = dirs::data_dir()
+        .ok_or("Cannot find data directory")?
+        .join("tissueai")
+        .join("llm");
+    let llama_port = {
+        let ss = state.server.lock().unwrap();
+        match &ss.status {
+            server::ServerStatus::Running { port, .. } => *port,
+            _ => 8081,
+        }
+    };
+    let config = web_server::WebServerConfig {
+        port,
+        llama_server_port: llama_port,
+        data_dir,
+        bind_to_lan: false,
+    };
+    let (handle, actual_port, server_state) = web_server::start_web_server(config)
+        .await
+        .map_err(|e| e.to_string())?;
+    {
+        let mut ws = state.web_server.lock().unwrap();
+        *ws = Some(LlmWebServerHandle {
+            handle: Some(handle),
+            port: actual_port,
+            state: Some(server_state),
+        });
+    }
     Ok(actual_port)
 }
 
 #[tauri::command]
 async fn llm_stop_web_server(state: tauri::State<'_, LlmAppState>) -> Result<(), String> {
-    let handle = { let mut ws = state.web_server.lock().unwrap(); ws.take() };
-    if let Some(mut h) = handle { h.handle.take(); }
+    let handle = {
+        let mut ws = state.web_server.lock().unwrap();
+        ws.take()
+    };
+    if let Some(mut h) = handle {
+        h.handle.take();
+    }
     Ok(())
 }
 
 #[tauri::command]
-async fn llm_get_web_server_status(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_web_server_status(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws = state.web_server.lock().unwrap();
     match ws.as_ref() {
         Some(h) => Ok(serde_json::json!({ "running": true, "port": h.port })),
@@ -706,7 +990,9 @@ async fn llm_get_web_server_status(state: tauri::State<'_, LlmAppState>) -> Resu
 }
 
 #[tauri::command]
-async fn llm_get_monitoring_stats(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_monitoring_stats(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone())
@@ -735,7 +1021,11 @@ async fn llm_get_monitoring_stats(state: tauri::State<'_, LlmAppState>) -> Resul
     let total_images: u64 = activity.values().map(|a| a.total_images).sum();
     let total_rt: u64 = activity.values().map(|a| a.total_response_time_ms).sum();
     let total_resp: u64 = activity.values().map(|a| a.response_count).sum();
-    let avg_response_time = if total_resp > 0 { total_rt as f64 / total_resp as f64 } else { 0.0 };
+    let avg_response_time = if total_resp > 0 {
+        total_rt as f64 / total_resp as f64
+    } else {
+        0.0
+    };
 
     let now = chrono::Utc::now();
     let one_hour_ago = now - chrono::Duration::hours(1);
@@ -746,8 +1036,12 @@ async fn llm_get_monitoring_stats(state: tauri::State<'_, LlmAppState>) -> Resul
         for msg in &session.messages {
             if let Some(ref ts) = msg.timestamp {
                 if let Ok(dt) = ts.parse::<chrono::DateTime<chrono::Utc>>() {
-                    if dt > one_hour_ago { messages_last_hour += 1; }
-                    if dt > one_day_ago { messages_last_24h += 1; }
+                    if dt > one_hour_ago {
+                        messages_last_hour += 1;
+                    }
+                    if dt > one_day_ago {
+                        messages_last_24h += 1;
+                    }
                 }
             }
         }
@@ -768,7 +1062,9 @@ async fn llm_get_monitoring_stats(state: tauri::State<'_, LlmAppState>) -> Resul
 }
 
 #[tauri::command]
-async fn llm_get_all_users(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_all_users(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone())
@@ -787,7 +1083,9 @@ async fn llm_get_all_users(state: tauri::State<'_, LlmAppState>) -> Result<serde
 }
 
 #[tauri::command]
-async fn llm_get_activity_log(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_activity_log(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone())
@@ -801,7 +1099,9 @@ async fn llm_get_activity_log(state: tauri::State<'_, LlmAppState>) -> Result<se
 }
 
 #[tauri::command]
-async fn llm_get_hourly_activity(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_hourly_activity(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone())
@@ -814,7 +1114,9 @@ async fn llm_get_hourly_activity(state: tauri::State<'_, LlmAppState>) -> Result
 }
 
 #[tauri::command]
-async fn llm_get_token_usage_over_time(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_token_usage_over_time(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone())
@@ -823,7 +1125,8 @@ async fn llm_get_token_usage_over_time(state: tauri::State<'_, LlmAppState>) -> 
         return Ok(serde_json::json!([]));
     };
     let sessions = ws_state.sessions.read().await;
-    let mut by_date: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
+    let mut by_date: std::collections::BTreeMap<String, (u64, u64)> =
+        std::collections::BTreeMap::new();
     for session in sessions.values() {
         for msg in &session.messages {
             let date = msg
@@ -832,7 +1135,9 @@ async fn llm_get_token_usage_over_time(state: tauri::State<'_, LlmAppState>) -> 
                 .and_then(|ts| ts.get(0..10))
                 .unwrap_or(&session.created_at[..10.min(session.created_at.len())])
                 .to_string();
-            let toks = msg.tokens.unwrap_or_else(|| (msg.content.len() as u64 + 3) / 4);
+            let toks = msg
+                .tokens
+                .unwrap_or_else(|| (msg.content.len() as u64 + 3) / 4);
             let entry = by_date.entry(date).or_insert((0, 0));
             if msg.role == "user" {
                 entry.0 += toks;
@@ -856,7 +1161,9 @@ async fn llm_get_token_usage_over_time(state: tauri::State<'_, LlmAppState>) -> 
 }
 
 #[tauri::command]
-async fn llm_get_model_usage(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_model_usage(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone())
@@ -869,7 +1176,9 @@ async fn llm_get_model_usage(state: tauri::State<'_, LlmAppState>) -> Result<ser
     for session in sessions.values() {
         for msg in &session.messages {
             if let Some(ref model) = msg.model {
-                let toks = msg.tokens.unwrap_or_else(|| (msg.content.len() as u64 + 3) / 4);
+                let toks = msg
+                    .tokens
+                    .unwrap_or_else(|| (msg.content.len() as u64 + 3) / 4);
                 let entry = by_model.entry(model.clone()).or_insert((0, 0));
                 entry.0 += 1;
                 entry.1 += toks;
@@ -883,13 +1192,18 @@ async fn llm_get_model_usage(state: tauri::State<'_, LlmAppState>) -> Result<ser
         })
         .collect();
     models.sort_by(|a, b| {
-        b["tokens"].as_u64().unwrap_or(0).cmp(&a["tokens"].as_u64().unwrap_or(0))
+        b["tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["tokens"].as_u64().unwrap_or(0))
     });
     Ok(serde_json::json!({ "models": models }))
 }
 
 #[tauri::command]
-async fn llm_get_error_log(state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_error_log(
+    state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
         ws.as_ref().and_then(|h| h.state.clone())
@@ -909,16 +1223,16 @@ async fn llm_get_user_details(
 ) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
-        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+        ws.as_ref()
+            .and_then(|h| h.state.clone())
+            .ok_or("Web server not running")?
     };
     let activity = ws_state.user_activity.read().await;
     let active = ws_state.active_connections.read().await;
     let sessions = ws_state.sessions.read().await;
     let user = activity.get(&user_id).ok_or("User not found")?;
-    let mut user_sessions: Vec<&web_server::ChatSession> = sessions
-        .values()
-        .filter(|s| s.user_id == user_id)
-        .collect();
+    let mut user_sessions: Vec<&web_server::ChatSession> =
+        sessions.values().filter(|s| s.user_id == user_id).collect();
     user_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut user_messages = 0u64;
     let mut assistant_messages = 0u64;
@@ -967,7 +1281,9 @@ async fn llm_get_session_messages(
 ) -> Result<serde_json::Value, String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
-        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+        ws.as_ref()
+            .and_then(|h| h.state.clone())
+            .ok_or("Web server not running")?
     };
     let sessions = ws_state.sessions.read().await;
     let session = sessions.get(&session_id).ok_or("Session not found")?;
@@ -981,7 +1297,9 @@ async fn llm_admin_delete_user(
 ) -> Result<(), String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
-        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+        ws.as_ref()
+            .and_then(|h| h.state.clone())
+            .ok_or("Web server not running")?
     };
     let mut sessions = ws_state.sessions.write().await;
     let to_remove: Vec<_> = sessions
@@ -1001,7 +1319,11 @@ async fn llm_admin_delete_user(
     drop(activity);
 
     ws_state.active_connections.write().await.remove(&user_id);
-    ws_state.active_connection_times.write().await.remove(&user_id);
+    ws_state
+        .active_connection_times
+        .write()
+        .await
+        .remove(&user_id);
     Ok(())
 }
 
@@ -1012,7 +1334,9 @@ async fn llm_admin_delete_session(
 ) -> Result<(), String> {
     let ws_state = {
         let ws = state.web_server.lock().unwrap();
-        ws.as_ref().and_then(|h| h.state.clone()).ok_or("Web server not running")?
+        ws.as_ref()
+            .and_then(|h| h.state.clone())
+            .ok_or("Web server not running")?
     };
     let mut sessions = ws_state.sessions.write().await;
     if sessions.remove(&session_id).is_some() {
@@ -1024,12 +1348,18 @@ async fn llm_admin_delete_session(
 }
 
 #[tauri::command]
-async fn llm_get_server_metrics(_state: tauri::State<'_, LlmAppState>) -> Result<serde_json::Value, String> {
+async fn llm_get_server_metrics(
+    _state: tauri::State<'_, LlmAppState>,
+) -> Result<serde_json::Value, String> {
     let mut sys = sysinfo::System::new_all();
     sys.refresh_memory();
     let total_memory = sys.total_memory() / 1024 / 1024;
     let used_memory = sys.used_memory() / 1024 / 1024;
-    let memory_usage = if total_memory > 0 { (used_memory as f64 / total_memory as f64) * 100.0 } else { 0.0 };
+    let memory_usage = if total_memory > 0 {
+        (used_memory as f64 / total_memory as f64) * 100.0
+    } else {
+        0.0
+    };
     sys.refresh_cpu_all();
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     sys.refresh_cpu_all();
@@ -1230,17 +1560,13 @@ async fn llm_send_api_chat_stream(
         }
     };
 
-    let result = llm::remote_chat::chat_completions_stream(
-        &state.http_client,
-        &config,
-        &body,
-        |chunk| {
+    let result =
+        llm::remote_chat::chat_completions_stream(&state.http_client, &config, &body, |chunk| {
             for ev in sse.push(&chunk) {
                 process_sse_data(&ev.data);
             }
-        },
-    )
-    .await;
+        })
+        .await;
 
     if result.is_ok() {
         if let Some(ev) = sse.finish() {
@@ -1270,7 +1596,9 @@ async fn llm_send_api_chat_stream(
 // ── Open WebUI Commands ───────────────────────────────────────────────────────
 
 #[tauri::command]
-async fn llm_check_python(state: tauri::State<'_, OpenWebUIState>) -> Result<Option<String>, String> {
+async fn llm_check_python(
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<Option<String>, String> {
     state.manager.lock().await.check_python().await
 }
 
@@ -1294,7 +1622,10 @@ async fn llm_install_full(
 }
 
 #[tauri::command]
-async fn llm_start_open_webui(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<String, String> {
+async fn llm_start_open_webui(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<String, String> {
     state.manager.lock().await.start(app).await
 }
 
@@ -1304,48 +1635,80 @@ async fn llm_stop_open_webui(state: tauri::State<'_, OpenWebUIState>) -> Result<
 }
 
 #[tauri::command]
-async fn llm_get_open_webui_status(state: tauri::State<'_, OpenWebUIState>) -> Result<open_webui::OpenWebUIStatus, String> {
+async fn llm_get_open_webui_status(
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<open_webui::OpenWebUIStatus, String> {
     Ok(state.manager.lock().await.get_status())
 }
 
 #[tauri::command]
-async fn llm_get_open_webui_logs(state: tauri::State<'_, OpenWebUIState>) -> Result<Vec<String>, String> {
+async fn llm_get_open_webui_logs(
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<Vec<String>, String> {
     Ok(state.manager.lock().await.get_logs())
 }
 
 #[tauri::command]
-async fn llm_get_open_webui_disk_usage(state: tauri::State<'_, OpenWebUIState>) -> Result<open_webui::OpenWebUIDiskInfo, String> {
+async fn llm_get_open_webui_disk_usage(
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<open_webui::OpenWebUIDiskInfo, String> {
     Ok(state.manager.lock().await.get_disk_usage())
 }
 
 #[tauri::command]
-async fn llm_uninstall_open_webui(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<(), String> {
+async fn llm_uninstall_open_webui(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<(), String> {
     state.manager.lock().await.uninstall(app).await
 }
 
 #[tauri::command]
-async fn llm_check_python_status(state: tauri::State<'_, OpenWebUIState>) -> Result<open_webui::PythonStatusInfo, String> {
+async fn llm_check_python_status(
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<open_webui::PythonStatusInfo, String> {
     Ok(state.manager.lock().await.check_python_status().await)
 }
 
 #[tauri::command]
-async fn llm_discover_python_versions(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<Vec<open_webui::PythonVersion>, String> {
-    state.manager.lock().await.discover_versions(Some(&app)).await
+async fn llm_discover_python_versions(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<Vec<open_webui::PythonVersion>, String> {
+    state
+        .manager
+        .lock()
+        .await
+        .discover_versions(Some(&app))
+        .await
 }
 
 #[tauri::command]
-async fn llm_detect_platform(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<open_webui::PlatformInfo, String> {
+async fn llm_detect_platform(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<open_webui::PlatformInfo, String> {
     state.manager.lock().await.detect_platform(&app).await
 }
 
 #[tauri::command]
-async fn llm_validate_prereqs(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<Vec<open_webui::PrereqCheck>, String> {
-    state.manager.lock().await.validate_prerequisites(&app).await
+async fn llm_validate_prereqs(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<Vec<open_webui::PrereqCheck>, String> {
+    state
+        .manager
+        .lock()
+        .await
+        .validate_prerequisites(&app)
+        .await
 }
 
 #[tauri::command]
 async fn llm_pause_installation(state: tauri::State<'_, OpenWebUIState>) -> Result<(), String> {
-    state.pause_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    state
+        .pause_flag
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut guard) = state.manager.try_lock() {
         let _ = guard.pause().await;
     }
@@ -1353,8 +1716,13 @@ async fn llm_pause_installation(state: tauri::State<'_, OpenWebUIState>) -> Resu
 }
 
 #[tauri::command]
-async fn llm_resume_installation(app: tauri::AppHandle, state: tauri::State<'_, OpenWebUIState>) -> Result<(), String> {
-    state.pause_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+async fn llm_resume_installation(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OpenWebUIState>,
+) -> Result<(), String> {
+    state
+        .pause_flag
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut guard) = state.manager.try_lock() {
         let _ = guard.resume(app).await;
     }
@@ -1394,7 +1762,10 @@ pub fn run() {
 
     let wsi_state = WsiState::default();
     if let Ok(app_cfg) = app_settings_get() {
-        wsi_state.registry.cache().set_max_megabytes(app_cfg.wsi_cache_size_mb);
+        wsi_state
+            .registry
+            .cache()
+            .set_max_megabytes(app_cfg.wsi_cache_size_mb);
     }
 
     tauri::Builder::default()
@@ -1405,9 +1776,12 @@ pub fn run() {
         .setup(|app| {
             let res_dir = app.path().resource_dir().ok();
             commands::detection::seed_bundled_models(res_dir.as_deref());
+            let ver = app.package_info().version.to_string();
+            commands::updater::cleanup_stale_update_dirs(&ver);
             Ok(())
         })
         .manage(DetectionState::new())
+        .manage(AppUpdaterState::default())
         .manage(ColorAnalysisState::default())
         .manage(EditorState::default())
         .manage(MultiSlideState::new())
@@ -1478,6 +1852,7 @@ pub fn run() {
             project_create,
             project_open,
             project_save,
+            project_close,
             project_get_current,
             project_add_image,
             // Histology & Stain Deconvolution (Phase 6 M6)
@@ -1534,6 +1909,14 @@ pub fn run() {
             run_detection,
             run_detection_advanced,
             run_exemplar_detection,
+            cancel_detection,
+            updater_get_state,
+            updater_check,
+            updater_download,
+            updater_pause,
+            updater_cancel,
+            updater_install_and_relaunch,
+            updater_open_installer_folder,
             refilter_detection_results,
             load_detection_image_info,
             draw_bounding_boxes,
@@ -1614,6 +1997,7 @@ pub fn run() {
             // 3D Viewer
             save_scene,
             load_scene,
+            save_binary_file,
             // MultiSlide
             run_batch_detection,
             cancel_batch_detection,
@@ -1626,6 +2010,9 @@ pub fn run() {
             batch_send_slide_to_rois,
             // Trainable
             cancel_trainable_training,
+            get_trainable_training_status,
+            batch_update_labelme_class,
+            magic_wand_polygon,
             get_feature_count,
             extract_features_from_image,
             train_segmentation_model,
@@ -1642,6 +2029,8 @@ pub fn run() {
             load_trainable_image_info,
             inspect_trainable_directory,
             inspect_trainable_model,
+            list_trainable_models,
+            delete_trainable_model,
             save_labelme_json,
             load_labelme_json,
             open_directory,
@@ -1668,6 +2057,10 @@ pub fn run() {
             seg_export_results,
             seg_export_manual_csv,
             seg_send_to_rois,
+            seg_get_mask_rle,
+            seg_restore_mask_rle,
+            seg_reanalyze_current,
+            seg_restore_project_masks,
             // Segmentation - Scale
             calculate_scale_calibration,
             get_calibration_grid_data,
@@ -1695,6 +2088,7 @@ pub fn run() {
             save_segmentation_project,
             load_segmentation_project,
             list_segmentation_projects,
+            delete_segmentation_project,
             export_threshold_csv,
             get_segmentation_data_path,
             // LLM - LAN
@@ -1826,6 +2220,12 @@ pub fn run() {
             app_settings_get,
             app_settings_set,
             app_get_diagnostics,
+            // Crash-Safe Workspace Session Persistence
+            session_get,
+            session_set,
+            session_set_batch,
+            session_get_all,
+            session_remove,
             // Pathologist Workstation (Phase 1)
             case_list,
             case_create,
@@ -1865,6 +2265,19 @@ pub fn run() {
             onnx_download_and_install,
             onnx_cancel_download,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                if let Some(roi_state) = app_handle.try_state::<RoiState>() {
+                    roi_state.persist();
+                }
+                if let Some(proj_state) = app_handle.try_state::<ProjectState>() {
+                    proj_state.persist_if_open();
+                }
+            }
+        });
 }

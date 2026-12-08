@@ -22,9 +22,26 @@ pub fn polygon_area_real(points: &[Point], calibration: &ScaleCalibrationInfo) -
     pixel_area_to_real(pixel_area, calibration)
 }
 
-/// Format area with unit for display.
+/// Format area with squared unit for display (`µm²`, `px²`, `mm²`, ...).
 pub fn format_area(area: f64, unit: &str) -> String {
-    format!("{:.2} {}", area, unit)
+    let trimmed = unit.trim().trim_end_matches('²');
+    let disp = if trimmed.eq_ignore_ascii_case("um") || trimmed == "µm" {
+        "µm"
+    } else {
+        trimmed
+    };
+    format!("{:.2} {}²", area, disp)
+}
+
+/// Format linear distance with unit for display (`µm`, `px`, `mm`, ...).
+pub fn format_distance(dist: f64, unit: &str) -> String {
+    let trimmed = unit.trim();
+    let disp = if trimmed.eq_ignore_ascii_case("um") || trimmed == "µm" {
+        "µm"
+    } else {
+        trimmed
+    };
+    format!("{:.2} {}", dist, disp)
 }
 
 /// Calculate real-world measurement distance between two points.

@@ -26,6 +26,7 @@ import {
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
+import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
 import { defaultExportPath } from "../../lib/exportPath";
 import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import DetectionViewport, { DetectionViewportHandle } from "./detection/DetectionViewport";
@@ -340,6 +341,7 @@ export default function Detection() {
             ? { ...info, mpp_x: fallbackUm, mpp_y: fallbackUm, is_calibrated: true }
             : info;
         setImageInfo(normalizedInfo);
+        useWorkbenchContextStore.getState().setActiveImagePath(path);
         setDetections([]);
         setRawCandidateCount(0);
         setHasRunAnalysis(false);
@@ -384,6 +386,7 @@ export default function Detection() {
             ? { ...info, mpp_x: fallbackUm, mpp_y: fallbackUm, is_calibrated: true }
             : info;
         setImageInfo(normalizedInfo);
+        useWorkbenchContextStore.getState().setActiveImagePath(initialSession.imagePath ?? null);
       })
       .catch(() => { })
       .finally(() => {
@@ -461,6 +464,7 @@ export default function Detection() {
 
   // Auto-load slide when navigated from Home quick-slide launcher or Case Workspace
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
+  const workbenchImagePath = useWorkbenchContextStore((s) => s.activeImagePath);
   const lastLoadedCaseImageRef = useRef<string | null>(initialSession.imagePath ?? null);
   const lastNavSlideRef = useRef<string | null>(null);
   useEffect(() => {
@@ -475,8 +479,28 @@ export default function Detection() {
     ) {
       lastLoadedCaseImageRef.current = activeCaseContext.imagePath;
       loadImageByPath(activeCaseContext.imagePath);
+    } else if (
+      !state?.slidePath &&
+      !activeCaseContext?.imagePath &&
+      workbenchImagePath &&
+      lastLoadedCaseImageRef.current !== workbenchImagePath
+    ) {
+      lastLoadedCaseImageRef.current = workbenchImagePath;
+      loadImageByPath(workbenchImagePath);
     }
-  }, [location.state, activeCaseContext?.imagePath, loadImageByPath]);
+  }, [location.state, activeCaseContext?.imagePath, workbenchImagePath, loadImageByPath]);
+
+  useEffect(() => {
+    const onWorkbenchLoad = (ev: Event) => {
+      const p = (ev as CustomEvent<{ path?: string }>).detail?.path;
+      if (p) {
+        lastLoadedCaseImageRef.current = p;
+        loadImageByPath(p);
+      }
+    };
+    window.addEventListener("workbench:load-image", onWorkbenchLoad);
+    return () => window.removeEventListener("workbench:load-image", onWorkbenchLoad);
+  }, [loadImageByPath]);
 
   // Subscribe to backend detection tile/template progress events
   useEffect(() => {

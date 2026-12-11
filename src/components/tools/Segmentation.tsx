@@ -31,6 +31,7 @@ import {
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
+import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
 import { defaultExportPath } from "../../lib/exportPath";
 import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import SegmentationViewport, { SegmentationViewportHandle } from "./segmentation/SegmentationViewport";
@@ -384,6 +385,7 @@ export default function Segmentation() {
       })
         .then(async (info) => {
           setImageInfo(info);
+          useWorkbenchContextStore.getState().setActiveImagePath(initialSession.imagePath ?? null);
           if (initialSession.maskRle) {
             try {
               const restored = await invoke<SegAnalysisResponse>("seg_restore_mask_rle", {
@@ -537,6 +539,7 @@ export default function Segmentation() {
           preserveMasks: false,
         });
         setImageInfo(info);
+        useWorkbenchContextStore.getState().setActiveImagePath(path);
         setAnalysis(null);
         setOverlayDataUrl(null);
         setMaskRleSnapshot(null);
@@ -597,6 +600,7 @@ export default function Segmentation() {
   );
 
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
+  const workbenchImagePath = useWorkbenchContextStore((s) => s.activeImagePath);
   const lastLoadedCaseImageRef = useRef<string | null>(initialSession.imagePath ?? null);
   useEffect(() => {
     if (
@@ -605,8 +609,27 @@ export default function Segmentation() {
     ) {
       lastLoadedCaseImageRef.current = activeCaseContext.imagePath;
       loadImageByPath(activeCaseContext.imagePath);
+    } else if (
+      !activeCaseContext?.imagePath &&
+      workbenchImagePath &&
+      lastLoadedCaseImageRef.current !== workbenchImagePath
+    ) {
+      lastLoadedCaseImageRef.current = workbenchImagePath;
+      loadImageByPath(workbenchImagePath);
     }
-  }, [activeCaseContext?.imagePath, loadImageByPath]);
+  }, [activeCaseContext?.imagePath, workbenchImagePath, loadImageByPath]);
+
+  useEffect(() => {
+    const onWorkbenchLoad = (ev: Event) => {
+      const p = (ev as CustomEvent<{ path?: string }>).detail?.path;
+      if (p) {
+        lastLoadedCaseImageRef.current = p;
+        loadImageByPath(p);
+      }
+    };
+    window.addEventListener("workbench:load-image", onWorkbenchLoad);
+    return () => window.removeEventListener("workbench:load-image", onWorkbenchLoad);
+  }, [loadImageByPath]);
 
   // Tauri Drag & Drop
   useEffect(() => {

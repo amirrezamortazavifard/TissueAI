@@ -11,6 +11,7 @@ import { useAppSettings } from "./hooks/useAppSettings";
 import { useAppUpdaterStore } from "./hooks/useAppUpdater";
 import { useInterfaceSettings } from "./hooks/useInterfaceSettings";
 import { getSessionValue, setSessionValue } from "./lib/workspaceSession";
+import { useWorkbenchContextStore } from "./stores/workbench-context-store";
 import UpdateDialog from "./components/updater/UpdateDialog";
 import ErrorDialog from "./containers/dialogs/ErrorDialog";
 import OutOfContextPromiseModal from "./containers/dialogs/OutOfContextDialog";
@@ -19,15 +20,10 @@ const Settings = lazy(() => import("./components/pages/Settings"));
 const ProviderDetail = lazy(() => import("./pages/settings/ProviderDetail"));
 const About = lazy(() => import("./components/pages/About"));
 const Help = lazy(() => import("./components/pages/Help"));
-const Detection = lazy(() => import("./components/tools/Detection"));
+const SlideWorkbench = lazy(() => import("./components/tools/SlideWorkbench"));
 const MultiSlide = lazy(() => import("./components/tools/MultiSlide"));
 const Trainable = lazy(() => import("./components/tools/Trainable"));
-const ColorAnalysis = lazy(() => import("./components/tools/ColorAnalysis"));
-const Editor = lazy(() => import("./components/tools/Editor"));
 const ThreeViewer = lazy(() => import("./components/tools/ThreeViewer/ThreeViewer"));
-const Segmentation = lazy(() => import("./components/tools/Segmentation"));
-const SpatialAnalysis = lazy(() => import("./components/tools/SpatialAnalysis"));
-const Morphometry = lazy(() => import("./components/tools/Morphometry"));
 const AgentWorkspace = lazy(() => import("./components/tools/agent-workspace/index.tsx"));
 const AnatomyApp = lazy(() => import("./components/anatomy/AnatomyApp").then(m => ({ default: m.AnatomyApp })));
 const LlmModelsPage = lazy(() => import("./pages/llm/ModelsPage"));
@@ -82,10 +78,24 @@ function App() {
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    useAppSettings.getState().loadSettings();
-    if (typeof window !== "undefined" && (window as any).__splashExit) {
-      (window as any).__splashExit();
-    }
+    let cancelled = false;
+    (async () => {
+      const w = typeof window !== "undefined" ? (window as any) : null;
+      try {
+        w?.__splashStep?.(75, "Settings", "Loading user & AI configuration");
+        await useAppSettings.getState().loadSettings();
+        if (!cancelled) {
+          w?.__splashStep?.(94, "Interface", "Hydrating React workspace");
+        }
+      } finally {
+        if (!cancelled) {
+          w?.__splashExit?.();
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Global Telegram-style App Updater lifecycle: event bridge, startup check, 4h polling & reconnect retry
@@ -147,6 +157,13 @@ function App() {
       // Disable F12 (Developer Tools in production desktop mode)
       if (e.key === "F12") {
         e.preventDefault();
+      }
+
+      // Handle Ctrl+Shift+R / Cmd+Shift+R for Shared ROI Manager
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) {
+        e.preventDefault();
+        const store = useWorkbenchContextStore.getState();
+        store.setRoiManagerOpen(!store.roiManagerOpen);
       }
 
       // Handle Ctrl+S / Cmd+S for intentional document/project saving
@@ -219,10 +236,18 @@ function App() {
         <Route path="llm/chat" element={<Navigate to="/agent-workspace" replace />} />
         <Route path="llm/chat/:threadId" element={<LegacyChatThreadRedirect />} />
         <Route
+          path="workbench"
+          element={
+            <Suspense fallback={<PageLoader />}>
+              <SlideWorkbench />
+            </Suspense>
+          }
+        />
+        <Route
           path="detection"
           element={
             <Suspense fallback={<PageLoader />}>
-              <Detection />
+              <SlideWorkbench defaultTool="detection" />
             </Suspense>
           }
         />
@@ -246,7 +271,7 @@ function App() {
           path="color-analysis"
           element={
             <Suspense fallback={<PageLoader />}>
-              <ColorAnalysis />
+              <SlideWorkbench defaultTool="color-analysis" />
             </Suspense>
           }
         />
@@ -254,7 +279,7 @@ function App() {
           path="editor"
           element={
             <Suspense fallback={<PageLoader />}>
-              <Editor />
+              <SlideWorkbench defaultTool="editor" />
             </Suspense>
           }
         />
@@ -278,7 +303,15 @@ function App() {
           path="segmentation"
           element={
             <Suspense fallback={<PageLoader />}>
-              <Segmentation />
+              <SlideWorkbench defaultTool="segmentation" />
+            </Suspense>
+          }
+        />
+        <Route
+          path="visual-intelligence"
+          element={
+            <Suspense fallback={<PageLoader />}>
+              <SlideWorkbench defaultTool="visual-intelligence" />
             </Suspense>
           }
         />
@@ -286,7 +319,7 @@ function App() {
           path="spatial-analysis"
           element={
             <Suspense fallback={<PageLoader />}>
-              <SpatialAnalysis />
+              <SlideWorkbench defaultTool="spatial-analysis" />
             </Suspense>
           }
         />
@@ -294,7 +327,7 @@ function App() {
           path="morphometry"
           element={
             <Suspense fallback={<PageLoader />}>
-              <Morphometry />
+              <SlideWorkbench defaultTool="morphometry" />
             </Suspense>
           }
         />

@@ -27,3 +27,15 @@ pub async fn export_rois_csv(
     Ok(csv)
 }
 
+#[tauri::command]
+pub async fn export_rois_tsv(
+    slide_id: Option<String>,
+    file_path: String,
+    state: State<'_, RoiState>,
+) -> Result<String, String> {
+    let rois = state.manager.list(slide_id.as_deref());
+    let tsv = Exporter::export_measurements_tsv(&rois);
+    Exporter::save_atomic(&PathBuf::from(&file_path), &tsv)?;
+    Ok(tsv)
+}
+

@@ -7,35 +7,54 @@ import BottomStatusJobs from "./BottomStatusJobs";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useNotification } from "../../contexts/NotificationContext";
 import CaseContextBanner from "../pathology/CaseContextBanner";
+import {
+  inferWorkspaceFromPath,
+  useWorkbenchContextStore,
+} from "../../stores/workbench-context-store";
+
+const WORKBENCH_ROUTES = [
+  "/workbench",
+  "/detection",
+  "/visual-intelligence",
+  "/segmentation",
+  "/color-analysis",
+  "/editor",
+  "/spatial-analysis",
+  "/morphometry",
+];
 
 export default function MainLayout() {
   const location = useLocation();
   const outlet = useOutlet();
-  const cachedOutletsRef = useRef<Map<string, ReactElement>>(new Map());
-  const routeKey = location.pathname.startsWith("/agent-workspace")
-    ? "/agent-workspace"
-    : location.pathname.startsWith("/cases/")
-      ? "/cases/:caseId"
-      : location.pathname;
-
-  const isDynamicRoute = routeKey === "/agent-workspace" || routeKey === "/cases/:caseId";
-  if (outlet && (isDynamicRoute || !cachedOutletsRef.current.has(routeKey))) {
-    cachedOutletsRef.current.set(routeKey, outlet);
+  // Only keep lightweight/active chat workspace cached across tab switches;
+  // heavy WebGL/Canvas/WSI views unmount cleanly to avoid retaining multiple GPU contexts.
+  const cachedChatOutletRef = useRef<ReactElement | null>(null);
+  const isAgentWorkspace = location.pathname.startsWith("/agent-workspace");
+  if (isAgentWorkspace && outlet) {
+    cachedChatOutletRef.current = outlet;
   }
 
+  const setWorkspace = useWorkbenchContextStore((s) => s.setWorkspace);
+
   useEffect(() => {
+    setWorkspace(inferWorkspaceFromPath(location.pathname));
     const id = requestAnimationFrame(() => {
       window.dispatchEvent(new Event("resize"));
     });
     return () => cancelAnimationFrame(id);
-  }, [routeKey]);
+  }, [location.pathname, setWorkspace]);
 
   const settings = useAppSettings((s) => s.settings);
   const notif = useNotification();
   const checkedUpdatesRef = useRef(false);
+  const isWorkbenchRoute = WORKBENCH_ROUTES.some((prefix) =>
+    location.pathname.startsWith(prefix)
+  );
   const showCaseBanner =
+    !isWorkbenchRoute &&
     !location.pathname.startsWith("/cases/") &&
     location.pathname !== "/worklist" &&
+    location.pathname !== "/pathologist" &&
     location.pathname !== "/knowledge" &&
     location.pathname !== "/ai-apps";
 
@@ -73,7 +92,7 @@ export default function MainLayout() {
         ]);
         if (rt?.installed && rt.runtime_type === "managed" && rt.build && rel?.build_number > rt.build) {
           notif.info(
-            `llama.cpp runtime update available: b${rel.build_number} (current b${rt.build}). Update in Model Manager -> Local Engine.`,
+            `llama.cpp runtime update available: b${rel.build_number} (current b${rt.build}). Update in Model & MCP Registry -> Local Engine.`,
             6000
           );
         }
@@ -82,6 +101,7 @@ export default function MainLayout() {
       }
     })();
   }, [settings.check_updates_on_startup, notif]);
+
   return (
     <div className="app-layout">
       <div className="app-bg-orb app-bg-orb-1" />
@@ -97,18 +117,17 @@ export default function MainLayout() {
         <main className="app-main page-enter flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col">
           {showCaseBanner && <CaseContextBanner moduleName="TissueAI" />}
           <div className="flex-1 min-h-0 overflow-hidden relative">
-            {Array.from(cachedOutletsRef.current.entries()).map(([key, element]) => {
-              const isActive = key === routeKey;
-              return (
-                <div
-                  key={key}
-                  className={isActive ? "h-full w-full" : "hidden"}
-                  aria-hidden={!isActive}
-                >
-                  {element}
-                </div>
-              );
-            })}
+            {cachedChatOutletRef.current && (
+              <div
+                className={isAgentWorkspace ? "h-full w-full" : "hidden"}
+                aria-hidden={!isAgentWorkspace}
+              >
+                {cachedChatOutletRef.current}
+              </div>
+            )}
+            {!isAgentWorkspace && (
+              <div className="h-full w-full">{outlet}</div>
+            )}
           </div>
         </main>
       </div>

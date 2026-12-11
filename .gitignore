@@ -33,6 +33,8 @@ Cargo.lock.bak
 public/anatomy-models/
 
 # Personal Databases & Runtime Data
+models/DinoV3/*.onnx
+models/DinoV3/*.onnx_data
 data/*.db
 data/*.db-wal
 data/*.db-shm

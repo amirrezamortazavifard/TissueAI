@@ -213,3 +213,21 @@ pub fn roi_export_geojson(
 ) -> Result<String, String> {
     state.manager.export_geojson(slide_id.as_deref())
 }
+
+#[tauri::command]
+pub fn roi_import_geojson(
+    json_str: Option<String>,
+    file_path: Option<String>,
+    slide_id: Option<String>,
+    state: State<'_, RoiState>,
+) -> Result<Vec<RoiItem>, String> {
+    let raw = match (json_str, file_path) {
+        (Some(s), _) if !s.trim().is_empty() => s,
+        (_, Some(p)) => std::fs::read_to_string(&p)
+            .map_err(|e| format!("Failed to read GeoJSON file '{}': {}", p, e))?,
+        _ => return Err("Provide either json_str or file_path to import GeoJSON".to_string()),
+    };
+    let imported = state.manager.import_geojson(&raw, slide_id.as_deref())?;
+    state.persist();
+    Ok(imported)
+}

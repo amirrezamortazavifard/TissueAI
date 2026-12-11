@@ -334,9 +334,10 @@ impl RoiManager {
                 }),
             };
 
-            let properties = serde_json::json!({
+            let mut properties = serde_json::json!({
                 "id": item.id,
                 "name": item.name,
+                "objectType": "annotation",
                 "color": item.color,
                 "group_name": item.group_name,
                 "slide_id": item.slide_id,
@@ -346,9 +347,13 @@ impl RoiManager {
                 "tags": item.tags,
                 "measurements": item.measurements
             });
+            if let Some(ref cls) = item.class_name {
+                properties["classification"] = serde_json::json!({ "name": cls });
+            }
 
             features.push(serde_json::json!({
                 "type": "Feature",
+                "id": item.id,
                 "geometry": geometry_json,
                 "properties": properties
             }));
@@ -360,5 +365,121 @@ impl RoiManager {
         });
 
         serde_json::to_string_pretty(&fc).map_err(|e| e.to_string())
+    }
+
+    /// Import ROIs from QuPath / standard GeoJSON FeatureCollection
+    pub fn import_geojson(
+        &self,
+        json_str: &str,
+        slide_id: Option<&str>,
+    ) -> Result<Vec<RoiItem>, String> {
+        let root: serde_json::Value =
+            serde_json::from_str(json_str).map_err(|e| format!("Invalid GeoJSON: {}", e))?;
+        let features = root
+            .get("features")
+            .and_then(|f| f.as_array())
+            .ok_or_else(|| "GeoJSON must be a FeatureCollection with a 'features' array".to_string())?;
+
+        let mut imported = Vec::new();
+        for (idx, feat) in features.iter().enumerate() {
+            let geom = match feat.get("geometry") {
+                Some(g) => g,
+                None => continue,
+            };
+            let g_type = geom.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            let coords = match geom.get("coordinates") {
+                Some(c) => c,
+                None => continue,
+            };
+
+            let props = feat.get("properties");
+            let class_name = props
+                .and_then(|p| {
+                    p.get("classification")
+                        .and_then(|c| c.get("name"))
+                        .and_then(|n| n.as_str())
+                        .or_else(|| p.get("class_name").and_then(|n| n.as_str()))
+                        .or_else(|| p.get("label").and_then(|n| n.as_str()))
+                })
+                .map(|s| s.to_string());
+            let name = props
+                .and_then(|p| p.get("name").and_then(|n| n.as_str()))
+                .map(|s| s.to_string())
+                .or_else(|| class_name.clone())
+                .unwrap_or_else(|| format!("GeoJSON_ROI_{}", idx + 1));
+            let color = props
+                .and_then(|p| p.get("color").and_then(|c| c.as_str()))
+                .unwrap_or("#32D5E8")
+                .to_string();
+
+            let parse_pt = |arr: &serde_json::Value| -> Option<crate::roi::geometry::Point2D> {
+                let a = arr.as_array()?;
+                if a.len() >= 2 {
+                    Some(crate::roi::geometry::Point2D {
+                        x: a[0].as_f64()?,
+                        y: a[1].as_f64()?,
+                    })
+                } else {
+                    None
+                }
+            };
+
+            let shape_opt = match g_type {
+                "Point" => parse_pt(coords).map(|point| RoiShape::Point { point }),
+                "LineString" => coords.as_array().map(|arr| RoiShape::Polyline {
+                    points: arr.iter().filter_map(parse_pt).collect(),
+                }),
+                "MultiPoint" => coords.as_array().map(|arr| RoiShape::MultiPoint {
+                    points: arr.iter().filter_map(parse_pt).collect(),
+                }),
+                "Polygon" => coords
+                    .as_array()
+                    .and_then(|rings| rings.first())
+                    .and_then(|ring| ring.as_array())
+                    .map(|arr| {
+                        let mut points: Vec<_> = arr.iter().filter_map(parse_pt).collect();
+                        if points.len() > 2 && points.first() == points.last() {
+                            points.pop();
+                        }
+                        RoiShape::Polygon { points }
+                    }),
+                "MultiPolygon" => coords
+                    .as_array()
+                    .and_then(|polys| polys.first())
+                    .and_then(|rings| rings.as_array())
+                    .and_then(|rings| rings.first())
+                    .and_then(|ring| ring.as_array())
+                    .map(|arr| {
+                        let mut points: Vec<_> = arr.iter().filter_map(parse_pt).collect();
+                        if points.len() > 2 && points.first() == points.last() {
+                            points.pop();
+                        }
+                        RoiShape::Polygon { points }
+                    }),
+                _ => None,
+            };
+
+            if let Some(shape) = shape_opt {
+                let item = RoiItem {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name,
+                    shape,
+                    color,
+                    group_name: "GeoJSON Import".to_string(),
+                    slide_id: slide_id.map(|s| s.to_string()),
+                    class_id: None,
+                    class_name,
+                    is_visible: true,
+                    is_locked: false,
+                    parent_id: None,
+                    notes: None,
+                    tags: vec!["geojson".to_string()],
+                    measurements: None,
+                };
+                imported.push(self.add(item, None));
+            }
+        }
+
+        Ok(imported)
     }
 }

@@ -6,42 +6,45 @@ import { useLocation } from "react-router-dom";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppUpdaterStore } from "../../hooks/useAppUpdater";
 import { useAppSettings } from "../../hooks/useAppSettings";
+import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
+import { useJobStore } from "../../stores/job-store";
+import { useCaseContextStore } from "../../stores/case-context-store";
 import Logo from "../ui/Logo";
 import CommandPaletteModal from "./CommandPaletteModal";
 
-interface JobItem {
-  id?: string;
-  name?: string;
-  job_type?: string;
-  status?: string;
-  progress?: {
-    percentage?: number;
-    message?: string;
-  };
-}
+const WORKSPACE_LABELS: Record<string, string> = {
+  overview: "Overview",
+  clinical: "Clinical",
+  "slide-lab": "Slide Lab",
+  "ai-studio": "AI Studio",
+  visualization: "3D & Learning",
+  platform: "Platform",
+};
 
 const routeLabels: Record<string, string> = {
   "/": "Overview & Projects",
-  "/detection": "Cell Object Detection",
-  "/segmentation": "Tissue Segmentation",
-  "/color-analysis": "Stain & Color Deconvolution",
-  "/trainable": "Trainable Classifier",
-  "/multi-slide": "Multi-Slide Batch Processing",
-  "/editor": "Medical Image Editor",
-  "/spatial-analysis": "Spatial Analysis & Registration",
-  "/morphometry": "Morphometry & Branch Graph",
-  "/three": "3D Cellular Viewer",
+  "/workbench": "Slide Workbench",
+  "/detection": "Slide Workbench • Detection",
+  "/visual-intelligence": "Slide Workbench • Visual Intelligence",
+  "/segmentation": "Slide Workbench • Segmentation",
+  "/color-analysis": "Slide Workbench • Stain & Color",
+  "/editor": "Slide Workbench • Image Editor",
+  "/spatial-analysis": "Slide Workbench • Spatial & Registration",
+  "/morphometry": "Slide Workbench • Morphometry",
+  "/trainable": "Model Training & Classifier",
+  "/multi-slide": "Batch Processing",
+  "/three": "3D Cellular Studio",
   "/anatomy": "Anatomy 3D Atlas",
-  "/chat": "Agent Workspace & AI Chat",
-  "/llm": "AI Model & MCP Manager",
-  "/llm/chat": "Agent Workspace & AI Chat",
-  "/agent-workspace": "Agent Workspace & AI Chat",
-  "/mcp-settings": "AI Model & MCP Manager",
+  "/chat": "AI Copilot & WSI Chat",
+  "/llm": "Model & MCP Registry",
+  "/llm/chat": "AI Copilot & WSI Chat",
+  "/agent-workspace": "AI Copilot & WSI Chat",
+  "/mcp-settings": "Model & MCP Registry",
   "/settings": "Workstation Settings",
   "/help": "Help & Documentation",
   "/about": "About TissueAI",
   "/worklist": "Pathologist Worklist",
-  "/knowledge": "Pathology Knowledge Library",
+  "/knowledge": "Reference Library",
   "/ai-apps": "AI Application Registry",
 };
 
@@ -68,7 +71,11 @@ export default function Header() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [jobs, setJobs] = useState<JobItem[]>([]);
+  const jobs = useJobStore((s) => s.jobs);
+  const refreshJobs = useJobStore((s) => s.refreshJobs);
+  const cancelJob = useJobStore((s) => s.cancelJob);
+  const activeWorkspace = useWorkbenchContextStore((s) => s.activeWorkspace);
+  const activeCaseContext = useCaseContextStore((s) => s.activeContext);
   const notifRef = useRef<HTMLDivElement>(null);
   const { snapshot: updateSnap, openDialog: openUpdateDialog } = useAppUpdaterStore();
   const skippedVersion = useAppSettings((s) => s.settings.skipped_update_version);
@@ -98,15 +105,10 @@ export default function Header() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [location.pathname]);
 
-  // Poll jobs cleanly while popover is open or background jobs are running
+  // Poll jobs via shared useJobStore while popover is open or background jobs are running
   useEffect(() => {
-    const fetchJobs = () => {
-      invoke<JobItem[]>("job_list")
-        .then((list) => setJobs(Array.isArray(list) ? list : []))
-        .catch(() => {});
-    };
-    fetchJobs();
-    const timer = setInterval(fetchJobs, notifOpen ? 1500 : 5000);
+    void refreshJobs();
+    const timer = setInterval(() => void refreshJobs(), notifOpen ? 1500 : 5000);
 
     if (!notifOpen) {
       return () => clearInterval(timer);
@@ -122,7 +124,7 @@ export default function Header() {
       clearInterval(timer);
       document.removeEventListener("mousedown", onOutsideClick);
     };
-  }, [notifOpen]);
+  }, [notifOpen, refreshJobs]);
 
   const handleMinimize = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -177,14 +179,22 @@ export default function Header() {
         data-tauri-drag-region
         className="h-12 flex items-center justify-between px-5 border-b border-white/[0.07] bg-[#0B1220]/90 backdrop-blur-xl select-none shrink-0 z-20 relative"
       >
-        <div data-tauri-drag-region className="flex items-center gap-3">
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white/[0.03] border border-white/[0.07] shadow-sm">
+        <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white/[0.03] border border-white/[0.07] shadow-sm shrink-0">
             <Logo size={22} variant="full" animated />
           </div>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-[#8998AE] opacity-40">
+          <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[10px] font-semibold uppercase tracking-wider text-[#32D5E8] shrink-0">
+            {WORKSPACE_LABELS[activeWorkspace] || "Workspace"}
+          </span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-[#8998AE] opacity-40 shrink-0">
             <path d="m9 18 6-6-6-6" />
           </svg>
-          <span className="text-[12px] text-[#8998AE] font-medium tracking-wide">{pageLabel}</span>
+          <span className="text-[12px] text-[#E8EEF8] font-medium tracking-wide truncate">{pageLabel}</span>
+          {activeCaseContext && (
+            <span className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-md bg-[#32D5E8]/10 border border-[#32D5E8]/25 text-[10px] font-mono text-[#32D5E8] shrink-0">
+              Case {activeCaseContext.accessionNumber}
+            </span>
+          )}
         </div>
 
         <div data-tauri-drag-region="false" className="flex items-center gap-1.5 z-30 relative pointer-events-auto">
@@ -302,14 +312,7 @@ export default function Header() {
                         {j.id && (
                           <button
                             type="button"
-                            onClick={() => {
-                              invoke("job_cancel", { id: j.id }).catch(() => {});
-                              setJobs((prev) =>
-                                prev.map((item) =>
-                                  item.id === j.id ? { ...item, status: "cancelled" } : item
-                                )
-                              );
-                            }}
+                            onClick={() => void cancelJob(j.id!)}
                             className="px-1.5 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 text-[10px] text-red-400 shrink-0"
                             title="Cancel job"
                           >

@@ -1,5 +1,6 @@
+use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +22,7 @@ impl Default for TrainingSettings {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrainingResult {
     pub loss_history: Vec<f32>,
@@ -219,7 +221,7 @@ pub fn standardize_features(features: &[f32], means: &[f32], stds: &[f32]) -> Ve
 }
 
 pub fn initialize_mlp(feature_count: usize, num_classes: usize, hidden_layers: &[usize]) -> MlpModel {
-    let mut rng = rand::thread_rng();
+    let mut rng = StdRng::seed_from_u64(42);
     let mut weights = Vec::new();
     let mut biases = Vec::new();
 
@@ -336,7 +338,7 @@ pub fn train_epoch_with_optimizer(
     if samples.is_empty() {
         return (0.0, 0.0);
     }
-    let mut rng = rand::thread_rng();
+    let mut rng = StdRng::seed_from_u64(42);
     let num_layers = model.weights.len();
     let mut indices: Vec<usize> = (0..samples.len()).collect();
     indices.shuffle(&mut rng);
@@ -426,6 +428,7 @@ pub fn train_epoch_with_optimizer(
     (avg_loss, acc)
 }
 
+#[allow(dead_code)]
 pub fn train_model(
     model: &mut MlpModel,
     samples: &[TrainingSample],

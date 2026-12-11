@@ -1,5 +1,6 @@
+use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 use super::classifier::TrainingSample;
@@ -198,7 +199,18 @@ pub fn train_random_forest(
     n_trees: usize,
     max_depth: usize,
 ) -> RandomForestModel {
-    let mut rng = rand::thread_rng();
+    train_random_forest_seeded(samples, feature_count, num_classes, n_trees, max_depth, 42)
+}
+
+pub fn train_random_forest_seeded(
+    samples: &[TrainingSample],
+    feature_count: usize,
+    num_classes: usize,
+    n_trees: usize,
+    max_depth: usize,
+    seed: u64,
+) -> RandomForestModel {
+    let mut rng = StdRng::seed_from_u64(seed);
     let m_try = ((feature_count as f32).sqrt().round() as usize).clamp(1, feature_count.max(1));
     let mut trees = Vec::with_capacity(n_trees.max(1));
 

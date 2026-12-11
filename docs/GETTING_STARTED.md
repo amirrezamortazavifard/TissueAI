@@ -1,6 +1,6 @@
-# Getting Started with TissueAI v2.0.0
+# Getting Started with TissueAI v2.5.0
 
-Welcome to **TissueAI v2.0.0**, an offline-first Pathologist Workstation and computational digital pathology platform.
+Welcome to **TissueAI v2.5.0**, an offline-first Pathologist Workstation and computational digital pathology platform.
 
 ---
 

@@ -1,5 +1,6 @@
 pub mod ai_segmentation;
 mod commands;
+pub mod dinov3;
 pub mod export;
 pub mod hardware_id;
 pub mod histology;
@@ -80,8 +81,20 @@ use commands::trainable::{
 };
 
 use commands::ai_segmentation::{ai_stardist_decode, ai_stardist_to_rois, ai_wsi_plan_tiles};
-use commands::export::{export_rois_csv, export_rois_ome_xml};
-use commands::histology::{histo_deconvolve, histo_detect_tissue, histo_extract_morphometry};
+use commands::dinov3::{
+    dinov3_cache_stats, dinov3_clear_cache, dinov3_clear_index, dinov3_discover_tissue_regions,
+    dinov3_explore_features, dinov3_extract_features, dinov3_get_active_model,
+    dinov3_get_models_dir, dinov3_hover_similarity, dinov3_index_image, dinov3_list_models,
+    dinov3_load_image_preview, dinov3_load_model, dinov3_retrieve_similar,
+    dinov3_send_candidates_to_roi,
+    dinov3_set_models_dir, dinov3_similarity_search, dinov3_unload_model,
+    dinov3_wsi_similarity_search,
+};
+use commands::export::{export_rois_csv, export_rois_ome_xml, export_rois_tsv};
+use commands::histology::{
+    histo_deconvolve, histo_detect_tissue, histo_extract_morphometry, histo_macenko_normalize,
+    histo_score_nuclei_ihc,
+};
 use commands::image_processing::{
     proc_apply_adjustments, proc_apply_filter, proc_apply_threshold, proc_distance_transform,
     proc_watershed_segmentation,
@@ -111,9 +124,9 @@ use commands::registration::{
     reg_run_alignment_files, reg_save_aligned_image,
 };
 use commands::roi::{
-    roi_add, roi_boolean_operation, roi_clear, roi_delete, roi_export_geojson, roi_list,
-    roi_load_from_file, roi_measure, roi_measure_with_image, roi_redo, roi_save_to_file, roi_undo,
-    roi_update, RoiState,
+    roi_add, roi_boolean_operation, roi_clear, roi_delete, roi_export_geojson,
+    roi_import_geojson, roi_list, roi_load_from_file, roi_measure, roi_measure_with_image,
+    roi_redo, roi_save_to_file, roi_undo, roi_update, RoiState,
 };
 use commands::scientific_image::{
     sci_image_close_asset, sci_image_get_asset, sci_image_get_histogram, sci_image_get_pixel,
@@ -134,7 +147,7 @@ use commands::skeleton::{
     morph_watershed_analyze_file, skel_analyze_file, skel_analyze_graph, skel_thin_mask,
 };
 use commands::spatial_analysis::{
-    spatial_coloc_analyze_files, spatial_colocalization_analyze, spatial_colocalization_pdm,
+    spatial_biostats_compare, spatial_coloc_analyze_files, spatial_colocalization_analyze, spatial_colocalization_pdm,
     spatial_directionality_analyze, spatial_directionality_analyze_file,
     spatial_load_image_preview,
 };
@@ -1796,6 +1809,7 @@ pub fn run() {
         .manage(OnnxDownloadState::default())
         .manage(JobManagerState::default())
         .manage(TrainableState::default())
+        .manage(std::sync::Arc::new(dinov3::DinoV3State::default()))
         .manage(LlmAppState {
             config: Mutex::new(llm_config),
             server: server::new_server_state(),
@@ -1846,6 +1860,7 @@ pub fn run() {
             roi_measure_with_image,
             roi_boolean_operation,
             roi_export_geojson,
+            roi_import_geojson,
             roi_undo,
             roi_redo,
             roi_save_to_file,
@@ -1861,6 +1876,8 @@ pub fn run() {
             histo_detect_tissue,
             histo_deconvolve,
             histo_extract_morphometry,
+            histo_macenko_normalize,
+            histo_score_nuclei_ihc,
             // Job Engine & Background Processing (Phase 8 M8)
             job_list,
             job_get,
@@ -1868,6 +1885,27 @@ pub fn run() {
             // Export & Scientific Interoperability (Phase 9 M9)
             export_rois_ome_xml,
             export_rois_csv,
+            export_rois_tsv,
+            // DINOv3 Visual Intelligence Engine
+            dinov3_get_models_dir,
+            dinov3_set_models_dir,
+            dinov3_load_image_preview,
+            dinov3_list_models,
+            dinov3_load_model,
+            dinov3_unload_model,
+            dinov3_get_active_model,
+            dinov3_extract_features,
+            dinov3_similarity_search,
+            dinov3_hover_similarity,
+            dinov3_discover_tissue_regions,
+            dinov3_index_image,
+            dinov3_retrieve_similar,
+            dinov3_clear_index,
+            dinov3_explore_features,
+            dinov3_wsi_similarity_search,
+            dinov3_cache_stats,
+            dinov3_clear_cache,
+            dinov3_send_candidates_to_roi,
             // Image Processing & Scientific Filters (Phase 4)
             proc_apply_filter,
             proc_apply_adjustments,
@@ -1891,6 +1929,7 @@ pub fn run() {
             spatial_directionality_analyze,
             spatial_load_image_preview,
             spatial_coloc_analyze_files,
+            spatial_biostats_compare,
             spatial_directionality_analyze_file,
             // Skeletonization, Watershed Morphometry & Branch Graph Analysis (Phase 8)
             skel_thin_mask,

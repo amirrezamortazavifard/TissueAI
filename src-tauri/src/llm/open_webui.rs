@@ -875,7 +875,7 @@ impl OpenWebUIManager {
                     let versions = self.map_releases_to_versions(releases, &platform);
                     self.version_cache = versions.clone();
                     self.cache_timestamp = Some(Instant::now());
-                    if let Some(app) = app {
+                    if app.is_some() {
                         self.add_log_categorized(
                             &format!("Found {} compatible Python versions", versions.len()),
                             "success", "version_discovery", Some("check-circle".into()), true,
@@ -1411,7 +1411,7 @@ impl OpenWebUIManager {
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         // Phase 2: Detect Platform
-        let platform = self.detect_platform(&app).await.unwrap_or_else(|_| self.detect_platform_sync());
+        let _platform = self.detect_platform(&app).await.unwrap_or_else(|_| self.detect_platform_sync());
 
         // Phase 3: Validate Prereqs
         let _checks = self.validate_prerequisites(&app).await.unwrap_or_default();

@@ -110,6 +110,39 @@ impl Exporter {
         csv
     }
 
+    /// Export measurements to Tab-Separated Values (TSV) for R / Python / GraphPad Prism
+    pub fn export_measurements_tsv(rois: &[RoiItem]) -> String {
+        let mut tsv = String::from("id\tname\tclass_name\tarea_px\tarea_physical\tperimeter_px\tperimeter_physical\tcircularity\tunit\n");
+        for item in rois {
+            let (area_px, area_phys, perim_px, perim_phys, circ, unit) = if let Some(m) = &item.measurements {
+                (
+                    m.area_px.to_string(),
+                    format!("{:.4}", m.area_physical),
+                    m.perimeter_px.to_string(),
+                    format!("{:.4}", m.perimeter_physical),
+                    format!("{:.4}", m.circularity),
+                    m.unit_name.clone(),
+                )
+            } else {
+                (String::new(), String::new(), String::new(), String::new(), String::new(), "px".to_string())
+            };
+
+            tsv.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                item.id,
+                item.name.replace(['\t', '\n', '\r'], " "),
+                item.class_name.as_deref().unwrap_or("Unclassified").replace(['\t', '\n', '\r'], " "),
+                area_px,
+                area_phys,
+                perim_px,
+                perim_phys,
+                circ,
+                unit
+            ));
+        }
+        tsv
+    }
+
     /// Save content atomically to disk
     pub fn save_atomic(path: &Path, content: &str) -> Result<(), String> {
         let temp_path = path.with_extension("tmp");

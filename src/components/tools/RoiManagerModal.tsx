@@ -300,6 +300,52 @@ export function RoiManagerModal({ openModal, onClose, onChanged }: RoiManagerMod
     }
   };
 
+  const handleImportGeoJson = async () => {
+    try {
+      const selected = await open({
+        filters: [{ name: "QuPath / Standard GeoJSON", extensions: ["geojson", "json"] }],
+        multiple: false,
+      });
+      if (!selected || Array.isArray(selected)) return;
+      const imported = await invoke<unknown[]>("roi_import_geojson", {
+        filePath: selected,
+        slideId: null,
+      });
+      await refresh();
+      setStatusMsg(`Imported ${imported.length} ROI(s) from GeoJSON`);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleExportTsv = async () => {
+    try {
+      const path = await save({
+        filters: [{ name: "Tab-Separated Values", extensions: ["tsv", "txt"] }],
+        defaultPath: defaultExportPath(reportsDir, "rois.tsv"),
+      });
+      if (!path) return;
+      await invoke<string>("export_rois_tsv", { slideId: null, filePath: path });
+      setStatusMsg(`Exported TSV to ${path}`);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleExportOmeXml = async () => {
+    try {
+      const path = await save({
+        filters: [{ name: "OME-XML Annotations", extensions: ["ome.xml", "xml"] }],
+        defaultPath: defaultExportPath(reportsDir, "rois.ome.xml"),
+      });
+      if (!path) return;
+      await invoke<string>("export_rois_ome_xml", { slideId: null, filePath: path });
+      setStatusMsg(`Exported OME-XML to ${path}`);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
       <div className="w-full max-w-4xl max-h-[86vh] rounded-2xl bg-[#0B1220] border border-white/10 shadow-2xl flex flex-col overflow-hidden">
@@ -361,8 +407,17 @@ export function RoiManagerModal({ openModal, onClose, onChanged }: RoiManagerMod
           <button onClick={handleSaveRois} disabled={rois.length === 0} className="btn-glass !px-2.5 !py-1 !text-[11px] flex items-center gap-1 disabled:opacity-40">
             <Save size={12} /> Save
           </button>
+          <button onClick={handleImportGeoJson} className="btn-glass !px-2.5 !py-1 !text-[11px] flex items-center gap-1 text-[#20C997]" title="Import QuPath / Standard GeoJSON">
+            <FileJson size={12} /> Import GeoJSON
+          </button>
           <button onClick={handleExportGeoJson} disabled={rois.length === 0} className="btn-glass !px-2.5 !py-1 !text-[11px] flex items-center gap-1 text-[#32D5E8] disabled:opacity-40">
             <FileJson size={12} /> GeoJSON
+          </button>
+          <button onClick={handleExportTsv} disabled={rois.length === 0} className="btn-glass !px-2.5 !py-1 !text-[11px] flex items-center gap-1 text-[#8998AE] hover:text-white disabled:opacity-40">
+            TSV
+          </button>
+          <button onClick={handleExportOmeXml} disabled={rois.length === 0} className="btn-glass !px-2.5 !py-1 !text-[11px] flex items-center gap-1 text-[#8998AE] hover:text-white disabled:opacity-40">
+            OME-XML
           </button>
           <div className="flex-1" />
           <button onClick={refresh} className="btn-glass !px-2 !py-1 !text-[11px]" title="Refresh">

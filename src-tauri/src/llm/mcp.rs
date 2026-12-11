@@ -117,7 +117,7 @@ pub async fn mcp_restart_servers(
     let mut servers = state.servers.lock().map_err(|e| e.to_string())?;
 
     // Stop all existing servers
-    for (name, server_state) in servers.iter_mut() {
+    for (_name, server_state) in servers.iter_mut() {
         if server_state.connected {
             // Kill the process if it exists
             if let Some(pid) = server_state.pid {

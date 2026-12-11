@@ -1180,6 +1180,7 @@ pub fn predict_yolox_with_predictor(
     Ok(keep.into_iter().map(|i| all_boxes[i].clone()).collect())
 }
 
+#[allow(dead_code)]
 pub fn predict_yolox_image(
     model_path: &str,
     image_path: &str,

@@ -1,15 +1,15 @@
 1
 
 
-[![Release](https://img.shields.io/badge/release-v2.0.0-32D5E8.svg?style=flat-square)](https://github.com/amirrezamortazavifard/TissueAI/releases)
+[![Release](https://img.shields.io/badge/release-v2.5.0-32D5E8.svg?style=flat-square)](https://github.com/amirrezamortazavifard/TissueAI/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-v2-FFC107.svg?style=flat-square&logo=tauri)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-Native%20Core-DEA584.svg?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-CPU%20%2F%20DirectML-8B5CF6.svg?style=flat-square)](https://onnxruntime.ai/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg?style=flat-square&logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6.svg?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
-[![License](https://img.shields.io/badge/Research%20%26%20Educational-Use-blue.svg?style=flat-square)](#research-use--privacy)
+[![License: MIT](https://img.shields.io/badge/License-MIT-20C997.svg?style=flat-square)](./LICENSE)
 
-[Overview](#overview) • [What's New in v2.0.0](#whats-new-in-v200) • [Key Modules](#key-modules) • [ONNX Models](#dynamic--bundled-onnx-models) • [Documentation](#documentation) • [Installation & Build](#installation--build)
+[Overview](#overview) • [What's New in v2.5.0](#whats-new-in-v250) • [Key Modules](#key-modules) • [ONNX Models](#dynamic--bundled-onnx-models) • [Documentation](#documentation) • [Installation & Build](#installation--build)
 
 <br />
 
@@ -21,13 +21,19 @@
 
 ## Overview
 
-**TissueAI v2.0.0** is an offline-first desktop workstation engineered in **Rust**, **Tauri 2**, and **React 19** for pathologists, histology researchers, and biomedical laboratories. It unifies case-centric pathology workflows, pyramidal Whole Slide Imaging (WSI), dynamic ONNX neural detection, stain deconvolution, quantitative morphometry, on-device `Burn ML` training, interactive 3D cellular visualization, and an integrated local/cloud Pathology Copilot (`llama.cpp` + MCP) inside a single persistent workspace.
+**TissueAI v2.5.0** is an offline-first desktop workstation engineered in **Rust**, **Tauri 2**, and **React 19** for pathologists, histology researchers, and biomedical laboratories. It unifies case-centric pathology workflows, native multi-IFD pyramidal Whole Slide Imaging (WSI) with OME-XML calibration, dynamic ONNX neural detection, Macenko & Ruifrok stain deconvolution, nuclear-level IHC scoring, quantitative morphometry & biostatistics, on-device `Burn ML` + isolated Ultralytics YOLO training, interactive 3D cellular visualization, and an integrated local/cloud Pathology Copilot (`llama.cpp` + MCP) inside a single persistent workspace.
 
 Sensitive patient slides, case records, ROI annotations, and API credentials stay strictly local — ONNX models run locally (CPU or GPU/DirectML), while cloud API keys are stored encrypted inside your **OS Keyring**.
 
 ---
 
-## What's New in v2.0.0
+## What's New in v2.5.0
+
+- **Native Multi-IFD WSI Pyramids & OME-XML Calibration**: On-demand per-IFD pyramid decoding for `.svs` and `.tiff`/`.ome.tiff` slides (avoiding upfront full-resolution RAM loads) with automatic `PhysicalSizeX/Y` and `NominalMagnification` extraction.
+- **Macenko Stain Normalization & Nuclear-Level IHC Scoring**: Adaptive SVD/Jacobi optical-density H&E stain normalization (`histo_macenko_normalize`) plus per-nucleus DAB H-score and Allred scoring (`histo_score_nuclei_ihc`).
+- **Extended Morphometry & Biostatistics Engine**: Analytical 2nd-order central-moment `eccentricity`, `major_axis_px`, `minor_axis_px`, convex-hull `solidity`, plus `Welch's t-test`, `Mann-Whitney U`, and `Spearman rank correlation` (`spatial_biostats_compare`).
+- **QuPath GeoJSON Round-Trip & Lab Exports**: Full QuPath-compatible GeoJSON import/export (`objectType: "annotation"`, `classification`), `TSV`, `CSV`, and `OME-XML` annotation export, with deterministic `StdRng` seeding across ML training pipelines.
+- **Isolated Python/`uv` + YOLO11/12/26 Training Studio**: Automated isolated environment provisioning and ONNX export alongside native Rust `Burn ML` (`YOLOX` / `SSD` / `Random Forest` / `MLP`).
 
 - **Pathologist Worklist (`/worklist`)**: Organize cases across 8 operational views (`All`, `My / Recent`, `Received / Unassigned`, `In Review`, `Awaiting Tests / Stains`, `Draft Reports`, `Ready for Sign-out`, `Signed Out / Archived`), search, filter, sort, create synthetic demo cases, and archive non-destructively.
 - **Case Workspace (`/cases/:caseId`)**: Manage the full `PatientReference → Encounter → Case → Specimen → Part → Block → Slide → ImageAsset` hierarchy (zero-copy file references), track observations and ancillary studies, and launch any slide directly into existing analysis tools via the **Case Context Bridge**.

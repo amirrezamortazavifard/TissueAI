@@ -21,7 +21,9 @@ pub struct ExemplarBoxInput {
 /// Configuration for the built-in exemplar cell/object matcher.
 #[derive(Debug, Clone)]
 pub struct ExemplarSearchConfig {
+    #[allow(dead_code)]
     pub confidence_threshold: f32,
+    #[allow(dead_code)]
     pub nms_threshold: f32,
     pub raw_conf_floor: f32,
     pub rotation_invariant: bool,
@@ -446,6 +448,7 @@ fn score_window(planes: &ImagePlanes, x0: usize, y0: usize, tpl: &TemplateVarian
 /// Runs pure-Rust exemplar-based cell/object detection across the entire image.
 /// Returns all raw candidate boxes above `config.raw_conf_floor` in original image coordinates
 /// (center `x, y, width, height`) so live confidence & NMS re-filtering works seamlessly.
+#[allow(dead_code)]
 pub fn detect_by_exemplars(
     img: &DynamicImage,
     positive_boxes: &[ExemplarBoxInput],

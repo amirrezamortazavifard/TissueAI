@@ -904,46 +904,5 @@ pub fn build_ai_application_registry(models_dir: Option<&Path>) -> Vec<AiApplica
         }
     }
 
-    // Honest roadmap / planned specialist module boundaries (not installed)
-    let planned_specialties = [
-        ("breast-pathology", "Breast Pathology Suite", "Breast", "H&E, ER/PR/HER2/Ki-67 IHC"),
-        ("prostate-pathology", "Prostate Pathology Suite", "Prostate", "H&E, PIN4"),
-        ("gi-pathology", "Gastrointestinal Pathology Suite", "GI Tract", "H&E, Special Stains, MMR IHC"),
-        ("lung-pathology", "Pulmonary Pathology Suite", "Lung", "H&E, PD-L1, TTF-1"),
-        ("skin-pathology", "Dermatopathology Suite", "Skin", "H&E, Melan-A, SOX10"),
-        ("lymph-node-metastasis", "Lymph Node Metastasis Review", "Lymph Node", "H&E, Pan-CK"),
-        ("neuropathology", "Neuropathology Suite", "CNS / Brain", "H&E, GFAP, IDH1, Ki-67"),
-        ("renal-pathology", "Renal Pathology Suite", "Kidney", "H&E, PAS, Jones, IF, EM"),
-        ("gynecologic-pathology", "Gynecologic Pathology Suite", "GYN", "H&E, p16, p53"),
-        ("hematopathology", "Hematopathology Integrated Workspace", "Blood / Marrow", "Wright-Giemsa, Flow, Cytogenetics"),
-        ("cytopathology", "Cytopathology Suite (Bethesda-aware)", "Cytology / FNA", "Pap, Diff-Quik"),
-        ("bone-soft-tissue", "Bone & Soft Tissue Pathology", "Bone / Soft Tissue", "H&E, IHC, FISH"),
-        ("ihc-biomarker-quant", "IHC & Biomarker Quantification", "Multi-organ", "DAB / Multiplex IHC"),
-        ("molecular-pathology", "Molecular Pathology & NGS Viewer", "Molecular", "NGS / PCR / FISH"),
-        ("clinical-lab-integration", "Clinical Pathology Lab Context", "Clinical Lab", "CBC, Chemistry, Micro, Coag"),
-    ];
-
-    for (id, name, organ, stain) in planned_specialties {
-        manifests.push(AiApplicationManifest {
-            model_id: format!("planned-{}", id),
-            display_name: name.to_string(),
-            version: "roadmap".into(),
-            publisher: "TissueAI Roadmap".into(),
-            task_type: "specialist_module".into(),
-            status: "Not Installed".into(),
-            regulatory_label: "Planned (No Weights Installed)".into(),
-            intended_use: format!("Planned specialist workflow for {}.", organ),
-            non_intended_use: "Not implemented for diagnostic use; no model weights are installed.".into(),
-            supported_organs: vec![organ.to_string()],
-            supported_stains: vec![stain.to_string()],
-            input_format: "TBD".into(),
-            runtime_requirements: "Requires validated weights & domain adapter".into(),
-            file_path: None,
-            sha256: None,
-            license: "TBD".into(),
-            limitations: "Placeholder architecture boundary only; cannot execute inference.".into(),
-        });
-    }
-
     manifests
 }

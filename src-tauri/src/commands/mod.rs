@@ -1,4 +1,5 @@
 pub mod detection;
+pub mod dinov3;
 pub mod color_analysis;
 pub mod editor;
 pub mod three_d;

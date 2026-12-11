@@ -1171,7 +1171,8 @@ pub async fn seg_export_results(
                                 "coordinates": [coords]
                             },
                             "properties": {
-                                "objectType": "segmentation",
+                                "objectType": "annotation",
+                                "classification": { "name": r.label },
                                 "label": r.label,
                                 "area_px": r.area,
                                 "calculated_area": r.calculated_area_with_unit,

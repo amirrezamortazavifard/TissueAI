@@ -12,7 +12,9 @@ pub struct BBoxAnnotation {
 #[derive(Debug, Clone)]
 pub struct DetectionItem {
     pub image_path: String,
+    #[allow(dead_code)]
     pub image_width: u32,
+    #[allow(dead_code)]
     pub image_height: u32,
     pub bboxes: Vec<BBoxAnnotation>,
 }
@@ -39,6 +41,7 @@ impl DetectionDataset {
         self.items.is_empty()
     }
 
+    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -116,6 +119,7 @@ impl DetectionDataset {
     }
 
     /// Shuffled Train/Val/Test split with guarantees that non-empty small datasets still produce a valid train split.
+    #[allow(dead_code)]
     pub fn split_shuffled(
         &self,
         val_ratio: f32,

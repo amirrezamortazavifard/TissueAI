@@ -371,6 +371,7 @@ pub fn colorize_mask(mask: &[f32], width: usize, height: usize, threshold: f32) 
 }
 
 /// Create a masked pixel overlay with vibrance modulation.
+#[allow(dead_code)]
 pub fn create_masked_pixels(mask: &[f32], width: usize, height: usize, threshold: f32) -> Vec<u8> {
     let mut rgba = vec![0u8; width * height * 4];
     for i in 0..width * height {

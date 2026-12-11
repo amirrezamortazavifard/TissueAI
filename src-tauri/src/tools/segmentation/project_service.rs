@@ -118,43 +118,40 @@ impl SegmentationProjectService {
     }
 
     /// Get the absolute path to the source image of a project.
+    #[allow(dead_code)]
     pub fn get_source_image_path(&self, project: &SegmentationProject) -> PathBuf {
         PathBuf::from(&project.source_image_path)
     }
 
     /// Update display data based on current project results.
+    #[allow(dead_code)]
     pub fn update_display_data(project: &mut SegmentationProject) {
-        let mut object_count = 0;
-        let mut mode = String::new();
-        let mut summary = String::new();
-
-        if let Some(ref smart) = project.smart_segmentation_result {
-            mode = "Smart".to_string();
-            object_count = smart.detections.len();
-            summary = format!(
-                "Model: {}, {} objects detected",
-                smart.model_name, object_count
-            );
-        } else if let Some(ref threshold) = project.threshold_results {
-            mode = "Threshold".to_string();
-            object_count = threshold.results.len();
-            let avg_area: f64 = if object_count > 0 {
-                threshold.results.iter().map(|r| r.area).sum::<f64>() / object_count as f64
+        let (mode, object_count, summary) =
+            if let Some(ref smart) = project.smart_segmentation_result {
+                let count = smart.detections.len();
+                (
+                    "Smart".to_string(),
+                    count,
+                    format!("Model: {}, {} objects detected", smart.model_name, count),
+                )
+            } else if let Some(ref threshold) = project.threshold_results {
+                let count = threshold.results.len();
+                let avg_area: f64 = if count > 0 {
+                    threshold.results.iter().map(|r| r.area).sum::<f64>() / count as f64
+                } else {
+                    0.0
+                };
+                (
+                    "Threshold".to_string(),
+                    count,
+                    format!("{} objects, avg area: {:.1} px²", count, avg_area),
+                )
+            } else if let Some(ref manual) = project.manual_polygons {
+                let count = manual.len();
+                ("Manual".to_string(), count, format!("{} manual polygons", count))
             } else {
-                0.0
+                ("New".to_string(), 0, "No analysis performed".to_string())
             };
-            summary = format!(
-                "{} objects, avg area: {:.1} px²",
-                object_count, avg_area
-            );
-        } else if let Some(ref manual) = project.manual_polygons {
-            mode = "Manual".to_string();
-            object_count = manual.len();
-            summary = format!("{} manual polygons", object_count);
-        } else {
-            mode = "New".to_string();
-            summary = "No analysis performed".to_string();
-        }
 
         project.display_data = ProjectDisplayData {
             mode,

@@ -256,8 +256,8 @@ pub fn proc_apply_threshold(
         .as_ref()
         .ok_or_else(|| "Parent buffer not loaded".to_string())?;
 
-    let width = parent.dimensions.width as usize;
-    let height = parent.dimensions.height as usize;
+    let _width = parent.dimensions.width as usize;
+    let _height = parent.dimensions.height as usize;
 
     let grayscale_bytes: Vec<u8> = match buffer {
         TypedPixelBuffer::U8(v) => v.clone(),

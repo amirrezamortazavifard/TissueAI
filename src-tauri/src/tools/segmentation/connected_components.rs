@@ -15,6 +15,7 @@ pub struct ComponentInfo {
     pub bounding_y: i32,
     pub bounding_width: i32,
     pub bounding_height: i32,
+    #[allow(dead_code)]
     pub pixel_positions: Vec<(usize, usize)>,
 }
 
@@ -156,6 +157,7 @@ fn analyze_component(
 }
 
 /// Convert ComponentInfo to ThresholdResultItem with real-world area conversion.
+#[allow(dead_code)]
 pub fn components_to_results(
     components: &[ComponentInfo],
     pixels_per_unit: f64,

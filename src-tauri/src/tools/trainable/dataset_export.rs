@@ -64,8 +64,10 @@ fn shuffle_and_split<T: Clone>(
     train_r: f32,
     val_r: f32,
 ) -> (Vec<T>, Vec<T>, Vec<T>) {
+    use rand::rngs::StdRng;
     use rand::seq::SliceRandom;
-    let mut rng = rand::thread_rng();
+    use rand::SeedableRng;
+    let mut rng = StdRng::seed_from_u64(42);
     items.shuffle(&mut rng);
 
     let n = items.len();

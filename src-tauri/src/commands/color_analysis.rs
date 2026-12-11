@@ -1,12 +1,11 @@
 use std::collections::VecDeque;
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use base64::Engine;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageEncoder, ImageFormat, Rgb, RgbImage};
+use image::{ImageEncoder, ImageFormat, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -21,6 +20,7 @@ const MAX_COLOR_DIM: u32 = 1600;
 
 #[derive(Clone)]
 pub struct ColorHistoryItem {
+    #[allow(dead_code)]
     pub description: String,
     pub width: u32,
     pub height: u32,
@@ -233,14 +233,6 @@ pub struct ColorPixelInspection {
 }
 
 #[inline]
-fn color_distance(c1: Rgb<u8>, c2: Rgb<u8>) -> f64 {
-    let dr = c1[0] as f64 - c2[0] as f64;
-    let dg = c1[1] as f64 - c2[1] as f64;
-    let db = c1[2] as f64 - c2[2] as f64;
-    (dr * dr + dg * dg + db * db).sqrt()
-}
-
-#[inline]
 fn color_distance_sq(c1: Rgb<u8>, c2: Rgb<u8>) -> f64 {
     let dr = c1[0] as f64 - c2[0] as f64;
     let dg = c1[1] as f64 - c2[1] as f64;
@@ -250,26 +242,6 @@ fn color_distance_sq(c1: Rgb<u8>, c2: Rgb<u8>) -> f64 {
 
 fn rgb_to_hex(r: u8, g: u8, b: u8) -> String {
     format!("#{:02X}{:02X}{:02X}", r, g, b)
-}
-
-fn average_color(pixels: &[Rgb<u8>]) -> Rgb<u8> {
-    if pixels.is_empty() {
-        return Rgb([0, 0, 0]);
-    }
-    let mut total_r: u64 = 0;
-    let mut total_g: u64 = 0;
-    let mut total_b: u64 = 0;
-    for p in pixels {
-        total_r += p[0] as u64;
-        total_g += p[1] as u64;
-        total_b += p[2] as u64;
-    }
-    let n = pixels.len() as u64;
-    Rgb([
-        (total_r / n) as u8,
-        (total_g / n) as u8,
-        (total_b / n) as u8,
-    ])
 }
 
 fn blend(c1: Rgb<u8>, c2: Rgb<u8>, amount: f64) -> Rgb<u8> {
@@ -468,6 +440,7 @@ fn point_in_any_roi(x: f64, y: f64, rois: &[ColorRoiRegion]) -> bool {
 }
 
 /// Deterministic K-Means++ clustering over a subset of active pixel indices in RGB, LAB, or HSV space.
+#[allow(dead_code)]
 pub fn run_kmeans_plusplus(
     raw: &[u8],
     active_indices: &[usize],

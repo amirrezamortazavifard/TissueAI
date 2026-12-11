@@ -284,6 +284,42 @@ pub async fn spatial_directionality_analyze_file(
     .map_err(|e| format!("Task join error: {e}"))?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BiostatisticsComparisonResponse {
+    pub group_a_stats: crate::spatial_analysis::DescriptiveStats,
+    pub group_b_stats: crate::spatial_analysis::DescriptiveStats,
+    pub welch_t: crate::spatial_analysis::HypothesisTestResult,
+    pub mann_whitney: crate::spatial_analysis::HypothesisTestResult,
+    pub spearman: Option<crate::spatial_analysis::CorrelationResult>,
+}
+
+#[tauri::command]
+pub fn spatial_biostats_compare(
+    group_a: Vec<f64>,
+    group_b: Vec<f64>,
+) -> Result<BiostatisticsComparisonResponse, String> {
+    use crate::spatial_analysis::BiostatisticsEngine;
+    let group_a_stats =
+        BiostatisticsEngine::descriptive_stats(&group_a).ok_or("Group A is empty")?;
+    let group_b_stats =
+        BiostatisticsEngine::descriptive_stats(&group_b).ok_or("Group B is empty")?;
+    let welch_t = BiostatisticsEngine::welch_t_test(&group_a, &group_b)?;
+    let mann_whitney = BiostatisticsEngine::mann_whitney_u(&group_a, &group_b)?;
+    let spearman = if group_a.len() == group_b.len() && group_a.len() >= 3 {
+        BiostatisticsEngine::spearman_correlation(&group_a, &group_b).ok()
+    } else {
+        None
+    };
+
+    Ok(BiostatisticsComparisonResponse {
+        group_a_stats,
+        group_b_stats,
+        welch_t,
+        mann_whitney,
+        spearman,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

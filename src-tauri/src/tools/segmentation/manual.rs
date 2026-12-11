@@ -132,6 +132,7 @@ pub fn rgba_to_grayscale(pixels: &[u8], width: usize, height: usize) -> Vec<u8> 
 }
 
 /// Convert RGBA pixels to HSV for each pixel.
+#[allow(dead_code)]
 pub fn rgba_to_hsv(pixels: &[u8], width: usize, height: usize) -> Vec<(u8, u8, u8)> {
     let mut hsv_vec = Vec::with_capacity(width * height);
     for i in 0..width * height {

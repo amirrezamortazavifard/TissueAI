@@ -31,6 +31,7 @@ pub struct ThresholdResultItem {
     pub calculated_area_with_unit: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SegmentationItemInfo {
     pub index: usize,
@@ -73,6 +74,7 @@ impl Default for CalibrationGridSettings {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Measurement {
     pub start_x: f64,
@@ -147,6 +149,7 @@ pub struct HsvRanges {
     pub v_max: u8,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageSize {
     pub width: u32,
@@ -175,6 +178,7 @@ pub struct GridMarker {
     pub color: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaskResult {
     pub mask: Vec<f32>,
@@ -193,6 +197,7 @@ pub struct ContourSegment {
     pub y2: f64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YoloSegResult {
     pub detections: Vec<SmartDetection>,
@@ -215,6 +220,7 @@ pub enum MorphologyOperation {
     Close,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SamModelType {
     Mobile,

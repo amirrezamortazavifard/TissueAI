@@ -6,65 +6,45 @@ import {
   Home,
   Bot,
   Microscope,
-  Layers,
-  Palette,
-  BrainCircuit,
-  Beaker,
-  Compass,
-  Network,
   Cpu,
-  Puzzle,
-  Heart,
   Settings,
-  HelpCircle,
-  Cloud,
-  Download,
-  HardDrive,
   FolderOpen,
   ArrowRight,
   X,
-  ClipboardList,
-  BookOpen,
-  LayoutGrid,
+  Terminal,
 } from "lucide-react";
+import { APP_COMMANDS, type AppCommand } from "../../lib/commandRegistry";
+import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
 
 interface PaletteItem {
   id: string;
   label: string;
   subtitle: string;
-  category: "Workspaces" | "Model & MCP" | "System" | "Recent Project";
+  category: string;
+  keywords?: string[];
+  shortcut?: string;
   route?: string;
   dirPath?: string;
+  actionId?: AppCommand["actionId"];
   icon: React.ReactNode;
 }
 
-const STATIC_ITEMS: PaletteItem[] = [
-  { id: "home", label: "Overview & Projects", subtitle: "Home dashboard, hardware telemetry & cases", category: "Workspaces", route: "/", icon: <Home size={15} /> },
-  { id: "worklist", label: "Pathologist Worklist", subtitle: "Case-centric worklist, specimens, slides & report drafts", category: "Workspaces", route: "/worklist", icon: <ClipboardList size={15} /> },
-  { id: "knowledge", label: "Pathology Knowledge Library", subtitle: "WHO/IARC, CAP, ICCR, DICOM, FHIR & OpenSlide source registry", category: "Workspaces", route: "/knowledge", icon: <BookOpen size={15} /> },
-  { id: "ai-apps", label: "AI Application Registry", subtitle: "Installed pathology models, intended use & specialist roadmap", category: "Workspaces", route: "/ai-apps", icon: <LayoutGrid size={15} /> },
-  { id: "agent", label: "Agent Workspace & AI Chat", subtitle: "Unified WSI slide inspector + multimodal chat", category: "Workspaces", route: "/agent-workspace", icon: <Bot size={15} /> },
-  { id: "detection", label: "Cell Object Detection", subtitle: "ONNX / YOLOX detection with tiling & ROI export", category: "Workspaces", route: "/detection", icon: <Microscope size={15} /> },
-  { id: "segmentation", label: "Tissue Segmentation", subtitle: "Semantic masks, thresholding & region stats", category: "Workspaces", route: "/segmentation", icon: <Layers size={15} /> },
-  { id: "color", label: "Stain & Color Deconvolution", subtitle: "H&E / DAB stain separation & spectral analysis", category: "Workspaces", route: "/color-analysis", icon: <Palette size={15} /> },
-  { id: "trainable", label: "Trainable Classifier", subtitle: "Interactive annotation & custom model training", category: "Workspaces", route: "/trainable", icon: <BrainCircuit size={15} /> },
-  { id: "multislide", label: "Multi-Slide Batch Processing", subtitle: "Batch slide execution & CSV exports", category: "Workspaces", route: "/multi-slide", icon: <Layers size={15} /> },
-  { id: "editor", label: "Medical Image Editor", subtitle: "27 interactive canvas & layer tools", category: "Workspaces", route: "/editor", icon: <BrainCircuit size={15} /> },
-  { id: "spatial", label: "Spatial Analysis & Registration", subtitle: "Colocalization (PCC/Manders) & alignment", category: "Workspaces", route: "/spatial-analysis", icon: <Compass size={15} /> },
-  { id: "morphometry", label: "Morphometry & Research Reports", subtitle: "Branch skeleton graphs & synoptic reports", category: "Workspaces", route: "/morphometry", icon: <Network size={15} /> },
-  { id: "three", label: "3D Cellular Viewer", subtitle: "WebGL cellular models, gizmos, section cut & µm ruler", category: "Workspaces", route: "/three", icon: <Beaker size={15} /> },
-  { id: "anatomy", label: "Anatomy 3D Atlas", subtitle: "Interactive 3D anatomical organs & hotspots", category: "Workspaces", route: "/anatomy", icon: <Heart size={15} /> },
-  { id: "llm-remote", label: "Cloud API Providers", subtitle: "OpenAI, Gemini, Anthropic, Groq keys & connectivity tests", category: "Model & MCP", route: "/llm?tab=remote", icon: <Cloud size={15} /> },
-  { id: "llm-installed", label: "Local GGUF Models", subtitle: "Manage downloaded GGUF weights & VRAM fit", category: "Model & MCP", route: "/llm?tab=installed", icon: <HardDrive size={15} /> },
-  { id: "llm-browse", label: "Browse HuggingFace Hub", subtitle: "Search & download GGUF models", category: "Model & MCP", route: "/llm?tab=browse", icon: <Download size={15} /> },
-  { id: "llm-onnx", label: "Pathology ONNX Models", subtitle: "Inspect .onnx weights, classes & CPU/GPU EP", category: "Model & MCP", route: "/llm?tab=pathology", icon: <Microscope size={15} /> },
-  { id: "llm-mcp", label: "MCP Servers", subtitle: "Model Context Protocol integrations & JSON import", category: "Model & MCP", route: "/llm?tab=mcp", icon: <Puzzle size={15} /> },
-  { id: "llm-engine", label: "Local llama.cpp Engine", subtitle: "Configure GPU offload, context & sampling", category: "Model & MCP", route: "/llm?tab=local", icon: <Cpu size={15} /> },
-  { id: "llm-monitoring", label: "LAN & Usage Monitoring", subtitle: "Web server users, sessions, tokens & CPU telemetry", category: "Model & MCP", route: "/llm/monitoring", icon: <Cpu size={15} /> },
-  { id: "llm-runtime-settings", label: "Open WebUI & Python Runtime", subtitle: "Manage embedded Python & WebUI server", category: "Model & MCP", route: "/llm/settings", icon: <Settings size={15} /> },
-  { id: "settings", label: "Workstation Settings", subtitle: "Theme, inference defaults & directories", category: "System", route: "/settings", icon: <Settings size={15} /> },
-  { id: "help", label: "Help & Documentation", subtitle: "Keyboard shortcuts & user guide", category: "System", route: "/help", icon: <HelpCircle size={15} /> },
-];
+function iconForCategory(cat: AppCommand["category"]) {
+  switch (cat) {
+    case "Workspaces":
+      return <Home size={15} />;
+    case "Slide Workbench":
+      return <Microscope size={15} />;
+    case "AI & Models":
+      return <Bot size={15} />;
+    case "Tools & Actions":
+      return <Terminal size={15} />;
+    case "System":
+      return <Settings size={15} />;
+    default:
+      return <Cpu size={15} />;
+  }
+}
 
 interface CommandPaletteModalProps {
   open: boolean;
@@ -77,18 +57,27 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
+  const setRoiManagerOpen = useWorkbenchContextStore((s) => s.setRoiManagerOpen);
+  const jobsDrawerOpen = useWorkbenchContextStore((s) => s.jobsDrawerOpen);
+  const setJobsDrawerOpen = useWorkbenchContextStore((s) => s.setJobsDrawerOpen);
+
   const recentProjects = useMemo<PaletteItem[]>(() => {
     try {
       const raw = localStorage.getItem("tissueai_recent_projects");
       if (!raw) return [];
-      const parsed = JSON.parse(raw) as Array<{ id: string; name: string; dir_path?: string; image_count?: number }>;
+      const parsed = JSON.parse(raw) as Array<{
+        id: string;
+        name: string;
+        dir_path?: string;
+        image_count?: number;
+      }>;
       return parsed
         .filter((p) => p.dir_path)
         .map((p) => ({
           id: `proj-${p.id}`,
           label: `Open Project: ${p.name}`,
           subtitle: `${p.image_count ?? 0} slides • ${p.dir_path}`,
-          category: "Recent Project" as const,
+          category: "Recent Project",
           dirPath: p.dir_path,
           icon: <FolderOpen size={15} className="text-[#32D5E8]" />,
         }));
@@ -97,7 +86,26 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
     }
   }, [open]);
 
-  const items = useMemo(() => [...recentProjects, ...STATIC_ITEMS], [recentProjects]);
+  const commandItems = useMemo<PaletteItem[]>(
+    () =>
+      APP_COMMANDS.map((cmd) => ({
+        id: cmd.id,
+        label: cmd.label,
+        subtitle: cmd.description,
+        category: cmd.category,
+        keywords: cmd.keywords,
+        shortcut: cmd.shortcut,
+        route: cmd.route,
+        actionId: cmd.actionId,
+        icon: iconForCategory(cmd.category),
+      })),
+    []
+  );
+
+  const items = useMemo(
+    () => [...recentProjects, ...commandItems],
+    [recentProjects, commandItems]
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -106,7 +114,8 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.subtitle.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
+        item.category.toLowerCase().includes(q) ||
+        (item.keywords?.some((kw) => kw.toLowerCase().includes(q)) ?? false)
     );
   }, [items, query]);
 
@@ -131,6 +140,18 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
         /* ignore */
       }
       navigate("/");
+      return;
+    }
+    if (item.actionId === "open-roi-manager") {
+      setRoiManagerOpen(true);
+      return;
+    }
+    if (item.actionId === "toggle-jobs-drawer") {
+      setJobsDrawerOpen(!jobsDrawerOpen);
+      return;
+    }
+    if (item.actionId === "save-project") {
+      window.dispatchEvent(new CustomEvent("app:save-shortcut"));
       return;
     }
     if (item.route) {
@@ -171,10 +192,10 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
                 setActiveIndex((i) => Math.max(0, i - 1));
               } else if (e.key === "Enter" && filtered[activeIndex]) {
                 e.preventDefault();
-                executeItem(filtered[activeIndex]);
+                void executeItem(filtered[activeIndex]);
               }
             }}
-            placeholder="Jump to workspace, model tab, MCP, or recent project…"
+            placeholder="Run command, jump to workspace, workbench tool, model tab, or project…"
             className="flex-1 bg-transparent text-sm text-[#E8EEF8] placeholder:text-[#607085] outline-none"
           />
           <button
@@ -189,7 +210,7 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
         <div className="max-h-[380px] overflow-y-auto p-2 space-y-1">
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-xs text-[#607085]">
-              No matching workspaces or settings.
+              No matching commands, workspaces, or projects.
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -199,7 +220,7 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
                   key={item.id}
                   type="button"
                   onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => executeItem(item)}
+                  onClick={() => void executeItem(item)}
                   className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors"
                   style={{
                     background: selected ? "rgba(50, 213, 232, 0.12)" : "transparent",
@@ -220,6 +241,11 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    {item.shortcut && (
+                      <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#8998AE]">
+                        {item.shortcut}
+                      </kbd>
+                    )}
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.05] text-[#8998AE]">
                       {item.category}
                     </span>
@@ -232,7 +258,7 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
         </div>
 
         <div className="px-4 py-2 border-t border-white/[0.06] flex items-center justify-between text-[10px] font-mono text-[#607085]">
-          <span>↑↓ Navigate • Enter Open</span>
+          <span>↑↓ Navigate • Enter Execute</span>
           <span>Ctrl+P / Esc Close</span>
         </div>
       </div>

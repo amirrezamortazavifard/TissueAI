@@ -26,7 +26,7 @@ import {
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
-import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
+import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
 import { defaultExportPath } from "../../lib/exportPath";
 import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import DetectionViewport, { DetectionViewportHandle } from "./detection/DetectionViewport";
@@ -341,7 +341,7 @@ export default function Detection() {
             ? { ...info, mpp_x: fallbackUm, mpp_y: fallbackUm, is_calibrated: true }
             : info;
         setImageInfo(normalizedInfo);
-        useWorkbenchContextStore.getState().setActiveImagePath(path);
+        notifyDocumentOpenedRef.current(path);
         setDetections([]);
         setRawCandidateCount(0);
         setHasRunAnalysis(false);
@@ -386,7 +386,7 @@ export default function Detection() {
             ? { ...info, mpp_x: fallbackUm, mpp_y: fallbackUm, is_calibrated: true }
             : info;
         setImageInfo(normalizedInfo);
-        useWorkbenchContextStore.getState().setActiveImagePath(initialSession.imagePath ?? null);
+        notifyDocumentOpenedRef.current(initialSession.imagePath ?? "");
       })
       .catch(() => { })
       .finally(() => {
@@ -463,44 +463,22 @@ export default function Detection() {
   ]);
 
   // Auto-load slide when navigated from Home quick-slide launcher or Case Workspace
+  const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
+  const { notifyDocumentOpened } = useActiveDocumentSync(
+    imageInfo?.file_path ?? null,
+    loadImageByPath
+  );
+  notifyDocumentOpenedRef.current = notifyDocumentOpened;
+
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
-  const workbenchImagePath = useWorkbenchContextStore((s) => s.activeImagePath);
-  const lastLoadedCaseImageRef = useRef<string | null>(initialSession.imagePath ?? null);
   const lastNavSlideRef = useRef<string | null>(null);
   useEffect(() => {
     const state = location.state as { slidePath?: string } | null;
     if (state?.slidePath && lastNavSlideRef.current !== state.slidePath) {
       lastNavSlideRef.current = state.slidePath;
       loadImageByPath(state.slidePath);
-    } else if (
-      !state?.slidePath &&
-      activeCaseContext?.imagePath &&
-      lastLoadedCaseImageRef.current !== activeCaseContext.imagePath
-    ) {
-      lastLoadedCaseImageRef.current = activeCaseContext.imagePath;
-      loadImageByPath(activeCaseContext.imagePath);
-    } else if (
-      !state?.slidePath &&
-      !activeCaseContext?.imagePath &&
-      workbenchImagePath &&
-      lastLoadedCaseImageRef.current !== workbenchImagePath
-    ) {
-      lastLoadedCaseImageRef.current = workbenchImagePath;
-      loadImageByPath(workbenchImagePath);
     }
-  }, [location.state, activeCaseContext?.imagePath, workbenchImagePath, loadImageByPath]);
-
-  useEffect(() => {
-    const onWorkbenchLoad = (ev: Event) => {
-      const p = (ev as CustomEvent<{ path?: string }>).detail?.path;
-      if (p) {
-        lastLoadedCaseImageRef.current = p;
-        loadImageByPath(p);
-      }
-    };
-    window.addEventListener("workbench:load-image", onWorkbenchLoad);
-    return () => window.removeEventListener("workbench:load-image", onWorkbenchLoad);
-  }, [loadImageByPath]);
+  }, [location.state, loadImageByPath]);
 
   // Subscribe to backend detection tile/template progress events
   useEffect(() => {

@@ -28,8 +28,11 @@ export function BottomStatusJobs() {
   const { settings } = useAppSettings();
 
   const jobs = useJobStore((s) => s.jobs);
+  const jobsError = useJobStore((s) => s.lastError);
   const refreshJobs = useJobStore((s) => s.refreshJobs);
   const cancelJob = useJobStore((s) => s.cancelJob);
+  const registerPollingConsumer = useJobStore((s) => s.registerPollingConsumer);
+  const setFastPolling = useJobStore((s) => s.setFastPolling);
 
   const roiManagerOpen = useWorkbenchContextStore((s) => s.roiManagerOpen);
   const setRoiManagerOpen = useWorkbenchContextStore((s) => s.setRoiManagerOpen);
@@ -47,6 +50,14 @@ export function BottomStatusJobs() {
   });
 
   useEffect(() => {
+    return registerPollingConsumer("bottom-status");
+  }, [registerPollingConsumer]);
+
+  useEffect(() => {
+    setFastPolling("bottom-status", jobsDrawerOpen);
+  }, [jobsDrawerOpen, setFastPolling]);
+
+  useEffect(() => {
     let isMounted = true;
 
     const pollStatus = async () => {
@@ -58,8 +69,6 @@ export function BottomStatusJobs() {
       } catch {
         /* ignore */
       }
-
-      void refreshJobs();
 
       try {
         const rois: unknown[] = await invoke("roi_list", { slideId: null });
@@ -81,12 +90,12 @@ export function BottomStatusJobs() {
     };
 
     pollStatus();
-    const interval = setInterval(pollStatus, jobsDrawerOpen ? 2000 : 8000);
+    const interval = setInterval(pollStatus, 8000);
     return () => {
       isMounted = false;
       clearInterval(interval);
     };
-  }, [jobsDrawerOpen, refreshJobs]);
+  }, []);
 
   const activeFileName = activeImagePath
     ? activeImagePath.split(/[/\\]/).pop() || activeImagePath
@@ -129,6 +138,11 @@ export function BottomStatusJobs() {
           </div>
 
           <div className="overflow-y-auto space-y-1.5 pr-1 scrollbar-thin">
+            {jobsError && (
+              <div className="px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-[11px] text-red-400">
+                Job status error: {jobsError}
+              </div>
+            )}
             {jobs.length === 0 ? (
               <div className="py-4 text-center text-xs text-[#607085]">
                 No background jobs recorded in this session.

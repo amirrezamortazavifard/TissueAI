@@ -1,62 +1,57 @@
-# TissueAI Workbench Redesign Implementation Report
+# TissueAI Workbench Architecture Repair & Implementation Report
 
 ## 1. Summary of Changes
-TissueAI has been refactored from a flat collection of 18+ top-level sidebar tool routes into a **Workspace-centric, IDE-style, Context-aware Digital Pathology Workbench** while preserving **100% of existing features, routes, parameters, and Rust backend services**.
+Following the initial Workspace-centric redesign, a targeted architecture repair pass was completed to eliminate split context state, duplicate polling, scattered shortcuts, worklist filter gaps, and missing integration test coverage — while preserving **100% of existing features, algorithms, legacy routes, and Rust backend services**.
 
-Key architectural upgrades implemented:
-1. **Semantic Collapsible Navigation (`src/components/Layout/Sidebar.tsx`)**:
-   - Reorganized top-level navigation into 6 semantic groups: **Overview**, **Clinical**, **Slide Lab**, **AI Studio**, **Visualization & Learning**, and **Platform**.
-   - Added persisted group collapse/expand state (`ui:sidebar_collapsed_groups`) and contextual **Active Case** entry in the Clinical group when `useCaseContextStore.activeContext` is set.
-2. **Unified Slide Workbench (`src/components/tools/SlideWorkbench.tsx`)**:
-   - Consolidated the 7 single-slide analysis tools (`detection`, `visual-intelligence`, `segmentation`, `color-analysis`, `morphometry`, `spatial-analysis`, `editor`) under `/workbench` with a collapsible Left Tool Rail, shared **Workbench Context Bar** (Active Tool, Active Case, Active Slide filename, Open Slide, Shared ROI Manager, AI Copilot), and lazy-mounted tool workspace.
-   - Preserved 100% of legacy routes (`/detection`, `/visual-intelligence`, `/segmentation`, `/color-analysis`, `/editor`, `/spatial-analysis`, `/morphometry`) by mounting `SlideWorkbench` with `defaultTool` so deep links and `location.state` continue to work without breakage.
-3. **Shared Workbench Context & Cross-Tool Slide Continuity (`src/stores/workbench-context-store.ts`)**:
-   - Tracks `activeWorkspace`, `activeToolId`, `activeImagePath`, `selectedRoiId`, `activeModelId`, `lastAnalysisRun`, `jobsDrawerOpen`, and `roiManagerOpen`.
-   - Wired `Detection.tsx`, `Segmentation.tsx`, and `ColorAnalysis.tsx` to update `activeImagePath` on image load and respond to `workbench:load-image` events.
-4. **Unified Command Registry & Command Palette (`src/lib/commandRegistry.ts`, `src/components/Layout/CommandPaletteModal.tsx`)**:
-   - Centralized all workspace, workbench tool, AI Studio, system, and action commands (`open-roi-manager`, `toggle-jobs-drawer`, `save-project`) into `APP_COMMANDS`, searchable via `Ctrl+P` / `Ctrl+K`.
-   - Added `Ctrl+Shift+R` global shortcut in `src/App.tsx` to toggle the Shared ROI Manager.
-5. **Centralized Background Job Store & Expandable Activity Drawer (`src/stores/job-store.ts`, `src/components/Layout/BottomStatusJobs.tsx`, `src/components/Layout/Header.tsx`)**:
-   - Eliminated duplicate `job_list` polling between `Header.tsx` and `BottomStatusJobs.tsx`.
-   - Added an expandable **Background Jobs & Activity Drawer** in `BottomStatusJobs.tsx` showing queued, running, completed, failed, and cancelled jobs with real progress bars, error details, and `job_cancel` (`{ id }`) support.
-6. **Memory-Safe Layout Lifecycle (`src/components/Layout/MainLayout.tsx`)**:
-   - Stopped retaining every visited heavy WebGL/Canvas/WSI route mounted in DOM forever; only `/agent-workspace` is preserved across route switches while heavy viewers (`ThreeViewer`, `AnatomyApp`, `Editor`, etc.) unmount cleanly when navigating away, with their state persisted in `workspaceSession` and Zustand stores.
+Key repairs implemented:
+1. **Single Source of Truth for Active Document Context (`P0`)**:
+   - Upgraded `src/stores/workbench-context-store.ts` with an explicit `ActiveDocumentContext` model (`documentId`, `imagePath`, `sourceType: "standalone" | "clinical" | "research"`, `clinicalContext`, `projectId`, `projectName`, `updatedAt`), monotonic `documentVersion`, and `previousClinicalContext` preservation.
+   - Synchronized `src/stores/case-context-store.ts` with `useWorkbenchContextStore` so clinical case selection (`openClinicalDocument`) and standalone slide opening (`openStandaloneDocument`) never conflict or leak clinical metadata onto standalone slides, while allowing one-click restoration of the previous clinical case.
+   - Created `src/hooks/useActiveDocumentSync.ts` and connected **all 7 Slide Workbench tools** (`Detection.tsx`, `VisualIntelligence.tsx`, `Segmentation.tsx`, `ColorAnalysis.tsx`, `Editor.tsx`, `SpatialAnalysis.tsx`, `Morphometry.tsx`) to the shared document contract, keeping `workbench:load-image` as a legacy compatibility adapter.
+2. **Centralized Background Job Polling (`P1`)**:
+   - Refactored `src/stores/job-store.ts` into a singleton polling coordinator (`registerPollingConsumer`, `setFastPolling`, in-flight request deduplication, `lastUpdatedAt`, `loading`, `lastError`).
+   - Removed independent `setInterval` polling loops from `src/components/Layout/Header.tsx` and `src/components/Layout/BottomStatusJobs.tsx`. Opening/closing the Jobs Drawer or Notifications popover adjusts polling cadence without spawning duplicate requests.
+3. **Unified Command Registry & Keyboard Shortcuts (`P1`)**:
+   - Upgraded `src/lib/commandRegistry.ts` with `kind` (`"navigation" | "action"`), structured `shortcutBinding` (including route exclusions such as `Ctrl+K` outside `/agent-workspace`), `isEnabled`, `matchCommandShortcut`, `findShortcutConflicts`, and `executeCommand`.
+   - Moved global shortcut handling into `src/App.tsx` via `APP_COMMANDS`, removed the duplicate `keydown` listener from `src/components/Layout/Header.tsx`, and wired `src/components/Layout/CommandPaletteModal.tsx` directly to `executeCommand`.
+4. **Worklist Recent Filter & Counts (`P1`)**:
+   - Extracted pure filter/count logic into `src/pages/pathology/worklistFilters.ts` and updated `src/pages/pathology/WorklistPage.tsx`.
+   - `recent` now filters non-archived cases by valid `modified_at` / `created_at` timestamps within the last 7 days (without fabricating missing dates) and matches `viewCounts.recent` to the filtered result count.
+5. **Workbench Integration Test Suite (`P2`)**:
+   - Added Vitest + React Testing Library (`vitest.config.ts`, `src/__tests__/workbench.integration.test.tsx`, `pnpm test`) covering Scenarios A–F (7-tool standalone sync, clinical workflow, clinical→standalone→restore context switching, single-poller job management & cancel/errors, all 7 legacy routes, session persistence safety, command registry conflicts/execution, and worklist recent filtering).
+6. **Model Registry Audit (`P2`)**:
+   - Audited `PathologyOnnxTab.tsx`, `AiAppsPage.tsx`, `Detection.tsx`, and `Trainable.tsx`. Confirmed that `PathologyOnnxTab` and `AiAppsPage` already read from the same Rust-managed `models_dir` (`get_models_directory`, `list_models_in_directory`, `inspect_detection_model`, `pathology_get_ai_registry`). No duplicate registry state was found that warranted risky refactoring.
 
-## 2. Before vs After Routes
-| Area | Before | After | Compatibility |
-|---|---|---|---|
-| Slide Analysis Tools | 7 separate top-level sidebar items (`/detection`, `/visual-intelligence`, `/segmentation`, `/color-analysis`, `/editor`, `/spatial-analysis`, `/morphometry`) | Unified `/workbench?tool=<id>` under **Slide Lab → Slide Workbench** | All 7 legacy routes still work directly via `SlideWorkbench defaultTool=...` |
-| Batch Processing | `/multi-slide` under Image Analysis | `/multi-slide` under **Slide Lab → Batch Processing** | Route unchanged |
-| Clinical | `/worklist`, `/cases/:caseId` under Workspace | **Clinical → Pathologist Worklist** + contextual Active Case | `/worklist`, `/pathologist`, `/cases/:caseId` unchanged |
-| AI Studio | Split across Workspace & AI & Models | **AI Studio** (`Model & MCP Registry`, `AI Applications`, `Model Training`, `AI Copilot`) | `/llm`, `/ai-apps`, `/trainable`, `/agent-workspace`, `/chat`, `/mcp-settings`, `/agent-settings` unchanged |
-| Visualization & Learning | `/three`, `/anatomy` under Visualization; `/knowledge` under Workspace | **Visualization & Learning** (`3D Cellular Studio`, `Anatomy 3D Atlas`, `Reference Library`) | Routes unchanged |
-| Platform | `/settings`, `/help`, `/about` under System | **Platform** (`Settings`, `Help & Shortcuts`, `About`) | Routes unchanged |
-
-## 3. Files Added / Modified
+## 2. Changed Files
 - **Added**:
+  - `src/hooks/useActiveDocumentSync.ts`
+  - `src/pages/pathology/worklistFilters.ts`
+  - `src/__tests__/workbench.integration.test.tsx`
+  - `vitest.config.ts`
+- **Modified**:
+  - `package.json` (added `test` script and `vitest`, `@testing-library/react`, `@testing-library/jest-dom`, `jsdom` devDependencies)
   - `src/stores/workbench-context-store.ts`
+  - `src/stores/case-context-store.ts`
   - `src/stores/job-store.ts`
   - `src/lib/commandRegistry.ts`
-  - `src/components/tools/SlideWorkbench.tsx`
-  - `docs/architecture/TISSUEAI_CURRENT_INFORMATION_ARCHITECTURE.md`
-  - `docs/architecture/TISSUEAI_FEATURE_INVENTORY.md`
-  - `docs/architecture/TISSUEAI_FEATURE_PRESERVATION_MATRIX.md`
-  - `docs/architecture/TISSUEAI_TARGET_INFORMATION_ARCHITECTURE.md`
-  - `docs/architecture/TISSUEAI_WORKFLOW_MAP.md`
-  - `docs/architecture/TISSUEAI_REDESIGN_IMPLEMENTATION_REPORT.md`
-- **Modified**:
   - `src/App.tsx`
-  - `src/components/Layout/MainLayout.tsx`
-  - `src/components/Layout/Sidebar.tsx`
   - `src/components/Layout/Header.tsx`
   - `src/components/Layout/BottomStatusJobs.tsx`
   - `src/components/Layout/CommandPaletteModal.tsx`
+  - `src/components/tools/SlideWorkbench.tsx`
   - `src/components/tools/Detection.tsx`
+  - `src/components/tools/VisualIntelligence.tsx`
   - `src/components/tools/Segmentation.tsx`
   - `src/components/tools/ColorAnalysis.tsx`
-- **Backend (`src-tauri/`)**: Zero changes required; all 435+ existing Tauri commands and services (`job_list`, `job_cancel`, `roi_*`, `case_*`, `wsi_*`, `llm_*`, `dinov3_*`, etc.) are preserved intact.
+  - `src/components/tools/Editor.tsx`
+  - `src/components/tools/SpatialAnalysis.tsx`
+  - `src/components/tools/Morphometry.tsx`
+  - `src/pages/pathology/WorklistPage.tsx`
+  - `docs/architecture/TISSUEAI_FEATURE_PRESERVATION_MATRIX.md`
+  - `docs/architecture/TISSUEAI_REDESIGN_IMPLEMENTATION_REPORT.md`
 
-## 4. Verification & Build Results
-- **TypeScript + Vite Production Build (`pnpm build`)**: Executed after final edit; **passed with exit code 0** (`12675 modules transformed`, built in `59.21s`).
-- **Scope & Limitations**:
-  - Live Tauri desktop runtime interaction (opening physical WSI `.svs`/`.ndpi` files, running ONNX inference, or cancelling active Rust jobs in a live window) was not executed in headless CLI mode; backend contracts (`job_cancel` `{ id }`, `job_list`, `roi_list`, `case_*`) were verified directly against `src-tauri/src/` source code.
+## 3. Verification & Build Results
+- **Frontend Integration Tests (`pnpm test` / `vitest run`)**: **7 / 7 passed** in `419ms` (`src/__tests__/workbench.integration.test.tsx`).
+- **TypeScript + Vite Production Build (`pnpm build` / `tsc && vite build`)**: **Passed with exit code 0** (`12677 modules transformed`, built in `1m 22s`).
+- **Known Limitations / Not Tested in Headless CLI**:
+  - Live Tauri desktop runtime tests (loading real `.svs`/`.ndpi` whole-slide images, executing live ONNX/DINOv3 inference, and running Rust `cargo test` in a live desktop session) were not executed in this headless environment; frontend integration tests use mocked `@tauri-apps/api/core` IPC responses.

@@ -69,11 +69,13 @@ export default function Header() {
     return `${Math.floor(diffHr / 24)}d ago`;
   };
 
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteOpen = useWorkbenchContextStore((s) => s.commandPaletteOpen);
+  const setPaletteOpen = useWorkbenchContextStore((s) => s.setCommandPaletteOpen);
   const [notifOpen, setNotifOpen] = useState(false);
   const jobs = useJobStore((s) => s.jobs);
-  const refreshJobs = useJobStore((s) => s.refreshJobs);
   const cancelJob = useJobStore((s) => s.cancelJob);
+  const registerPollingConsumer = useJobStore((s) => s.registerPollingConsumer);
+  const setFastPolling = useJobStore((s) => s.setFastPolling);
   const activeWorkspace = useWorkbenchContextStore((s) => s.activeWorkspace);
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -87,32 +89,16 @@ export default function Header() {
       updateSnap.phase
     );
 
-  // Global shortcut: Ctrl+P everywhere, or Ctrl+K outside /agent-workspace
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
-      const lower = e.key.toLowerCase();
-      if (lower === "p") {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-      } else if (lower === "k" && !location.pathname.startsWith("/agent-workspace")) {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [location.pathname]);
+  // Shortcuts (Ctrl+P, Ctrl+K, etc.) are managed centrally via commandRegistry in App.tsx
 
-  // Poll jobs via shared useJobStore while popover is open or background jobs are running
+  // Subscribe to singleton job polling manager; only request fast polling when popover is open
   useEffect(() => {
-    void refreshJobs();
-    const timer = setInterval(() => void refreshJobs(), notifOpen ? 1500 : 5000);
+    return registerPollingConsumer("header");
+  }, [registerPollingConsumer]);
 
-    if (!notifOpen) {
-      return () => clearInterval(timer);
-    }
+  useEffect(() => {
+    setFastPolling("header", notifOpen);
+    if (!notifOpen) return;
 
     const onOutsideClick = (ev: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(ev.target as Node)) {
@@ -121,10 +107,9 @@ export default function Header() {
     };
     document.addEventListener("mousedown", onOutsideClick);
     return () => {
-      clearInterval(timer);
       document.removeEventListener("mousedown", onOutsideClick);
     };
-  }, [notifOpen, refreshJobs]);
+  }, [notifOpen, setFastPolling]);
 
   const handleMinimize = async (e: React.MouseEvent) => {
     e.stopPropagation();

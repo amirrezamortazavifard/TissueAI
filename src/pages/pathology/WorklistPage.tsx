@@ -7,6 +7,12 @@ import { defaultExportPath } from "../../lib/exportPath";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { buildWorklistHtmlReport } from "./worklistHtmlReport";
 import {
+  computeWorklistViewCounts,
+  filterAndSortWorklistCases,
+  RECENT_WINDOW_DAYS,
+  type WorklistView,
+} from "./worklistFilters";
+import {
   ClipboardList,
   Plus,
   Search,
@@ -31,16 +37,6 @@ import type {
   CaseSummary,
   CreateCaseInput,
 } from "../../types/pathology";
-
-type WorklistView =
-  | "all"
-  | "recent"
-  | "received"
-  | "in_review"
-  | "awaiting_tests"
-  | "draft_report"
-  | "ready_for_sign_out"
-  | "signed_out_archived";
 
 const VIEW_TABS: { id: WorklistView; label: string }[] = [
   { id: "all", label: "All Cases" },
@@ -160,66 +156,18 @@ export default function WorklistPage() {
     loadCases();
   }, [loadCases]);
 
-  const viewCounts = useMemo(() => {
-    const active = cases.filter((c) => !c.is_archived);
-    return {
-      all: active.length,
-      recent: active.length,
-      received: active.filter((c) => c.status === "received" || !c.assigned_to).length,
-      in_review: active.filter((c) => c.status === "in_review").length,
-      awaiting_tests: active.filter(
-        (c) => c.status === "awaiting_tests" || c.pending_ancillary_count > 0
-      ).length,
-      draft_report: active.filter((c) => c.status === "draft_report" || c.has_report_draft)
-        .length,
-      ready_for_sign_out: active.filter((c) => c.status === "ready_for_sign_out").length,
-      signed_out_archived: cases.filter(
-        (c) => c.is_archived || c.status === "signed_out" || c.status === "amended"
-      ).length,
-    };
-  }, [cases]);
+  const viewCounts = useMemo(() => computeWorklistViewCounts(cases), [cases]);
 
-  const filteredCases = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const list = cases.filter((c) => {
-      if (activeView === "signed_out_archived") {
-        if (!(c.is_archived || c.status === "signed_out" || c.status === "amended")) return false;
-      } else {
-        if (c.is_archived) return false;
-        if (activeView === "received" && !(c.status === "received" || !c.assigned_to)) return false;
-        if (activeView === "in_review" && c.status !== "in_review") return false;
-        if (
-          activeView === "awaiting_tests" &&
-          !(c.status === "awaiting_tests" || c.pending_ancillary_count > 0)
-        )
-          return false;
-        if (
-          activeView === "draft_report" &&
-          !(c.status === "draft_report" || c.has_report_draft)
-        )
-          return false;
-        if (activeView === "ready_for_sign_out" && c.status !== "ready_for_sign_out")
-          return false;
-      }
-
-      if (priorityFilter !== "all" && c.priority !== priorityFilter) return false;
-      if (!q) return true;
-      return (
-        c.accession_number.toLowerCase().includes(q) ||
-        c.title.toLowerCase().includes(q) ||
-        c.patient_pseudonym.toLowerCase().includes(q) ||
-        c.specialty_domain.toLowerCase().includes(q) ||
-        (c.assigned_to || "").toLowerCase().includes(q)
-      );
-    });
-
-    list.sort((a, b) => {
-      if (sortBy === "accession") return a.accession_number.localeCompare(b.accession_number);
-      if (sortBy === "created") return b.created_at.localeCompare(a.created_at);
-      return b.modified_at.localeCompare(a.modified_at);
-    });
-    return list;
-  }, [cases, activeView, searchQuery, priorityFilter, sortBy]);
+  const filteredCases = useMemo(
+    () =>
+      filterAndSortWorklistCases(cases, {
+        activeView,
+        searchQuery,
+        priorityFilter,
+        sortBy,
+      }),
+    [cases, activeView, searchQuery, priorityFilter, sortBy]
+  );
 
   const handleCreateCase = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -444,11 +392,14 @@ export default function WorklistPage() {
         <div className="py-16 px-6 rounded-2xl bg-[#101827]/70 border border-white/[0.07] text-center space-y-3">
           <ClipboardList size={32} className="mx-auto text-[#607085]" />
           <div className="text-sm font-semibold text-[#E8EEF8]">
-            No cases in this worklist view
+            {activeView === "recent"
+              ? `No cases updated in the last ${RECENT_WINDOW_DAYS} days`
+              : "No cases in this worklist view"}
           </div>
           <p className="text-xs text-[#8998AE] max-w-md mx-auto">
-            Create a new local case or synthetic demo case to organize specimens, blocks, slides,
-            and open images in TissueAI analysis modules.
+            {activeView === "recent"
+              ? "Cases appear here automatically when created or modified within the recent activity window."
+              : "Create a new local case or synthetic demo case to organize specimens, blocks, slides, and open images in TissueAI analysis modules."}
           </p>
           <div className="pt-2 flex justify-center gap-2">
             <button

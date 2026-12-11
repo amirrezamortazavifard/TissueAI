@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { CaseContextBridge } from "../types/pathology";
 import { workspaceSessionStorage } from "../lib/workspaceSession";
+import { useWorkbenchContextStore } from "./workbench-context-store";
 
 interface CaseContextState {
   activeContext: CaseContextBridge | null;
@@ -13,8 +14,17 @@ export const useCaseContextStore = create<CaseContextState>()(
   persist(
     (set) => ({
       activeContext: null,
-      setCaseContext: (ctx) => set({ activeContext: ctx }),
-      clearCaseContext: () => set({ activeContext: null }),
+      setCaseContext: (ctx) => {
+        set({ activeContext: ctx });
+        useWorkbenchContextStore.getState().openClinicalDocument(ctx);
+      },
+      clearCaseContext: () => {
+        set({ activeContext: null });
+        const wb = useWorkbenchContextStore.getState();
+        if (wb.activeDocument.sourceType === "clinical") {
+          wb.clearActiveDocument();
+        }
+      },
     }),
     {
       name: "tissueai-case-context",

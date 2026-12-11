@@ -7,6 +7,7 @@ import { Upload, Scale, Trash2, ArrowUpRight, Sparkles } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { defaultExportPath } from "../../lib/exportPath";
+import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
 import {
   getSessionValue,
   setSessionValue,
@@ -590,12 +591,15 @@ export default function Editor() {
     }
   }, [imageLoaded, commitToHistory, activeLayerId, layers, fitCanvasToViewport]);
 
+  const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   const openFilePath = useCallback(
     async (filePath: string) => {
       try {
         const result = await invoke<{ width: number; height: number; base64: string }>("load_editor_image", {
           path: filePath,
         });
+        setCurrentFilePath(filePath);
+        notifyDocumentOpenedRef.current(filePath);
         await loadNewImage(result.base64, result.width, result.height, true);
         notif.success(`Opened (${result.width}×${result.height})`);
       } catch (err) {
@@ -604,6 +608,13 @@ export default function Editor() {
     },
     [loadNewImage, notif]
   );
+
+  const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
+  const { notifyDocumentOpened } = useActiveDocumentSync(
+    currentFilePath,
+    openFilePath
+  );
+  notifyDocumentOpenedRef.current = notifyDocumentOpened;
 
   const handleLoadImage = useCallback(async () => {
     const selected = await open({

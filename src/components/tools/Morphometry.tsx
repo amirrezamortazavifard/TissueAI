@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
 import {
   Network,
   Split,
@@ -351,8 +352,33 @@ export default function Morphometry() {
       path: sel,
       maxDim: 1024,
     });
+    notifyDocumentOpenedRef.current(sel);
     return { path: sel, info };
   };
+
+  const loadDocumentIntoMorphometry = useCallback(async (path: string) => {
+    try {
+      const info = await invoke<SpatialImageInfo>("spatial_load_image_preview", {
+        path,
+        maxDim: 1024,
+      });
+      setMaskPath(path);
+      setMaskInfo(info);
+      setSkelResp(null);
+      setWsPath(path);
+      setWsInfo(info);
+      setWsResp(null);
+    } catch {
+      /* ignore preview errors */
+    }
+  }, []);
+
+  const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
+  const { notifyDocumentOpened } = useActiveDocumentSync(
+    maskPath ?? wsPath,
+    loadDocumentIntoMorphometry
+  );
+  notifyDocumentOpenedRef.current = notifyDocumentOpened;
 
   const refreshPipeline = async () => {
     try {

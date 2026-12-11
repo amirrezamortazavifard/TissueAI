@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Search,
@@ -13,7 +13,7 @@ import {
   X,
   Terminal,
 } from "lucide-react";
-import { APP_COMMANDS, type AppCommand } from "../../lib/commandRegistry";
+import { APP_COMMANDS, executeCommand, type AppCommand } from "../../lib/commandRegistry";
 import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
 
 interface PaletteItem {
@@ -23,9 +23,9 @@ interface PaletteItem {
   category: string;
   keywords?: string[];
   shortcut?: string;
-  route?: string;
   dirPath?: string;
-  actionId?: AppCommand["actionId"];
+  command?: AppCommand;
+  enabled: boolean;
   icon: React.ReactNode;
 }
 
@@ -53,13 +53,12 @@ interface CommandPaletteModalProps {
 
 export default function CommandPaletteModal({ open, onClose }: CommandPaletteModalProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
-  const setRoiManagerOpen = useWorkbenchContextStore((s) => s.setRoiManagerOpen);
-  const jobsDrawerOpen = useWorkbenchContextStore((s) => s.jobsDrawerOpen);
-  const setJobsDrawerOpen = useWorkbenchContextStore((s) => s.setJobsDrawerOpen);
+  const hasActiveImage = useWorkbenchContextStore((s) => Boolean(s.activeDocument.imagePath));
 
   const recentProjects = useMemo<PaletteItem[]>(() => {
     try {
@@ -79,6 +78,7 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
           subtitle: `${p.image_count ?? 0} slides • ${p.dir_path}`,
           category: "Recent Project",
           dirPath: p.dir_path,
+          enabled: true,
           icon: <FolderOpen size={15} className="text-[#32D5E8]" />,
         }));
     } catch {
@@ -86,21 +86,20 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
     }
   }, [open]);
 
-  const commandItems = useMemo<PaletteItem[]>(
-    () =>
-      APP_COMMANDS.map((cmd) => ({
-        id: cmd.id,
-        label: cmd.label,
-        subtitle: cmd.description,
-        category: cmd.category,
-        keywords: cmd.keywords,
-        shortcut: cmd.shortcut,
-        route: cmd.route,
-        actionId: cmd.actionId,
-        icon: iconForCategory(cmd.category),
-      })),
-    []
-  );
+  const commandItems = useMemo<PaletteItem[]>(() => {
+    const ctx = { pathname: location.pathname, hasActiveImage };
+    return APP_COMMANDS.map((cmd) => ({
+      id: cmd.id,
+      label: cmd.label,
+      subtitle: cmd.description,
+      category: cmd.category,
+      keywords: cmd.keywords,
+      shortcut: cmd.shortcut,
+      command: cmd,
+      enabled: cmd.isEnabled ? cmd.isEnabled(ctx) : true,
+      icon: iconForCategory(cmd.category),
+    }));
+  }, [location.pathname, hasActiveImage]);
 
   const items = useMemo(
     () => [...recentProjects, ...commandItems],
@@ -132,6 +131,7 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
   }, [query]);
 
   const executeItem = async (item: PaletteItem) => {
+    if (!item.enabled) return;
     onClose();
     if (item.dirPath) {
       try {
@@ -142,20 +142,11 @@ export default function CommandPaletteModal({ open, onClose }: CommandPaletteMod
       navigate("/");
       return;
     }
-    if (item.actionId === "open-roi-manager") {
-      setRoiManagerOpen(true);
-      return;
-    }
-    if (item.actionId === "toggle-jobs-drawer") {
-      setJobsDrawerOpen(!jobsDrawerOpen);
-      return;
-    }
-    if (item.actionId === "save-project") {
-      window.dispatchEvent(new CustomEvent("app:save-shortcut"));
-      return;
-    }
-    if (item.route) {
-      navigate(item.route);
+    if (item.command) {
+      executeCommand(item.command, {
+        navigate,
+        context: { pathname: location.pathname, hasActiveImage },
+      });
     }
   };
 

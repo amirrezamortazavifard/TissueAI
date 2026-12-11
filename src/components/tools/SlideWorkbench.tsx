@@ -133,11 +133,19 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
 
   const activeToolId = useWorkbenchContextStore((s) => s.activeToolId);
   const setActiveToolId = useWorkbenchContextStore((s) => s.setActiveToolId);
-  const activeImagePath = useWorkbenchContextStore((s) => s.activeImagePath);
-  const setActiveImagePath = useWorkbenchContextStore((s) => s.setActiveImagePath);
+  const activeDocument = useWorkbenchContextStore((s) => s.activeDocument);
+  const previousClinicalContext = useWorkbenchContextStore((s) => s.previousClinicalContext);
+  const openStandaloneDocument = useWorkbenchContextStore((s) => s.openStandaloneDocument);
+  const openClinicalDocument = useWorkbenchContextStore((s) => s.openClinicalDocument);
+  const restorePreviousClinicalContext = useWorkbenchContextStore(
+    (s) => s.restorePreviousClinicalContext
+  );
   const setRoiManagerOpen = useWorkbenchContextStore((s) => s.setRoiManagerOpen);
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
+  const setCaseContext = useCaseContextStore((s) => s.setCaseContext);
   const clearCaseContext = useCaseContextStore((s) => s.clearCaseContext);
+
+  const activeImagePath = activeDocument.imagePath;
 
   // Resolve tool from prop (legacy route) or ?tool= query param
   const queryTool = searchParams.get("tool") as WorkbenchToolId | null;
@@ -156,9 +164,21 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
   // Sync incoming slidePath from navigation state or case context
   useEffect(() => {
     const state = location.state as { slidePath?: string; imagePath?: string } | null;
-    const incoming = state?.slidePath || state?.imagePath || activeCaseContext?.imagePath;
+    const incoming = state?.slidePath || state?.imagePath;
     if (incoming && incoming !== activeImagePath) {
-      setActiveImagePath(incoming);
+      if (activeCaseContext?.imagePath === incoming) {
+        openClinicalDocument(activeCaseContext);
+      } else {
+        if (activeCaseContext) clearCaseContext();
+        openStandaloneDocument(incoming);
+      }
+    } else if (
+      !incoming &&
+      activeCaseContext?.imagePath &&
+      activeDocument.sourceType === "clinical" &&
+      activeImagePath !== activeCaseContext.imagePath
+    ) {
+      openClinicalDocument(activeCaseContext);
     }
   }, [location.state, activeCaseContext?.imagePath]);
 
@@ -183,12 +203,12 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
         ],
       });
       if (typeof selected === "string" && selected) {
-        setActiveImagePath(selected);
+        if (activeCaseContext) clearCaseContext();
+        openStandaloneDocument(selected);
         navigate(`/workbench?tool=${resolvedTool}`, {
           state: { slidePath: selected, imagePath: selected },
           replace: true,
         });
-        window.dispatchEvent(new CustomEvent("workbench:load-image", { detail: { path: selected } }));
       }
     } catch {
       /* user cancelled */
@@ -222,20 +242,23 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
             <span>{currentToolDef.label}</span>
           </div>
 
-          {activeCaseContext ? (
+          {activeDocument.sourceType === "clinical" && activeDocument.clinicalContext ? (
             <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[11px] min-w-0">
               <FolderKanban size={12} className="text-[#32D5E8] shrink-0" />
-              <span className="font-semibold text-[#E8EEF8] truncate">
-                Case {activeCaseContext.accessionNumber}
+              <span className="px-1 py-0.2 rounded bg-[#32D5E8]/15 text-[#32D5E8] text-[9.5px] font-mono uppercase shrink-0">
+                Clinical
               </span>
-              {activeCaseContext.slideLabel && (
+              <span className="font-semibold text-[#E8EEF8] truncate">
+                Case {activeDocument.clinicalContext.accessionNumber}
+              </span>
+              {activeDocument.clinicalContext.slideLabel && (
                 <span className="text-[#8998AE] truncate hidden sm:inline">
-                  • Slide {activeCaseContext.slideLabel}
+                  • Slide {activeDocument.clinicalContext.slideLabel}
                 </span>
               )}
               <button
                 type="button"
-                onClick={() => navigate(`/cases/${activeCaseContext.caseId}`)}
+                onClick={() => navigate(`/cases/${activeDocument.clinicalContext!.caseId}`)}
                 className="ml-1 px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[#E8EEF8] text-[10px] inline-flex items-center gap-1 shrink-0"
                 title="Return to Case Workspace"
               >
@@ -252,15 +275,34 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
               </button>
             </div>
           ) : (
-            <span className="text-[11px] text-[#8998AE] truncate hidden sm:inline">
-              {activeFileName ? (
-                <>
-                  Slide: <span className="text-[#E8EEF8] font-mono">{activeFileName}</span>
-                </>
-              ) : (
-                "Standalone Slide Context"
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[9.5px] font-mono uppercase text-[#8998AE] shrink-0">
+                {activeDocument.sourceType}
+              </span>
+              <span className="text-[11px] text-[#8998AE] truncate hidden sm:inline">
+                {activeFileName ? (
+                  <>
+                    Slide: <span className="text-[#E8EEF8] font-mono">{activeFileName}</span>
+                  </>
+                ) : (
+                  "No Slide Loaded"
+                )}
+              </span>
+              {previousClinicalContext && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    restorePreviousClinicalContext();
+                    setCaseContext(previousClinicalContext);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[#8998AE] hover:text-[#E8EEF8] text-[10px] inline-flex items-center gap-1 shrink-0"
+                  title={`Restore previous Case ${previousClinicalContext.accessionNumber}`}
+                >
+                  <ArrowLeft size={10} />
+                  Case {previousClinicalContext.accessionNumber}
+                </button>
               )}
-            </span>
+            </div>
           )}
         </div>
 

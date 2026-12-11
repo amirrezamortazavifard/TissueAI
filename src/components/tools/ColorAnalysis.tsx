@@ -6,7 +6,7 @@ import { Eraser, Trash2 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
-import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
+import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
 import { defaultExportPath } from "../../lib/exportPath";
 import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import ColorAnalysisViewport, { ColorViewportHandle } from "./color-analysis/ColorAnalysisViewport";
@@ -209,7 +209,7 @@ export default function ColorAnalysis() {
       try {
         const info = await invoke<ColorImageInfo>("color_load_image", { path });
         setImageInfo(info);
-        useWorkbenchContextStore.getState().setActiveImagePath(path);
+        notifyDocumentOpenedRef.current(path);
         setDisplayUrl(info.preview_data_url);
         setOriginalUrl(info.preview_data_url);
         setClusterResult(null);
@@ -257,7 +257,9 @@ export default function ColorAnalysis() {
       .then((info) => {
         if (cancelled) return;
         setImageInfo(info);
-        useWorkbenchContextStore.getState().setActiveImagePath(initialSession.imagePath ?? null);
+        if (initialSession.imagePath) {
+          notifyDocumentOpenedRef.current(initialSession.imagePath);
+        }
         setDisplayUrl(info.preview_data_url);
         setOriginalUrl(info.preview_data_url);
         invoke<ColorHistogramData>("color_compute_histogram", { bins: 64 })
@@ -339,37 +341,13 @@ export default function ColorAnalysis() {
     reportFormat,
   ]);
 
+  const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
-  const workbenchImagePath = useWorkbenchContextStore((s) => s.activeImagePath);
-  const lastLoadedCaseImageRef = useRef<string | null>(initialSession.imagePath ?? null);
-  useEffect(() => {
-    if (
-      activeCaseContext?.imagePath &&
-      lastLoadedCaseImageRef.current !== activeCaseContext.imagePath
-    ) {
-      lastLoadedCaseImageRef.current = activeCaseContext.imagePath;
-      loadImageByPath(activeCaseContext.imagePath);
-    } else if (
-      !activeCaseContext?.imagePath &&
-      workbenchImagePath &&
-      lastLoadedCaseImageRef.current !== workbenchImagePath
-    ) {
-      lastLoadedCaseImageRef.current = workbenchImagePath;
-      loadImageByPath(workbenchImagePath);
-    }
-  }, [activeCaseContext?.imagePath, workbenchImagePath, loadImageByPath]);
-
-  useEffect(() => {
-    const onWorkbenchLoad = (ev: Event) => {
-      const p = (ev as CustomEvent<{ path?: string }>).detail?.path;
-      if (p) {
-        lastLoadedCaseImageRef.current = p;
-        loadImageByPath(p);
-      }
-    };
-    window.addEventListener("workbench:load-image", onWorkbenchLoad);
-    return () => window.removeEventListener("workbench:load-image", onWorkbenchLoad);
-  }, [loadImageByPath]);
+  const { notifyDocumentOpened } = useActiveDocumentSync(
+    imageInfo?.file_path ?? null,
+    loadImageByPath
+  );
+  notifyDocumentOpenedRef.current = notifyDocumentOpened;
 
   // Tauri native drag & drop
   useEffect(() => {

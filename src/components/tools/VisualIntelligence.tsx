@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
 import {
   Sparkles,
   MousePointer2,
@@ -328,6 +329,7 @@ export default function VisualIntelligence() {
         maxDim: 1800,
       });
       setImagePath(selected);
+      notifyDocumentOpenedRef.current(selected);
       setImageDataUrl(preview.data_url);
       setImageDims({ w: preview.orig_width, h: preview.orig_height });
       setPrompts([]);
@@ -357,6 +359,13 @@ export default function VisualIntelligence() {
     if (!selected || Array.isArray(selected)) return;
     await loadImageFromPath(selected);
   };
+
+  const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
+  const { notifyDocumentOpened } = useActiveDocumentSync(
+    imagePath || null,
+    loadImageFromPath
+  );
+  notifyDocumentOpenedRef.current = notifyDocumentOpened;
 
   const handleExtractFeatures = async () => {
     if (!imagePath || !activeModel) return;

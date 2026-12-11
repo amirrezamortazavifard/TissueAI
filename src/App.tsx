@@ -12,6 +12,11 @@ import { useAppUpdaterStore } from "./hooks/useAppUpdater";
 import { useInterfaceSettings } from "./hooks/useInterfaceSettings";
 import { getSessionValue, setSessionValue } from "./lib/workspaceSession";
 import { useWorkbenchContextStore } from "./stores/workbench-context-store";
+import {
+  APP_COMMANDS,
+  executeCommand,
+  matchCommandShortcut,
+} from "./lib/commandRegistry";
 import UpdateDialog from "./components/updater/UpdateDialog";
 import ErrorDialog from "./containers/dialogs/ErrorDialog";
 import OutOfContextPromiseModal from "./containers/dialogs/OutOfContextDialog";
@@ -159,17 +164,19 @@ function App() {
         e.preventDefault();
       }
 
-      // Handle Ctrl+Shift+R / Cmd+Shift+R for Shared ROI Manager
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) {
-        e.preventDefault();
-        const store = useWorkbenchContextStore.getState();
-        store.setRoiManagerOpen(!store.roiManagerOpen);
-      }
-
-      // Handle Ctrl+S / Cmd+S for intentional document/project saving
-      if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) {
-        e.preventDefault();
-        window.dispatchEvent(new CustomEvent("app:save-shortcut"));
+      // Central Command Registry keyboard shortcut dispatch
+      for (const cmd of APP_COMMANDS) {
+        if (matchCommandShortcut(e, cmd, location.pathname)) {
+          e.preventDefault();
+          executeCommand(cmd, {
+            navigate,
+            context: {
+              pathname: location.pathname,
+              hasActiveImage: Boolean(useWorkbenchContextStore.getState().activeDocument.imagePath),
+            },
+          });
+          return;
+        }
       }
 
       // Prevent accidental page source or browser print dialog
@@ -185,7 +192,7 @@ function App() {
       window.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, []);
+  }, [location.pathname, navigate]);
 
   return (
     <NotificationProvider>

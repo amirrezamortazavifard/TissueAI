@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, MouseEvent } from "react";
+import { useState, useEffect, useRef, useCallback, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
 import {
   Compass,
   GitFork,
@@ -159,12 +160,39 @@ export default function SpatialAnalysis() {
   const fixedImgRef = useRef<HTMLImageElement>(null);
   const movingImgRef = useRef<HTMLImageElement>(null);
 
-  const loadPreviewViaRust = async (path: string): Promise<SpatialImageInfo> => {
+  const loadPreviewViaRust = useCallback(async (path: string): Promise<SpatialImageInfo> => {
     return invoke<SpatialImageInfo>("spatial_load_image_preview", {
       path,
       maxDim: 1024,
     });
-  };
+  }, []);
+
+  const loadDocumentIntoSpatial = useCallback(
+    async (path: string) => {
+      try {
+        const info = await loadPreviewViaRust(path);
+        setDirPath(path);
+        setDirInfo(info);
+        setDirResp(null);
+        setDirRoi(null);
+        setSingleColocPath(path);
+        setSingleInfo(info);
+        setColocResp(null);
+        if (!fixedPath) {
+          setFixedPath(path);
+          setFixedInfo(info);
+        }
+      } catch {
+        /* ignore preview errors */
+      }
+    },
+    [loadPreviewViaRust, fixedPath]
+  );
+
+  const { notifyDocumentOpened } = useActiveDocumentSync(
+    dirPath ?? singleColocPath ?? fixedPath,
+    loadDocumentIntoSpatial
+  );
 
   // Restore previews for any saved file paths on mount
   useEffect(() => {
@@ -772,6 +800,7 @@ export default function SpatialAnalysis() {
                     const sel = await pickFile();
                     if (sel) {
                       setDirPath(sel);
+                      notifyDocumentOpened(sel);
                       setDirRoi(null);
                       setDirResp(null);
                       setDirInfo(await loadPreviewViaRust(sel));
@@ -865,6 +894,7 @@ export default function SpatialAnalysis() {
                     const sel = await pickFile();
                     if (sel) {
                       setFixedPath(sel);
+                      notifyDocumentOpened(sel);
                       setFixedInfo(await loadPreviewViaRust(sel));
                       setRegResp(null);
                     }

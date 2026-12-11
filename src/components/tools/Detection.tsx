@@ -26,7 +26,7 @@ import {
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
-import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
+import { useActiveDocumentSync, type DocumentLoadGuard } from "../../hooks/useActiveDocumentSync";
 import { defaultExportPath } from "../../lib/exportPath";
 import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import DetectionViewport, { DetectionViewportHandle } from "./detection/DetectionViewport";
@@ -326,8 +326,14 @@ export default function Detection() {
     };
   }, [selectedModel, modelsDir, settings.execution_provider]);
 
+  const loadSeqRef = useRef(0);
+
   const loadImageByPath = useCallback(
-    async (path: string) => {
+    async (path: string, guard?: DocumentLoadGuard) => {
+      const seq = ++loadSeqRef.current;
+      const isStillCurrent = () =>
+        loadSeqRef.current === seq && (guard ? guard.isCurrent() : true);
+
       setError(null);
       setIsLoadingImage(true);
       try {
@@ -335,6 +341,7 @@ export default function Detection() {
           imagePath: path,
           maxPreviewDim: 4096,
         });
+        if (!isStillCurrent()) return;
         const fallbackUm = settings.default_um_per_px || 0;
         const normalizedInfo: DetectionImageInfo =
           (!info.is_calibrated || info.mpp_x <= 0) && fallbackUm > 0
@@ -358,15 +365,35 @@ export default function Detection() {
           setTiledEnabled(true);
         }
       } catch (e: unknown) {
+        if (!isStillCurrent()) return;
         const msg = e instanceof Error ? e.message : String(e);
         setError(`Failed to load image: ${msg}`);
         notif.error(`Failed to load image: ${msg}`);
       } finally {
-        setIsLoadingImage(false);
+        if (loadSeqRef.current === seq) {
+          setIsLoadingImage(false);
+        }
       }
     },
     [notif, settings.default_um_per_px]
   );
+
+  const handleClearDocument = useCallback(() => {
+    loadSeqRef.current += 1;
+    setIsLoadingImage(false);
+    setError(null);
+    setImageInfo(null);
+    setDetections([]);
+    setRawCandidateCount(0);
+    setHasRunAnalysis(false);
+    setSelectedDetection(null);
+    setFocusMode(false);
+    setFocusTarget(null);
+    setHiddenClasses(new Set());
+    setLastRunMeta(null);
+    setAnimationPhase("idle");
+    setRevealedCount(0);
+  }, []);
 
   // Restore previously open image & backend DetectionState on startup without wiping restored results
   useEffect(() => {
@@ -466,7 +493,8 @@ export default function Detection() {
   const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
   const { notifyDocumentOpened } = useActiveDocumentSync(
     imageInfo?.file_path ?? null,
-    loadImageByPath
+    loadImageByPath,
+    handleClearDocument
   );
   notifyDocumentOpenedRef.current = notifyDocumentOpened;
 

@@ -1,7 +1,6 @@
 import { useEffect, useRef, type ReactElement } from "react";
 import { useLocation, useOutlet } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
-import Sidebar from "./Sidebar";
 import Header from "./Header";
 import BottomStatusJobs from "./BottomStatusJobs";
 import { useAppSettings } from "../../hooks/useAppSettings";
@@ -111,9 +110,8 @@ export default function MainLayout() {
       {/* Top Header / App Titlebar */}
       <Header />
 
-      {/* Workstation Inner Stage with Docked Sidebar & Workspace Canvas */}
+      {/* Workstation Inner Stage with Full-Width Workspace Canvas */}
       <div className="app-layout-inner flex flex-1 min-h-0 overflow-hidden">
-        <Sidebar />
         <main className="app-main page-enter flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col">
           {showCaseBanner && <CaseContextBanner moduleName="TissueAI" />}
           <div className="flex-1 min-h-0 overflow-hidden relative">

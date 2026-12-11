@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
+import { useActiveDocumentSync, type DocumentLoadGuard } from "../../hooks/useActiveDocumentSync";
 import {
   Compass,
   GitFork,
@@ -167,10 +167,16 @@ export default function SpatialAnalysis() {
     });
   }, []);
 
+  const loadSeqRef = useRef(0);
+
   const loadDocumentIntoSpatial = useCallback(
-    async (path: string) => {
+    async (path: string, guard?: DocumentLoadGuard) => {
+      const seq = ++loadSeqRef.current;
+      const isStillCurrent = () =>
+        loadSeqRef.current === seq && (guard ? guard.isCurrent() : true);
       try {
         const info = await loadPreviewViaRust(path);
+        if (!isStillCurrent()) return;
         setDirPath(path);
         setDirInfo(info);
         setDirResp(null);
@@ -189,9 +195,21 @@ export default function SpatialAnalysis() {
     [loadPreviewViaRust, fixedPath]
   );
 
+  const handleClearDocument = useCallback(() => {
+    loadSeqRef.current += 1;
+    setDirPath(null);
+    setDirInfo(null);
+    setDirResp(null);
+    setDirRoi(null);
+    setSingleColocPath(null);
+    setSingleInfo(null);
+    setColocResp(null);
+  }, []);
+
   const { notifyDocumentOpened } = useActiveDocumentSync(
     dirPath ?? singleColocPath ?? fixedPath,
-    loadDocumentIntoSpatial
+    loadDocumentIntoSpatial,
+    handleClearDocument
   );
 
   // Restore previews for any saved file paths on mount

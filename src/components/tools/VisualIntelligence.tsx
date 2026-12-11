@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
+import { useActiveDocumentSync, type DocumentLoadGuard } from "../../hooks/useActiveDocumentSync";
 import {
   Sparkles,
   MousePointer2,
@@ -320,7 +320,13 @@ export default function VisualIntelligence() {
     await refreshModelsAndCache();
   };
 
-  const loadImageFromPath = useCallback(async (selected: string) => {
+  const loadSeqRef = useRef(0);
+
+  const loadImageFromPath = useCallback(async (selected: string, guard?: DocumentLoadGuard) => {
+    const seq = ++loadSeqRef.current;
+    const isStillCurrent = () =>
+      loadSeqRef.current === seq && (guard ? guard.isCurrent() : true);
+
     setErrorMsg(null);
     setStatusMsg(`Loading ${selected.split(/[\\/]/).pop()}...`);
     try {
@@ -328,6 +334,7 @@ export default function VisualIntelligence() {
         imagePath: selected,
         maxDim: 1800,
       });
+      if (!isStillCurrent()) return;
       setImagePath(selected);
       notifyDocumentOpenedRef.current(selected);
       setImageDataUrl(preview.data_url);
@@ -346,9 +353,28 @@ export default function VisualIntelligence() {
         `Opened ${selected.split(/[\\/]/).pop()} (${preview.orig_width}×${preview.orig_height} px).`
       );
     } catch (e) {
+      if (!isStillCurrent()) return;
       setErrorMsg(String(e));
       setStatusMsg("Failed to open image.");
     }
+  }, []);
+
+  const handleClearDocument = useCallback(() => {
+    loadSeqRef.current += 1;
+    setBusy(false);
+    setErrorMsg(null);
+    setImagePath("");
+    setImageDataUrl("");
+    setImageDims({ w: 0, h: 0 });
+    setPrompts([]);
+    setSearchResult(null);
+    setHoverHeatmapUrl(null);
+    setRegionResults([]);
+    setSelectedRegionRank(null);
+    setExplorerResult(null);
+    setFeaturesReady(false);
+    setExcludedIds(new Set());
+    setStatusMsg("No active slide loaded.");
   }, []);
 
   const handleOpenImage = async () => {
@@ -363,7 +389,8 @@ export default function VisualIntelligence() {
   const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
   const { notifyDocumentOpened } = useActiveDocumentSync(
     imagePath || null,
-    loadImageFromPath
+    loadImageFromPath,
+    handleClearDocument
   );
   notifyDocumentOpenedRef.current = notifyDocumentOpened;
 

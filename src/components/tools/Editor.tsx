@@ -7,7 +7,7 @@ import { Upload, Scale, Trash2, ArrowUpRight, Sparkles } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { defaultExportPath } from "../../lib/exportPath";
-import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
+import { useActiveDocumentSync, type DocumentLoadGuard } from "../../hooks/useActiveDocumentSync";
 import {
   getSessionValue,
   setSessionValue,
@@ -592,27 +592,41 @@ export default function Editor() {
   }, [imageLoaded, commitToHistory, activeLayerId, layers, fitCanvasToViewport]);
 
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
   const openFilePath = useCallback(
-    async (filePath: string) => {
+    async (filePath: string, guard?: DocumentLoadGuard) => {
+      const seq = ++loadSeqRef.current;
+      const isStillCurrent = () =>
+        loadSeqRef.current === seq && (guard ? guard.isCurrent() : true);
       try {
         const result = await invoke<{ width: number; height: number; base64: string }>("load_editor_image", {
           path: filePath,
         });
+        if (!isStillCurrent()) return;
         setCurrentFilePath(filePath);
         notifyDocumentOpenedRef.current(filePath);
         await loadNewImage(result.base64, result.width, result.height, true);
         notif.success(`Opened (${result.width}×${result.height})`);
       } catch (err) {
+        if (!isStillCurrent()) return;
         notif.error(`Failed to open image: ${String(err)}`);
       }
     },
     [loadNewImage, notif]
   );
 
+  const handleClearDocument = useCallback(() => {
+    loadSeqRef.current += 1;
+    setCurrentFilePath(null);
+    setImageLoaded(false);
+    pendingImage.current = null;
+  }, []);
+
   const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
   const { notifyDocumentOpened } = useActiveDocumentSync(
     currentFilePath,
-    openFilePath
+    openFilePath,
+    handleClearDocument
   );
   notifyDocumentOpenedRef.current = notifyDocumentOpened;
 

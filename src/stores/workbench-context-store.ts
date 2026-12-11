@@ -45,6 +45,32 @@ function makeDocumentId(sourceType: DocumentSourceType, path: string | null, cas
   return `${sourceType}:${caseId || ""}:${path || ""}`;
 }
 
+function isSameClinicalBridge(
+  a: CaseContextBridge | null | undefined,
+  b: CaseContextBridge | null | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.caseId === b.caseId &&
+    a.accessionNumber === b.accessionNumber &&
+    a.slideId === b.slideId &&
+    a.slideLabel === b.slideLabel &&
+    a.stainName === b.stainName &&
+    a.imagePath === b.imagePath &&
+    a.imageFilename === b.imageFilename
+  );
+}
+
+// Registered listener so restorePreviousClinicalContext can sync case-context-store
+// in a single coordinated operation without circular imports or double-firing.
+let clinicalSyncListener: ((ctx: CaseContextBridge | null) => void) | null = null;
+export function registerClinicalContextSyncListener(
+  listener: (ctx: CaseContextBridge | null) => void
+) {
+  clinicalSyncListener = listener;
+}
+
 interface WorkbenchContextState {
   activeWorkspace: WorkspaceType;
   activeToolId: WorkbenchToolId;
@@ -67,7 +93,7 @@ interface WorkbenchContextState {
   openStandaloneDocument: (path: string) => void;
   openClinicalDocument: (bridge: CaseContextBridge) => void;
   openResearchDocument: (path: string, projectId?: string | null, projectName?: string | null) => void;
-  restorePreviousClinicalContext: () => void;
+  restorePreviousClinicalContext: () => boolean;
   clearActiveDocument: () => void;
   /** Backward-compatible setter; preserves clinical origin if path matches active clinical slide */
   setActiveImagePath: (path: string | null) => void;
@@ -110,10 +136,23 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
 
       openStandaloneDocument: (path) => {
         const state = get();
+        const nextDocId = makeDocumentId("standalone", path);
+        // Idempotent: if already the exact same standalone document, do not bump version
+        if (
+          state.activeDocument.sourceType === "standalone" &&
+          state.activeDocument.documentId === nextDocId &&
+          state.activeDocument.imagePath === path &&
+          state.activeImagePath === path
+        ) {
+          return;
+        }
         const prevClinical = state.activeDocument.clinicalContext ?? state.previousClinicalContext;
+        if (state.activeDocument.sourceType === "clinical") {
+          clinicalSyncListener?.(null);
+        }
         set({
           activeDocument: {
-            documentId: makeDocumentId("standalone", path),
+            documentId: nextDocId,
             imagePath: path,
             sourceType: "standalone",
             clinicalContext: null,
@@ -123,7 +162,7 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
           },
           previousClinicalContext: prevClinical,
           activeImagePath: path,
-          selectedRoiId: null,
+          selectedRoiId: state.activeDocument.documentId !== nextDocId ? null : state.selectedRoiId,
           documentVersion: state.documentVersion + 1,
         });
       },
@@ -131,9 +170,19 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
       openClinicalDocument: (bridge) => {
         const state = get();
         const path = bridge.imagePath ?? null;
+        const nextDocId = makeDocumentId("clinical", path, bridge.caseId);
+        // Idempotent: if already the exact same clinical document & metadata, do not bump version
+        if (
+          state.activeDocument.sourceType === "clinical" &&
+          state.activeDocument.documentId === nextDocId &&
+          isSameClinicalBridge(state.activeDocument.clinicalContext, bridge) &&
+          state.activeImagePath === path
+        ) {
+          return;
+        }
         set({
           activeDocument: {
-            documentId: makeDocumentId("clinical", path, bridge.caseId),
+            documentId: nextDocId,
             imagePath: path,
             sourceType: "clinical",
             clinicalContext: bridge,
@@ -143,17 +192,31 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
           },
           previousClinicalContext: bridge,
           activeImagePath: path,
-          selectedRoiId: null,
+          selectedRoiId: state.activeDocument.documentId !== nextDocId ? null : state.selectedRoiId,
           documentVersion: state.documentVersion + 1,
         });
       },
 
       openResearchDocument: (path, projectId = null, projectName = null) => {
         const state = get();
+        const nextDocId = makeDocumentId("research", path, projectId ?? undefined);
+        // Idempotent check
+        if (
+          state.activeDocument.sourceType === "research" &&
+          state.activeDocument.documentId === nextDocId &&
+          state.activeDocument.projectId === projectId &&
+          state.activeDocument.projectName === projectName &&
+          state.activeImagePath === path
+        ) {
+          return;
+        }
         const prevClinical = state.activeDocument.clinicalContext ?? state.previousClinicalContext;
+        if (state.activeDocument.sourceType === "clinical") {
+          clinicalSyncListener?.(null);
+        }
         set({
           activeDocument: {
-            documentId: makeDocumentId("research", path, projectId ?? undefined),
+            documentId: nextDocId,
             imagePath: path,
             sourceType: "research",
             clinicalContext: null,
@@ -163,7 +226,7 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
           },
           previousClinicalContext: prevClinical,
           activeImagePath: path,
-          selectedRoiId: null,
+          selectedRoiId: state.activeDocument.documentId !== nextDocId ? null : state.selectedRoiId,
           documentVersion: state.documentVersion + 1,
         });
       },
@@ -171,11 +234,21 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
       restorePreviousClinicalContext: () => {
         const state = get();
         const prev = state.previousClinicalContext;
-        if (!prev) return;
+        if (!prev || !prev.caseId) return false;
         const path = prev.imagePath ?? null;
+        const nextDocId = makeDocumentId("clinical", path, prev.caseId);
+
+        clinicalSyncListener?.(prev);
+        if (
+          state.activeDocument.sourceType === "clinical" &&
+          state.activeDocument.documentId === nextDocId &&
+          isSameClinicalBridge(state.activeDocument.clinicalContext, prev)
+        ) {
+          return true;
+        }
         set({
           activeDocument: {
-            documentId: makeDocumentId("clinical", path, prev.caseId),
+            documentId: nextDocId,
             imagePath: path,
             sourceType: "clinical",
             clinicalContext: prev,
@@ -184,14 +257,26 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
             updatedAt: Date.now(),
           },
           activeImagePath: path,
-          selectedRoiId: null,
+          selectedRoiId: state.activeDocument.documentId !== nextDocId ? null : state.selectedRoiId,
           documentVersion: state.documentVersion + 1,
         });
+        return true;
       },
 
       clearActiveDocument: () => {
         const state = get();
+        // Idempotent: if already empty, do not bump version
+        if (
+          state.activeDocument.documentId === "doc:empty" &&
+          state.activeDocument.imagePath === null &&
+          state.activeImagePath === null
+        ) {
+          return;
+        }
         const prevClinical = state.activeDocument.clinicalContext ?? state.previousClinicalContext;
+        if (state.activeDocument.sourceType === "clinical") {
+          clinicalSyncListener?.(null);
+        }
         set({
           activeDocument: EMPTY_DOCUMENT,
           previousClinicalContext: prevClinical,
@@ -216,7 +301,6 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
           }
           return;
         }
-        if (state.activeImagePath === path) return;
         get().openStandaloneDocument(path);
       },
 
@@ -240,6 +324,42 @@ export const useWorkbenchContextStore = create<WorkbenchContextState>()(
         activeModelId: s.activeModelId,
         lastAnalysisRun: s.lastAnalysisRun,
       }),
+      merge: (persistedState, currentState) => {
+        if (!persistedState || typeof persistedState !== "object") {
+          return currentState;
+        }
+        const p = persistedState as Partial<WorkbenchContextState>;
+        const rawDoc = p.activeDocument;
+        const safeDoc: ActiveDocumentContext =
+          rawDoc &&
+          typeof rawDoc === "object" &&
+          typeof rawDoc.documentId === "string" &&
+          (rawDoc.sourceType === "standalone" ||
+            rawDoc.sourceType === "clinical" ||
+            rawDoc.sourceType === "research")
+            ? {
+                documentId: rawDoc.documentId,
+                imagePath: typeof rawDoc.imagePath === "string" ? rawDoc.imagePath : null,
+                sourceType: rawDoc.sourceType,
+                clinicalContext: rawDoc.clinicalContext ?? null,
+                projectId: typeof rawDoc.projectId === "string" ? rawDoc.projectId : null,
+                projectName: typeof rawDoc.projectName === "string" ? rawDoc.projectName : null,
+                updatedAt: typeof rawDoc.updatedAt === "number" ? rawDoc.updatedAt : 0,
+              }
+            : currentState.activeDocument;
+
+        return {
+          ...currentState,
+          ...p,
+          activeDocument: safeDoc,
+          activeImagePath: safeDoc.imagePath,
+          // Transient UI / polling / version fields are never restored as stale flags
+          documentVersion: 0,
+          jobsDrawerOpen: false,
+          roiManagerOpen: false,
+          commandPaletteOpen: false,
+        };
+      },
     }
   )
 );

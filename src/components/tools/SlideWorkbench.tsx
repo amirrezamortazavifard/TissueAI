@@ -140,9 +140,9 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
   const restorePreviousClinicalContext = useWorkbenchContextStore(
     (s) => s.restorePreviousClinicalContext
   );
+  const clearActiveDocument = useWorkbenchContextStore((s) => s.clearActiveDocument);
   const setRoiManagerOpen = useWorkbenchContextStore((s) => s.setRoiManagerOpen);
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
-  const setCaseContext = useCaseContextStore((s) => s.setCaseContext);
   const clearCaseContext = useCaseContextStore((s) => s.clearCaseContext);
 
   const activeImagePath = activeDocument.imagePath;
@@ -281,9 +281,20 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
               </span>
               <span className="text-[11px] text-[#8998AE] truncate hidden sm:inline">
                 {activeFileName ? (
-                  <>
-                    Slide: <span className="text-[#E8EEF8] font-mono">{activeFileName}</span>
-                  </>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>
+                      Slide: <span className="text-[#E8EEF8] font-mono">{activeFileName}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearActiveDocument}
+                      className="p-0.5 rounded text-[#8998AE] hover:text-white hover:bg-white/[0.08]"
+                      title="Clear Active Slide"
+                      aria-label="Clear Active Slide"
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
                 ) : (
                   "No Slide Loaded"
                 )}
@@ -293,7 +304,6 @@ export default function SlideWorkbench({ defaultTool }: SlideWorkbenchProps) {
                   type="button"
                   onClick={() => {
                     restorePreviousClinicalContext();
-                    setCaseContext(previousClinicalContext);
                   }}
                   className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[#8998AE] hover:text-[#E8EEF8] text-[10px] inline-flex items-center gap-1 shrink-0"
                   title={`Restore previous Case ${previousClinicalContext.accessionNumber}`}

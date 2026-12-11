@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { Minus, Square, X, Search, Bell, Trash2, CheckCircle2, AlertCircle, AlertTriangle, Info, Clock, Download, RotateCcw, RefreshCw } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppUpdaterStore } from "../../hooks/useAppUpdater";
 import { useAppSettings } from "../../hooks/useAppSettings";
@@ -10,16 +10,8 @@ import { useWorkbenchContextStore } from "../../stores/workbench-context-store";
 import { useJobStore } from "../../stores/job-store";
 import { useCaseContextStore } from "../../stores/case-context-store";
 import Logo from "../ui/Logo";
+import TopMenuBar from "./TopMenuBar";
 import CommandPaletteModal from "./CommandPaletteModal";
-
-const WORKSPACE_LABELS: Record<string, string> = {
-  overview: "Overview",
-  clinical: "Clinical",
-  "slide-lab": "Slide Lab",
-  "ai-studio": "AI Studio",
-  visualization: "3D & Learning",
-  platform: "Platform",
-};
 
 const routeLabels: Record<string, string> = {
   "/": "Overview & Projects",
@@ -76,7 +68,6 @@ export default function Header() {
   const cancelJob = useJobStore((s) => s.cancelJob);
   const registerPollingConsumer = useJobStore((s) => s.registerPollingConsumer);
   const setFastPolling = useJobStore((s) => s.setFastPolling);
-  const activeWorkspace = useWorkbenchContextStore((s) => s.activeWorkspace);
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
   const notifRef = useRef<HTMLDivElement>(null);
   const { snapshot: updateSnap, openDialog: openUpdateDialog } = useAppUpdaterStore();
@@ -162,27 +153,54 @@ export default function Header() {
     <>
       <header
         data-tauri-drag-region
-        className="h-12 flex items-center justify-between px-5 border-b border-white/[0.07] bg-[#0B1220]/90 backdrop-blur-xl select-none shrink-0 z-20 relative"
+        className="h-11 flex items-center justify-between gap-3 px-3 border-b border-white/[0.07] bg-[#0B1220]/95 backdrop-blur-xl select-none shrink-0 z-30 relative"
       >
+        {/* Left: Brand Icon + Visual Studio-style Top Menu Bar */}
         <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white/[0.03] border border-white/[0.07] shadow-sm shrink-0">
-            <Logo size={22} variant="full" animated />
-          </div>
-          <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[10px] font-semibold uppercase tracking-wider text-[#32D5E8] shrink-0">
-            {WORKSPACE_LABELS[activeWorkspace] || "Workspace"}
-          </span>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-[#8998AE] opacity-40 shrink-0">
-            <path d="m9 18 6-6-6-6" />
-          </svg>
-          <span className="text-[12px] text-[#E8EEF8] font-medium tracking-wide truncate">{pageLabel}</span>
+          <Link
+            to="/"
+            data-tauri-drag-region="false"
+            className="flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-white/[0.05] transition-colors shrink-0 pointer-events-auto"
+            title="TissueAI — Overview & Projects"
+          >
+            <Logo size={20} variant="icon" animated />
+            <span className="text-[12px] font-bold tracking-tight text-[#E8EEF8] hidden xl:inline">
+              TissueAI
+            </span>
+          </Link>
+
+          <div className="h-4 w-px bg-white/[0.08] shrink-0" />
+
+          <TopMenuBar />
+        </div>
+
+        {/* Center: Visual Studio-style Quick Command Search + Active Context */}
+        <div data-tauri-drag-region className="hidden lg:flex items-center gap-2 flex-1 max-w-md justify-center min-w-0">
+          <button
+            type="button"
+            data-tauri-drag-region="false"
+            onClick={() => setPaletteOpen(true)}
+            className="h-7 w-full max-w-[300px] px-2.5 rounded-md flex items-center justify-between gap-2 text-[#8998AE] hover:text-[#E8EEF8] bg-white/[0.04] hover:bg-white/[0.07] border border-white/[0.08] transition-all duration-150 cursor-pointer pointer-events-auto"
+            title="Quick Command Palette (Ctrl+P)"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <Search size={12} className="text-[#32D5E8] shrink-0" />
+              <span className="text-[11px] truncate">{pageLabel}</span>
+            </span>
+            <kbd className="text-[10px] font-mono px-1 rounded bg-white/[0.06] text-[#607085] shrink-0">
+              Ctrl+P
+            </kbd>
+          </button>
+
           {activeCaseContext && (
-            <span className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-md bg-[#32D5E8]/10 border border-[#32D5E8]/25 text-[10px] font-mono text-[#32D5E8] shrink-0">
+            <span className="hidden 2xl:inline-flex items-center px-2 py-0.5 rounded-md bg-[#32D5E8]/10 border border-[#32D5E8]/25 text-[10px] font-mono text-[#32D5E8] shrink-0">
               Case {activeCaseContext.accessionNumber}
             </span>
           )}
         </div>
 
-        <div data-tauri-drag-region="false" className="flex items-center gap-1.5 z-30 relative pointer-events-auto">
+        {/* Right: Updater, Compact Search (on smaller screens), Notifications & Window Controls */}
+        <div data-tauri-drag-region="false" className="flex items-center gap-1.5 z-30 relative pointer-events-auto shrink-0">
           {hasVisibleUpdate && relUpdate && (
             <button
               type="button"
@@ -223,11 +241,10 @@ export default function Header() {
             type="button"
             data-tauri-drag-region="false"
             onClick={() => setPaletteOpen(true)}
-            className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.05] transition-all duration-200 cursor-pointer pointer-events-auto"
+            className="lg:hidden h-7 w-7 rounded-lg flex items-center justify-center text-[#8998AE] hover:text-[#E8EEF8] hover:bg-white/[0.05] transition-all duration-200 cursor-pointer pointer-events-auto"
             title="Quick Command Palette (Ctrl+P)"
           >
             <Search size={14} />
-            <span className="hidden md:inline text-[11px] font-mono opacity-75">Jump • Ctrl+P</span>
           </button>
 
           <div ref={notifRef} className="relative">

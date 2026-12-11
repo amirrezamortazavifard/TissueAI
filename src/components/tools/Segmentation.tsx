@@ -31,7 +31,7 @@ import {
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
-import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
+import { useActiveDocumentSync, type DocumentLoadGuard } from "../../hooks/useActiveDocumentSync";
 import { defaultExportPath } from "../../lib/exportPath";
 import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import SegmentationViewport, { SegmentationViewportHandle } from "./segmentation/SegmentationViewport";
@@ -530,8 +530,17 @@ export default function Segmentation() {
       .catch(() => { });
   }, []);
 
+  const loadSeqRef = useRef(0);
+
   const loadImageByPath = useCallback(
-    async (path: string, opts?: { preserveAnnotations?: boolean }) => {
+    async (
+      path: string,
+      opts?: { preserveAnnotations?: boolean; guard?: DocumentLoadGuard }
+    ) => {
+      const seq = ++loadSeqRef.current;
+      const isStillCurrent = () =>
+        loadSeqRef.current === seq && (opts?.guard ? opts.guard.isCurrent() : true);
+
       setError(null);
       setIsLoadingImage(true);
       try {
@@ -540,6 +549,7 @@ export default function Segmentation() {
           maxPreviewDim: 4096,
           preserveMasks: false,
         });
+        if (!isStillCurrent()) return;
         setImageInfo(info);
         notifyDocumentOpenedRef.current(path);
         setAnalysis(null);
@@ -591,21 +601,47 @@ export default function Segmentation() {
           setCalibration(curCal);
         }
       } catch (e) {
+        if (!isStillCurrent()) return;
         const msg = e instanceof Error ? e.message : String(e);
         setError(`Failed to load image: ${msg}`);
         notif.error(`Failed to load image: ${msg}`);
       } finally {
-        setIsLoadingImage(false);
+        if (loadSeqRef.current === seq) {
+          setIsLoadingImage(false);
+        }
       }
     },
     [notif]
   );
 
+  const loadSyncedDocument = useCallback(
+    (path: string, guard: DocumentLoadGuard) => loadImageByPath(path, { guard }),
+    [loadImageByPath]
+  );
+
+  const handleClearDocument = useCallback(() => {
+    loadSeqRef.current += 1;
+    setIsLoadingImage(false);
+    setError(null);
+    setImageInfo(null);
+    setAnalysis(null);
+    setOverlayDataUrl(null);
+    setMaskRleSnapshot(null);
+    setUndoAvailable(false);
+    setRedoAvailable(false);
+    setHighlightLabel(null);
+    setSmartSeeds([]);
+    setScaleLine(null);
+    setDraftPolygonPoints([]);
+    setLastSample(null);
+  }, []);
+
   const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
   const { notifyDocumentOpened } = useActiveDocumentSync(
     imageInfo?.file_path ?? null,
-    loadImageByPath
+    loadSyncedDocument,
+    handleClearDocument
   );
   notifyDocumentOpenedRef.current = notifyDocumentOpened;
 

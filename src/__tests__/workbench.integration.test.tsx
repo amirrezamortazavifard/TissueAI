@@ -1,12 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, act, cleanup } from "@testing-library/react";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { render, screen, act, cleanup, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import React from "react";
 
 // Mock Tauri core & dialog & opener so tests run cleanly in jsdom
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({
+    onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+  }),
 }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -39,9 +47,11 @@ import {
   computeWorklistViewCounts,
   filterAndSortWorklistCases,
   isRecentCase,
+  parseCaseActivityTimestamp,
 } from "../pages/pathology/worklistFilters";
 import type { CaseSummary } from "../types/pathology";
-import SlideWorkbench from "../components/tools/SlideWorkbench";
+import { flushWorkspaceSession, removeSessionValue } from "../lib/workspaceSession";
+import App from "../App";
 
 function resetAllStores() {
   localStorage.clear();
@@ -249,8 +259,26 @@ describe("TissueAI Workbench Architecture Integration", () => {
     unsub2();
   });
 
-  it("Scenario E: Legacy routes & /workbench?tool=... resolve to the expected SlideWorkbench tool", () => {
-    const legacyPaths: Array<{ path: string; expectedTool: string }> = [
+  it("Scenario E: Real App.tsx Legacy routes & /workbench?tool=... resolve to the expected SlideWorkbench tool", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (
+        cmd === "dinov3_list_models" ||
+        cmd === "list_models_in_directory" ||
+        cmd === "list_segmentation_projects" ||
+        cmd === "sci_image_list_assets" ||
+        cmd === "job_list" ||
+        cmd === "roi_list"
+      ) {
+        return Promise.resolve([]);
+      }
+      if (cmd === "workflow_get_pipeline") return Promise.resolve({ steps: [] });
+      if (cmd === "get_system_fonts") return Promise.resolve(["Arial"]);
+      if (cmd === "dinov3_get_models_dir") return Promise.resolve({ exists: false });
+      if (cmd === "dinov3_cache_stats") return Promise.resolve({ entry_count: 0, total_bytes: 0 });
+      if (cmd === "get_current_calibration") return Promise.resolve({ pixels_per_unit: 1, unit_name: "px" });
+      return Promise.resolve(null);
+    });
+    const routesToCheck: Array<{ path: string; expectedTool: string }> = [
       { path: "/detection", expectedTool: "detection" },
       { path: "/visual-intelligence", expectedTool: "visual-intelligence" },
       { path: "/segmentation", expectedTool: "segmentation" },
@@ -258,48 +286,113 @@ describe("TissueAI Workbench Architecture Integration", () => {
       { path: "/editor", expectedTool: "editor" },
       { path: "/spatial-analysis", expectedTool: "spatial-analysis" },
       { path: "/morphometry", expectedTool: "morphometry" },
+      { path: "/workbench?tool=segmentation", expectedTool: "segmentation" },
+      { path: "/workbench?tool=morphometry", expectedTool: "morphometry" },
     ];
 
-    for (const { path, expectedTool } of legacyPaths) {
+    for (const { path, expectedTool } of routesToCheck) {
+      localStorage.clear();
       render(
         <MemoryRouter initialEntries={[path]}>
-          <Routes>
-            <Route path="/detection" element={<SlideWorkbench defaultTool="detection" />} />
-            <Route
-              path="/visual-intelligence"
-              element={<SlideWorkbench defaultTool="visual-intelligence" />}
-            />
-            <Route path="/segmentation" element={<SlideWorkbench defaultTool="segmentation" />} />
-            <Route path="/color-analysis" element={<SlideWorkbench defaultTool="color-analysis" />} />
-            <Route path="/editor" element={<SlideWorkbench defaultTool="editor" />} />
-            <Route
-              path="/spatial-analysis"
-              element={<SlideWorkbench defaultTool="spatial-analysis" />}
-            />
-            <Route path="/morphometry" element={<SlideWorkbench defaultTool="morphometry" />} />
-          </Routes>
+          <App />
         </MemoryRouter>
       );
-      expect(useWorkbenchContextStore.getState().activeToolId).toBe(expectedTool);
+      await waitFor(() => {
+        expect(useWorkbenchContextStore.getState().activeToolId).toBe(expectedTool);
+      });
       cleanup();
     }
   });
 
-  it("Scenario F: Session Persistence safely handles malformed storage without crashing", () => {
-    localStorage.setItem("tissueai_session:tissueai-workbench-context", "{invalid-json");
-    expect(() => {
-      const raw = localStorage.getItem("tissueai_session:tissueai-workbench-context");
-      try {
-        JSON.parse(raw || "{}");
-      } catch {
-        // Safe fallback expected
-      }
-    }).not.toThrow();
+  it("Scenario F: Real Zustand Session Persistence & Rehydration handles valid, legacy, and corrupted JSON", async () => {
+    removeSessionValue("zustand:tissueai-workbench-context");
 
+    // 1. Valid persistence & rehydration (flushWorkspaceSession dispatches session_set_batch in Tauri mode)
     act(() => {
       useWorkbenchContextStore.getState().openStandaloneDocument("C:/slides/persisted.svs");
     });
-    expect(useWorkbenchContextStore.getState().activeImagePath).toBe("C:/slides/persisted.svs");
+
+    await act(async () => {
+      await flushWorkspaceSession();
+    });
+
+    const batchCall = invokeMock.mock.calls.find((c) => c[0] === "session_set_batch");
+    expect(batchCall).toBeDefined();
+    const entries = (batchCall?.[1] as { entries?: Record<string, string> })?.entries;
+    const savedRaw = entries?.["zustand:tissueai-workbench-context"];
+    expect(savedRaw).toContain("persisted.svs");
+
+    // Simulate reload: reset in-memory store, then restore saved payload into storage before rehydrate()
+    useWorkbenchContextStore.setState({
+      activeDocument: {
+        documentId: "doc:empty",
+        imagePath: null,
+        sourceType: "standalone",
+        clinicalContext: null,
+        projectId: null,
+        projectName: null,
+        updatedAt: 0,
+      },
+      activeImagePath: null,
+      documentVersion: 5,
+      jobsDrawerOpen: true,
+    });
+    removeSessionValue("zustand:tissueai-workbench-context");
+    localStorage.setItem("tissueai-workbench-context", JSON.parse(savedRaw!));
+
+    await act(async () => {
+      await useWorkbenchContextStore.persist.rehydrate();
+    });
+
+    const rehydrated = useWorkbenchContextStore.getState();
+    expect(rehydrated.activeDocument.imagePath).toBe("C:/slides/persisted.svs");
+    expect(rehydrated.activeImagePath).toBe("C:/slides/persisted.svs");
+    // Transient fields must not remain dirty after rehydration
+    expect(rehydrated.documentVersion).toBe(0);
+    expect(rehydrated.jobsDrawerOpen).toBe(false);
+
+    // 2. Corrupted JSON in storage must NOT crash rehydration
+    removeSessionValue("zustand:tissueai-workbench-context");
+    localStorage.setItem("tissueai-workbench-context", "{corrupted-json");
+    await expect(useWorkbenchContextStore.persist.rehydrate()).resolves.not.toThrow();
+
+    // 3. Legacy payload missing new fields falls back safely
+    removeSessionValue("zustand:tissueai-workbench-context");
+    localStorage.setItem(
+      "tissueai-workbench-context",
+      JSON.stringify({ state: { activeToolId: "editor" }, version: 0 })
+    );
+    await act(async () => {
+      await useWorkbenchContextStore.persist.rehydrate();
+    });
+    expect(useWorkbenchContextStore.getState().activeToolId).toBe("editor");
+  });
+
+  it("Idempotency & Unified Clinical Restore: duplicate opens do not bump documentVersion; restore syncs both stores", () => {
+    const wb = useWorkbenchContextStore.getState();
+    wb.openStandaloneDocument("C:/slides/same.png");
+    const v1 = useWorkbenchContextStore.getState().documentVersion;
+    useWorkbenchContextStore.getState().openStandaloneDocument("C:/slides/same.png");
+    expect(useWorkbenchContextStore.getState().documentVersion).toBe(v1);
+
+    // Clinical -> Standalone -> Coordinated Restore (including clinical case without imagePath)
+    useCaseContextStore.getState().setCaseContext({
+      caseId: "case-no-img",
+      accessionNumber: "SP-2026-099",
+      caseTitle: "Pending Gross",
+      patientPseudonym: "PT-099",
+      specialtyDomain: "Surgical Pathology",
+    });
+    expect(useWorkbenchContextStore.getState().activeDocument.sourceType).toBe("clinical");
+    expect(useWorkbenchContextStore.getState().activeDocument.imagePath).toBeNull();
+
+    useWorkbenchContextStore.getState().openStandaloneDocument("C:/slides/other.png");
+    expect(useCaseContextStore.getState().activeContext).toBeNull();
+
+    const restored = useWorkbenchContextStore.getState().restorePreviousClinicalContext();
+    expect(restored).toBe(true);
+    expect(useWorkbenchContextStore.getState().activeDocument.sourceType).toBe("clinical");
+    expect(useCaseContextStore.getState().activeContext?.accessionNumber).toBe("SP-2026-099");
   });
 
   it("Command Registry: Zero shortcut conflicts, respects exclusions, and executes actions", () => {
@@ -347,16 +440,25 @@ describe("TissueAI Workbench Architecture Integration", () => {
       makeCase({ id: "c2", accession_number: "SP-2", modified_at: new Date(now - 20 * 86400_000).toISOString() }),
       makeCase({ id: "c3", accession_number: "SP-3", modified_at: "not-a-date", created_at: "not-a-date" }),
       makeCase({ id: "c4", accession_number: "SP-4", is_archived: true, modified_at: new Date(now).toISOString() }),
+      // Invalid modified_at should fall back to valid created_at
+      makeCase({ id: "c5", accession_number: "SP-5", modified_at: "invalid-mod", created_at: new Date(now - 3 * 86400_000).toISOString() }),
+      // Empty both -> null
+      makeCase({ id: "c6", accession_number: "SP-6", modified_at: "", created_at: "" }),
+      // Far future date -> rejected from recent
+      makeCase({ id: "c7", accession_number: "SP-7", modified_at: new Date(now + 10 * 86400_000).toISOString() }),
     ];
 
     expect(isRecentCase(cases[0], now)).toBe(true);
     expect(isRecentCase(cases[1], now)).toBe(false);
     expect(isRecentCase(cases[2], now)).toBe(false);
     expect(isRecentCase(cases[3], now)).toBe(false);
+    expect(isRecentCase(cases[4], now)).toBe(true);
+    expect(parseCaseActivityTimestamp(cases[5])).toBeNull();
+    expect(isRecentCase(cases[6], now)).toBe(false);
 
     const counts = computeWorklistViewCounts(cases, now);
-    expect(counts.all).toBe(3);
-    expect(counts.recent).toBe(1);
+    expect(counts.all).toBe(6);
+    expect(counts.recent).toBe(2);
     expect(counts.signed_out_archived).toBe(1);
 
     const recentList = filterAndSortWorklistCases(cases, {
@@ -366,6 +468,6 @@ describe("TissueAI Workbench Architecture Integration", () => {
       sortBy: "modified",
       nowMs: now,
     });
-    expect(recentList.map((c) => c.id)).toEqual(["c1"]);
+    expect(recentList.map((c) => c.id)).toEqual(["c1", "c5"]);
   });
 });

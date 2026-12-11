@@ -2,7 +2,10 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { CaseContextBridge } from "../types/pathology";
 import { workspaceSessionStorage } from "../lib/workspaceSession";
-import { useWorkbenchContextStore } from "./workbench-context-store";
+import {
+  registerClinicalContextSyncListener,
+  useWorkbenchContextStore,
+} from "./workbench-context-store";
 
 interface CaseContextState {
   activeContext: CaseContextBridge | null;
@@ -33,3 +36,8 @@ export const useCaseContextStore = create<CaseContextState>()(
     }
   )
 );
+
+// Keep case-context-store in sync when workbench-context-store restores or clears clinical context
+registerClinicalContextSyncListener((ctx) => {
+  useCaseContextStore.setState({ activeContext: ctx });
+});

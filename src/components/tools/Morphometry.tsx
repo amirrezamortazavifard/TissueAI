@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
+import { useActiveDocumentSync, type DocumentLoadGuard } from "../../hooks/useActiveDocumentSync";
 import {
   Network,
   Split,
@@ -356,27 +356,48 @@ export default function Morphometry() {
     return { path: sel, info };
   };
 
-  const loadDocumentIntoMorphometry = useCallback(async (path: string) => {
-    try {
-      const info = await invoke<SpatialImageInfo>("spatial_load_image_preview", {
-        path,
-        maxDim: 1024,
-      });
-      setMaskPath(path);
-      setMaskInfo(info);
-      setSkelResp(null);
-      setWsPath(path);
-      setWsInfo(info);
-      setWsResp(null);
-    } catch {
-      /* ignore preview errors */
-    }
+  const loadSeqRef = useRef(0);
+
+  const loadDocumentIntoMorphometry = useCallback(
+    async (path: string, guard?: DocumentLoadGuard) => {
+      const seq = ++loadSeqRef.current;
+      const isStillCurrent = () =>
+        loadSeqRef.current === seq && (guard ? guard.isCurrent() : true);
+      try {
+        const info = await invoke<SpatialImageInfo>("spatial_load_image_preview", {
+          path,
+          maxDim: 1024,
+        });
+        if (!isStillCurrent()) return;
+        setMaskPath(path);
+        setMaskInfo(info);
+        setSkelResp(null);
+        setWsPath(path);
+        setWsInfo(info);
+        setWsResp(null);
+      } catch {
+        /* ignore preview errors */
+      }
+    },
+    []
+  );
+
+  const handleClearDocument = useCallback(() => {
+    loadSeqRef.current += 1;
+    setError(null);
+    setMaskPath(null);
+    setMaskInfo(null);
+    setSkelResp(null);
+    setWsPath(null);
+    setWsInfo(null);
+    setWsResp(null);
   }, []);
 
   const notifyDocumentOpenedRef = useRef<(path: string) => void>(() => {});
   const { notifyDocumentOpened } = useActiveDocumentSync(
     maskPath ?? wsPath,
-    loadDocumentIntoMorphometry
+    loadDocumentIntoMorphometry,
+    handleClearDocument
   );
   notifyDocumentOpenedRef.current = notifyDocumentOpened;
 

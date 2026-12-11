@@ -13,10 +13,15 @@ export type WorklistView =
 export const RECENT_WINDOW_DAYS = 7;
 
 export function parseCaseActivityTimestamp(c: Pick<CaseSummary, "modified_at" | "created_at">): number | null {
-  const raw = c.modified_at || c.created_at;
-  if (!raw) return null;
-  const ts = Date.parse(raw);
-  return Number.isFinite(ts) ? ts : null;
+  if (c.modified_at) {
+    const modTs = Date.parse(c.modified_at);
+    if (Number.isFinite(modTs)) return modTs;
+  }
+  if (c.created_at) {
+    const createdTs = Date.parse(c.created_at);
+    if (Number.isFinite(createdTs)) return createdTs;
+  }
+  return null;
 }
 
 export function isRecentCase(

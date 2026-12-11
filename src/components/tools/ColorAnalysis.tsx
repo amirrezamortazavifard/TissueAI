@@ -6,7 +6,7 @@ import { Eraser, Trash2 } from "lucide-react";
 import { useNotification } from "../../contexts/NotificationContext";
 import { useAppSettings } from "../../hooks/useAppSettings";
 import { useCaseContextStore } from "../../stores/case-context-store";
-import { useActiveDocumentSync } from "../../hooks/useActiveDocumentSync";
+import { useActiveDocumentSync, type DocumentLoadGuard } from "../../hooks/useActiveDocumentSync";
 import { defaultExportPath } from "../../lib/exportPath";
 import { getSessionValue, setSessionValue } from "../../lib/workspaceSession";
 import ColorAnalysisViewport, { ColorViewportHandle } from "./color-analysis/ColorAnalysisViewport";
@@ -202,12 +202,19 @@ export default function ColorAnalysis() {
   const [isExporting, setIsExporting] = useState(false);
   const [isSendingRois, setIsSendingRois] = useState(false);
 
+  const loadSeqRef = useRef(0);
+
   const loadImageByPath = useCallback(
-    async (path: string) => {
+    async (path: string, guard?: DocumentLoadGuard) => {
+      const seq = ++loadSeqRef.current;
+      const isStillCurrent = () =>
+        loadSeqRef.current === seq && (guard ? guard.isCurrent() : true);
+
       setError(null);
       setStatusText("Loading image...");
       try {
         const info = await invoke<ColorImageInfo>("color_load_image", { path });
+        if (!isStillCurrent()) return;
         setImageInfo(info);
         notifyDocumentOpenedRef.current(path);
         setDisplayUrl(info.preview_data_url);
@@ -231,8 +238,12 @@ export default function ColorAnalysis() {
         setCanUndo(false);
         setCanRedo(false);
         invoke<ColorHistogramData>("color_compute_histogram", { bins: 64 })
-          .then(setHistogram)
-          .catch(() => setHistogram(null));
+          .then((h) => {
+            if (isStillCurrent()) setHistogram(h);
+          })
+          .catch(() => {
+            if (isStillCurrent()) setHistogram(null);
+          });
         setStatusText(
           `Loaded ${info.width}×${info.height} (${info.format})${info.original_width !== info.width
             ? ` • Scaled from ${info.original_width}×${info.original_height}`
@@ -240,6 +251,7 @@ export default function ColorAnalysis() {
           }`
         );
       } catch (e) {
+        if (!isStillCurrent()) return;
         const msg = e instanceof Error ? e.message : String(e);
         setError(`Failed to load image: ${msg}`);
         setStatusText(`Error: ${msg}`);
@@ -248,6 +260,34 @@ export default function ColorAnalysis() {
     },
     [notif]
   );
+
+  const handleClearDocument = useCallback(() => {
+    loadSeqRef.current += 1;
+    setError(null);
+    setImageInfo(null);
+    setDisplayUrl(null);
+    setOriginalUrl(null);
+    setClusterResult(null);
+    setColors([]);
+    setSelectedColors([]);
+    setDeconvChannels([]);
+    setActiveChannel(-1);
+    setObjectResult(null);
+    setSelectedObjectId(null);
+    setShowContours(false);
+    setHeatmapUrl(null);
+    setShowHeatmap(false);
+    setQuantResults(null);
+    setRois([]);
+    setRoiComparisons([]);
+    setClusterLabels({});
+    clusterMaskCacheRef.current.clear();
+    setHoveredClusterMaskUrl(null);
+    setHistogram(null);
+    setCanUndo(false);
+    setCanRedo(false);
+    setStatusText("Ready — Load a tissue image");
+  }, []);
 
   // Restore previously open image & ColorAnalysisState without clearing restored results
   useEffect(() => {
@@ -345,7 +385,8 @@ export default function ColorAnalysis() {
   const activeCaseContext = useCaseContextStore((s) => s.activeContext);
   const { notifyDocumentOpened } = useActiveDocumentSync(
     imageInfo?.file_path ?? null,
-    loadImageByPath
+    loadImageByPath,
+    handleClearDocument
   );
   notifyDocumentOpenedRef.current = notifyDocumentOpened;
 
